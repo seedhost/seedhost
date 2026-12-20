@@ -1387,7 +1387,8 @@
     friendRequests=[];friends=[];hostingRequests=[];
     const state=await window.seedhost.call('getState');
     hasGroup=Boolean(state?.relay); serverName=validText(state?.server?.name)?state.server.name:'';
-    renderFriendLists(); render(); changed();
+    renderFriendLists(); render();
+    window.dispatchEvent(new Event('seedhost-premium-account'));
   });});
   window.addEventListener('seedhost-account-changed',()=>void update());
   // Sharing → Group opens the same Group settings sheet for the selected world's group, and syncs live group members.

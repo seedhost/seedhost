@@ -29,5 +29,9 @@ test('signing out of SeedHost tells the Premium tab to refresh', async () => {
   const start = accounts.indexOf("$('account-signout').addEventListener");
   assert.ok(start > 0);
   const handler = accounts.slice(start, accounts.indexOf('});});', start));
-  assert.match(handler, /changed\(\)/, 'the sign-out handler must announce seedhost-account-changed');
+  // Not seedhost-account-changed: that re-runs the account check, which would pop the login dialog right after sign-out.
+  assert.doesNotMatch(handler, /changed\(\)/, 'sign-out must not re-run the account check');
+  assert.match(handler, /seedhost-premium-account/, 'the sign-out handler must tell Premium');
+  const premium = await readFile('apps/desktop/premium.js', 'utf8');
+  assert.match(premium, /addEventListener\('seedhost-premium-account'/, 'the Premium tab refreshes on that event');
 });

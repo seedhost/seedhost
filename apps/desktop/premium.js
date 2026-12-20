@@ -907,6 +907,7 @@
     $('premium-account-signin-btn')?.addEventListener('click', () => openSeedHostSignIn());
     // Signing in, creating an account or signing out anywhere in the app links or unlinks Premium.
     window.addEventListener('seedhost-account-changed', () => void refreshPremium());
+    window.addEventListener('seedhost-premium-account', () => void refreshPremium());
     $('premium-account-close-btn')?.addEventListener('click', () => setAccountDrawerOpen(false));
 
     for (const pill of document.querySelectorAll('.premium-preset-pill')) {
