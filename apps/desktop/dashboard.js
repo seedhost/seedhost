@@ -1294,7 +1294,7 @@
   const modsBody = addPage('mods', 'Mods', 'Modrinth & client pack', 'i-puzzle'); modsBody.append($('mods-details'));
 
   // Friends is a static global page: its account card never moves between ordinary and hosting contexts.
-  pages.splice(pages.length - 1, 0, 'friends');
+  pages.splice(pages.length - 1, 0, 'friends', 'premium');
   // Direct device trust is an advanced app setting, not friend enrollment.
   $('settings-advanced').append($('advanced-peers'));
 
@@ -2317,7 +2317,7 @@
   }
   $('rail-add-server')?.addEventListener('click', () => { if (!$('add-server').disabled) $('add-server').click(); else selectPage('home'); });
   function syncRoute() {
-    const serverPage = !['home', 'friends', 'settings'].includes(currentPage);
+    const serverPage = !['home', 'friends', 'premium', 'settings'].includes(currentPage);
     // Remembered backend selection is not an opened workspace. Home stays a library;
     // its stop-first control remains available if a server is running.
     const workspaceOpen = serverPage && Boolean(state?.server);
@@ -2336,7 +2336,7 @@
   function selectPage(name, focus = false) {
     if (TAB_GROUPS[name]) { const group = name; name = groupMemory[group] || TAB_GROUPS[group][0]; if (focus) { selectPage(name); $(group + '-tab').focus(); return; } }
     if (!pages.includes(name)) return;
-    if (!['home', 'friends', 'settings'].includes(name) && !state?.server) return;
+    if (!['home', 'friends', 'premium', 'settings'].includes(name) && !state?.server) return;
     const pageChanged = currentPage !== name;
     currentPage = name;
     for (const p of pages) {
@@ -2355,7 +2355,7 @@
     syncRoute();
     if (focus) $(name + '-tab').focus();
     // Seeing the place a notification is about clears its badge.
-    window.seedNotifications?.seen?.(['home', 'friends', 'settings'].includes(name) ? { page: name } : { serverId: state?.server?.id });
+    window.seedNotifications?.seen?.(['home', 'friends', 'premium', 'settings'].includes(name) ? { page: name } : { serverId: state?.server?.id });
     // Ordinary page changes are observable so the guide closes instead of floating over another workspace.
     if (pageChanged) window.dispatchEvent(new Event('seedhost-page-changed'));
   }
@@ -2363,15 +2363,15 @@
   // One fixed information architecture (redesign 2/7): app places in the sidebar (Home, Friends, App settings in the
   // footer), then the open world's seven tabs. Sharing and Settings group the tools that used to be separate tabs;
   // those keep their old tab ids as sub-tabs, so every existing click target and panel id is unchanged.
-  const TAB_ORDER = ['home', 'friends', 'settings', 'operate', 'console', 'players', 'mods', 'backups', 'peers', 'tunnels', 'scheduler', 'server-settings', 'server-files'];
-  const GLOBAL_PAGES = ['home', 'friends', 'settings'];
+  const TAB_ORDER = ['home', 'friends', 'settings', 'premium', 'operate', 'console', 'players', 'mods', 'backups', 'peers', 'tunnels', 'scheduler', 'server-settings', 'server-files'];
+  const GLOBAL_PAGES = ['home', 'friends', 'settings', 'premium'];
   const TAB_GROUPS = { sharing: ['peers', 'tunnels'], 'world-settings': ['server-settings', 'scheduler', 'server-files'] };
   const WORLD_TABS = ['operate', 'console', 'players', 'mods', 'backups', 'sharing', 'world-settings'];
   const groupMemory = {}, groupTabs = {};
   // Two navigation levels: where you are in the app (sidebar) and which part of THIS world (header tabs).
   const serverTabs = el('div', 'server-tabs'); serverTabs.id = 'server-tabs'; serverTabs.setAttribute('role', 'tablist'); serverTabs.setAttribute('aria-label', 'World sections');
   const tabsRow = el('div', 'server-tabs-row'); tabsRow.append(serverTabs, dashboardBar); serverHeader.append(tabsRow);
-  document.querySelector('.nav-tabs').append(...GLOBAL_PAGES.filter(name => name !== 'settings').map(name => $(name + '-tab')));
+  document.querySelector('.nav-tabs').append(...GLOBAL_PAGES.filter(name => name !== 'settings' && name !== 'premium').map(name => $(name + '-tab')));
   for (const [group, title, subtitle, icon] of [['sharing', 'Sharing', 'Group & how friends join', 'i-share'], ['world-settings', 'Settings', 'Server, automation & storage', 'i-sliders']]) {
     const tab = button('', 'nav-tab'); tab.id = group + '-tab'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', 'false'); tab.tabIndex = -1; tab.title = subtitle;
     const art = el('span', 'nav-icon'); art.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#${icon}"/></svg>`;
@@ -2600,7 +2600,7 @@
       const row = el('li', entry.active ? 'server-row is-current' : 'server-row'); row.dataset.serverId = entry.id; row.dataset.action = 'open'; row.dataset.id = entry.id; row.dataset.cardSignature = cardSig;
       // The same landscape follows a world through renames, reordering and live updates.
       const scene = Array.from(entry.id).reduce((sum, ch, i) => sum + (i + 1) * ch.charCodeAt(0), 0);
-      row.dataset.scene = worldScenes[scene % worldScenes.length];
+      row.dataset.scene = entry.game === 'rust' ? 'rust' : worldScenes[scene % worldScenes.length];
       const top = el('div', 'server-card-top');
       const art = el('span', 'server-card-art'); art.setAttribute('aria-hidden', 'true');
       if (entry.icon && prevImg && prevImg.getAttribute('src') === entry.icon) { art.classList.add('has-photo'); art.append(prevImg); }

@@ -1,7 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { appendFile, lstat, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadAccountServiceConfig } from '../../src/core/account-service-config.js';
 import { AccountIntegration } from '../../src/core/account-integration.js';
@@ -16,7 +17,7 @@ import { loadIdentity } from '../../src/core/identity-store.js';
 import { validateCall } from '../../src/core/ipc-policy.js';
 import { buildIssueReportUrl, type IssueReportInput } from '../../src/core/issue-report.js';
 import { decodeInvite, previewInvite } from '../../src/core/invites.js';
-import { extractProtocolUrlFromArgv, parseGroupJoinLink, type GroupJoinLinkPreview } from '../../src/core/deep-link.js';
+import { extractProtocolUrlFromArgv, parseGroupJoinLink, parsePremiumReturnDeepLink, type GroupJoinLinkPreview } from '../../src/core/deep-link.js';
 import { applicationMenuTemplate } from './menu.js';
 import { ServerSetupClient, discoverJava, probeJava, type CreateServerInput, type ServerLoader } from '../../src/core/server-setup.js';
 import type { SimpleProfileInput } from '../../src/core/java-arguments.js';
@@ -40,6 +41,12 @@ import { inspectMrpack } from '../../src/core/mrpack.js';
 import { resolveImportTarget } from '../../src/core/server-zip.js';
 import { PlayerHeadCache } from '../../src/core/player-heads.js';
 import type { ServerHostingPrefsPatch } from '../../src/core/hosting-prefs.js';
+import { PremiumClient } from '../../src/core/premium-client.js';
+import { keepGroupInCloud } from '../../src/core/cloud-group-setup.js';
+import { uploadServerSnapshotToCloud, downloadCloudSnapshotToFolder } from '../../src/core/cloud-sync.js';
+import { AgenticHelper } from '../../src/core/agentic-helper.js';
+import { PremiumService } from '../../src/premium/server.js';
+import type { ModularSelection } from '../../src/premium/plans.js';
 const setupLinks: Record<string,string> = Object.freeze({
   eula:'https://www.minecraft.net/en-us/eula',
   java:'https://adoptium.net/temurin/releases/',
@@ -74,6 +81,7 @@ function resolvePickedLocation(token: string): string {
   return folder;
 }
 let window:BrowserWindow;let tray:Tray;let backend:SeedHostApplication;let helpers:GroupHelpers;let publicAddress:PerServerPublicAddresses;let keepOnline:KeepOnlineService|undefined;
+let premiumClient:PremiumClient;let agentHelper:AgenticHelper;let devMockPremiumService:PremiumService|undefined;
 /** Requests to keep a group online (banner, badges, notification): the last list read, and a fresh read. */
 let keepOnlineRequests:Awaited<ReturnType<KeepOnlineService['requests']>>=[];let keepOnlineRequestsAt=0;let refreshKeepOnlineRequests:(()=>Promise<typeof keepOnlineRequests>)|undefined;let quitAllowed=false;let quitting=false;
 let appNotice:string|null=null;let appNoticeAction:{notice:string;page:'playit-agents'}|null=null;const incomingHandoff=new InlineHandoffConsent();
@@ -209,7 +217,18 @@ function captureGroupDeepLink(rawUrl: string | null | undefined): boolean {
   }
   return true;
 }
-captureGroupDeepLink(extractProtocolUrlFromArgv(process.argv));
+function captureProtocolDeepLink(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  const premiumReturn = parsePremiumReturnDeepLink(rawUrl);
+  if (premiumReturn) {
+    if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('seedhost:event', { type: 'premium-return', ...premiumReturn });
+    }
+    return true;
+  }
+  return captureGroupDeepLink(rawUrl);
+}
+captureProtocolDeepLink(extractProtocolUrlFromArgv(process.argv));
 const defaultRoot=path.join(app.getPath('appData'),'SeedHost');
 const movedRoot=profileArgument?null:readDataLocationSync(defaultRoot);
 const root=profileArgument?path.resolve(profileArgument.slice('--profile-root='.length)):(movedRoot??defaultRoot);
@@ -326,10 +345,10 @@ async function moveDataLocation():Promise<{started:true}|null>{
   } catch(error) { movingData=false; throw error; }
 }
 if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.quit();}else{
-  app.on('open-url',(event,url)=>{event.preventDefault();captureGroupDeepLink(url);show();});
-  app.on('second-instance',(_event,argv)=>{captureGroupDeepLink(extractProtocolUrlFromArgv(argv));show();});
+  app.on('open-url',(event,url)=>{event.preventDefault();captureProtocolDeepLink(url);show();});
+  app.on('second-instance',(_event,argv)=>{captureProtocolDeepLink(extractProtocolUrlFromArgv(argv));show();});
   app.on('before-quit',event=>{if(!quitAllowed){event.preventDefault();void quit();}});
-  app.on('will-quit',()=>{closeWindowsProbe();});
+  app.on('will-quit',()=>{void devMockPremiumService?.close().catch(()=>undefined);closeWindowsProbe();});
   app.whenReady().then(async()=>{
     // Register the seedhost:// protocol only for packaged non-test profiles so dev/test runs never mutate OS registry.
     if(app.isPackaged&&!profileArgument){try{app.setAsDefaultProtocolClient('seedhost');}catch{/* best-effort protocol registration */}}
@@ -549,6 +568,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       // account directory, so group connections fall back to an end-to-end encrypted splice through it.
       setPeerRouteFallback(accountConfig?directoryRouteFallback(accountConfig):undefined);
       const vault={encrypt:(v:string)=>safeStorage.encryptString(v),decrypt:(v:Buffer)=>safeStorage.decryptString(v)};
+      premiumClient=new PremiumClient(root,{vault});
+      agentHelper=new AgenticHelper(backend,premiumClient);
       helpers=new GroupHelpers(path.join(root,'always-on'),{
         loadIdentity:helperRoot=>loadIdentity(helperRoot,vault),
         // Each group's helper keeps the group's one shared playit key, OS-encrypted like every other secret here.
@@ -1420,8 +1441,14 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               if(!entry)throw new Error('The started world is no longer in the library; its public address was not changed.');
               if(latest.server?.id===world.id&&latest.server.serverDir!==world.dir)throw new Error('The selected server changed while starting; its public address was not changed.');
               // Never pops playit's sign-in on start; until this PC is approved the world stays LAN/relay-only.
-              if(await publicAddress.agentApproved()){await publicAddress.enable(entry,latest.servers);void publicAddress.probeNow(entry).catch(()=>undefined);}
-              void publishBedrock(world.id).catch(()=>undefined);
+              if(await publicAddress.agentApproved()){
+                if(entry.game==='rust'){
+                  void publicAddress.enableRust(entry,entry.playerPort).catch(()=>undefined);
+                }else{
+                  await publicAddress.enable(entry,latest.servers);void publicAddress.probeNow(entry).catch(()=>undefined);
+                }
+              }
+              if(entry.game!=='rust')void publishBedrock(world.id).catch(()=>undefined);
             }catch(error){
               appNotice='Server started, but its public address could not be set up: '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300);
             }
@@ -1436,6 +1463,26 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           // the renderer drops the copy action at once instead of waiting for the provider poll.
           if(world)publicAddress.invalidateVerification(world.id);
           publishHolderEndpoint(null);
+          // Optional Cloud Sync auto-upload on clean server stop when subscribed & enabled
+          if(world&&typeof premiumClient!=='undefined'&&premiumClient){
+            void (async()=>{
+              const info=await premiumClient.getSessionInfo().catch(()=>null);
+              if(!info?.signedIn||!info.autoSyncOnStop)return;
+              const after=await backend.getState();
+              const stopped=after.server?.id===world.id?after.server:null;
+              if(!stopped)return;
+              await uploadServerSnapshotToCloud({
+                client:premiumClient,
+                serverId:stopped.id,
+                serverName:stopped.name,
+                game:stopped.game==='rust'?'rust':'minecraft',
+                storeDir:stopped.storeDir,
+                snapshotId:stopped.snapshotId,
+                note:'Auto-sync on server stop',
+              });
+              pushToRenderer({type:'cloud-sync-updated'});
+            })().catch(()=>undefined);
+          }
           return result;
         }
         case 'forceStopServer':return await confirmForceStop(p.serverId,p.attemptId)?true:null;
@@ -1643,6 +1690,153 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'recoverStuckHosting':return backend.recoverStuckHosting(p.confirmed as boolean);
         // Confirmed release of a direct hand-off whose recipient never answered; never grants the world to anyone.
         case 'withdrawDirectHandoff':return backend.withdrawDirectHandoff(p.confirmed as boolean);
+
+        // ---- Rust Dedicated Server IPC handlers ----
+        case 'createRustServer':{
+          return backend.createRustServer({
+            ...(p as any),
+            onProgress:(progress)=>{pushToRenderer({type:'rust-progress',progress});},
+          });
+        }
+        case 'updateRustServer':{
+          return backend.updateRustServer(p.id as string,(progress)=>{pushToRenderer({type:'rust-progress',serverId:p.id,progress});});
+        }
+        case 'getRustInfo':return backend.getRustInfo(p.id as string);
+        case 'updateRustConfig':return backend.updateRustConfig(p.id as string,p.patch as any);
+        case 'setRustModFramework':{
+          return backend.setRustModFramework(p.id as string,p.framework as 'vanilla'|'oxide',(progress)=>{pushToRenderer({type:'rust-progress',serverId:p.id,progress});});
+        }
+        case 'wipeRustServer':return backend.wipeRustServer(p.id as string,{mode:p.mode as 'map'|'full',...('seed' in p?{seed:p.seed}:{}),...('worldSize' in p?{worldSize:p.worldSize}:{})});
+        case 'listRustPlugins':return backend.listRustPlugins(p.id as string);
+        case 'pickInstallRustPlugin':{
+          const picked=await dialog.showOpenDialog(window,{title:'Install Oxide/uMod C# plugin (.cs)',buttonLabel:'Install plugin',filters:[{name:'Oxide C# Plugins',extensions:['cs']}],properties:['openFile','multiSelections']});
+          if(picked.canceled||!picked.filePaths.length)return [];
+          const installed=[];
+          for(const file of picked.filePaths){installed.push(await backend.installRustPlugin(p.id as string,{sourceFile:file}));}
+          return installed;
+        }
+        case 'installRustPluginSource':return backend.installRustPlugin(p.id as string,{filename:p.filename as string,code:p.code as string});
+        case 'setRustPluginEnabled':return backend.setRustPluginEnabled(p.id as string,p.pluginName as string,p.enabled as boolean);
+        case 'removeRustPlugin':return backend.removeRustPlugin(p.id as string,p.pluginName as string);
+        case 'readRustPluginConfig':return backend.readRustPluginConfig(p.id as string,p.pluginName as string);
+        case 'writeRustPluginConfig':return backend.writeRustPluginConfig(p.id as string,p.pluginName as string,p.content as string);
+        case 'reloadRustPlugin':return backend.reloadRustPlugin(p.id as string,p.pluginName as string);
+        case 'rustPlayerList':return backend.rustPlayerList(p.id as string);
+        case 'rustAdminAction':return backend.rustAdminAction(p.id as string,p as any);
+        case 'rustPublicAddressStatus':return publicAddress.rustStatus(p.id as string);
+        case 'rustPublicAddressEnable':{
+          const state=await backend.getState();
+          const entry=state.servers.find(s=>s.id===p.id);
+          if(!entry)throw new Error('Rust server not found');
+          return publicAddress.enableRust(entry,entry.playerPort);
+        }
+        case 'rustPublicAddressDisable':return publicAddress.disableRust(p.id as string);
+
+        // ---- SeedHost Premium, Cloud Sync & DeepSeek Agentic Helper IPC handlers ----
+        case 'premiumStatus':return premiumClient.getSubscriptionOrSignedOut();
+        case 'premiumSignIn':return premiumClient.signIn(p.username as string,p.password as string,p.serviceUrl as string|undefined);
+        case 'premiumSignOut':await premiumClient.signOut();return {signedOut:true};
+        case 'cloudGroupStatus':{
+          // What the owner's "Keep in SeedHost Cloud" card shows. Signed out or no Cloud Sync is a normal answer, not an error.
+          const session=await premiumClient.getSessionInfo();
+          if(!session.signedIn)return {signedIn:false,entitled:false,group:null};
+          try{
+            const info=await premiumClient.cloudGroups();
+            return {signedIn:true,entitled:info.entitled,quotaBytes:info.quotaBytes,usedBytes:info.usedBytes,group:info.groups.find(g=>g.group===p.fingerprint)??null};
+          }catch(error){
+            if((error as {statusCode?:number}).statusCode===401)return {signedIn:false,entitled:false,group:null};
+            if((error as {statusCode?:number}).statusCode===503)return {signedIn:true,entitled:false,unavailable:true,group:null};
+            throw error;
+          }
+        }
+        case 'cloudKeepGroup':{
+          if(!keepOnline)throw new Error('Seed Hosting is still starting; try again in a moment.');
+          const service=keepOnline,group=p.fingerprint as string;
+          return keepGroupInCloud({premium:premiumClient,group,worldName:p.name as string,
+            invite:device=>backend.createInviteForGroup(group,device),
+            approve:device=>service.approve(group,device,true)});
+        }
+        case 'premiumStartDevMock':{
+          if(!devMockPremiumService){
+            devMockPremiumService=new PremiumService({root:path.join(root,'premium-dev-mock'),devMock:true});
+            await devMockPremiumService.start();
+          }
+          const addr=devMockPremiumService.address!;
+          const acct=await accounts.status().catch(()=>null);
+          const demoUser=acct?.username||'seedhost_demo';
+          const subscription=await premiumClient.signIn(demoUser,'demo-local-session',addr.baseUrl);
+          return {baseUrl:addr.baseUrl,subscription};
+        }
+        case 'premiumQuote':return premiumClient.quoteLocal(p.selection as ModularSelection);
+        case 'premiumCheckout':{
+          const res=await premiumClient.checkout(p.selection as ModularSelection);
+          if(res.mode==='stripe'&&res.checkoutUrl&&/^https:\/\//.test(res.checkoutUrl)){
+            await shell.openExternal(res.checkoutUrl);
+          }
+          return res;
+        }
+        case 'premiumVerifyCheckout':return premiumClient.verifyCheckout(p.sessionId as string);
+        case 'premiumResume':return premiumClient.resumeSubscription();
+        case 'premiumPortal':{
+          const res=await premiumClient.billingPortal();
+          if(res.portalUrl&&/^https:\/\//.test(res.portalUrl)){
+            await shell.openExternal(res.portalUrl);
+          }
+          return res;
+        }
+        case 'premiumSetAutoSync':return premiumClient.setAutoSyncOnStop(p.enabled as boolean);
+        case 'cloudSyncList':return premiumClient.listCloudSnapshots(p.serverId as string|undefined);
+        case 'cloudSyncUpload':{
+          const state=await backend.getState();
+          const target=state.server?.id===p.serverId?state.server:null;
+          if(!target)throw new Error('Select the server you want to sync to Cloud Storage first');
+          if(target.state==='running'||target.state==='starting'||target.state==='stopping')throw new Error('Stop the server before uploading a verified Cloud Sync backup');
+          return uploadServerSnapshotToCloud({
+            client:premiumClient,
+            serverId:target.id,
+            serverName:target.name,
+            game:target.game==='rust'?'rust':'minecraft',
+            storeDir:target.storeDir,
+            snapshotId:target.snapshotId,
+            note:(p.note as string|undefined)??null,
+            passphrase:p.passphrase as string|undefined,
+          });
+        }
+        case 'cloudSyncRestore':{
+          const staging=await mkdtemp(path.join(os.tmpdir(),'seedhost-cloud-restore-'));
+          try{
+            const dl=await downloadCloudSnapshotToFolder({
+              client:premiumClient,
+              cloudSnapshotId:p.cloudSnapshotId as string,
+              destinationDir:staging,
+              passphrase:p.passphrase as string|undefined,
+            });
+            if(dl.game==='minecraft'){
+              await backend.importExisting(staging,true);
+              return {restored:true,game:'minecraft',fileCount:dl.fileCount,detail:'Restored encrypted Minecraft world from Cloud Sync into your library.'};
+            }
+            // Rust save-only restore: create a Rust library entry from the decrypted saves/cfg
+            const cfgPath=path.join(staging,'seedhost-rust.json');
+            const rawCfg=JSON.parse(await readFile(cfgPath,'utf8'));
+            const created=await backend.createRustServer({name:`${rawCfg?.config?.hostname||'Restored Rust'} (Cloud)`,...rawCfg?.config,installNow:false});
+            const after=await backend.getState();
+            const restoredSrv=after.server;
+            if(restoredSrv){
+              await downloadCloudSnapshotToFolder({client:premiumClient,cloudSnapshotId:p.cloudSnapshotId as string,destinationDir:restoredSrv.serverDir,passphrase:p.passphrase as string|undefined});
+              await backend.createSnapshot();
+            }
+            return {restored:true,game:'rust',serverId:created.serverId,fileCount:dl.fileCount,detail:'Restored Rust saves & config from Cloud Sync. Click Install / Update Rust to download server binaries via SteamCMD.'};
+          }finally{
+            await rm(staging,{recursive:true,force:true}).catch(()=>undefined);
+          }
+        }
+        case 'cloudSyncDelete':return premiumClient.deleteCloudSnapshot(p.cloudSnapshotId as string);
+        case 'agentHelperState':return agentHelper.getState();
+        case 'agentHelperSend':return agentHelper.sendUserMessage(p.prompt as string);
+        case 'agentHelperApprove':return agentHelper.approveProposal(p.proposalId as string,{stopAndRestartIfRunning:Boolean(p.stopAndRestartIfRunning)});
+        case 'agentHelperReject':return agentHelper.rejectProposal(p.proposalId as string);
+        case 'agentHelperSetAutoApprove':return agentHelper.setAutoApproveSafeFixes(p.enabled as boolean);
+        case 'agentHelperReset':agentHelper.resetConversation();return agentHelper.getState();
         default:throw new Error('This operation is not available in this build');
       }
     });

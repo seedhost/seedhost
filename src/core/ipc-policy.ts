@@ -19,9 +19,15 @@ import { ISSUE_TYPES, type IssueType } from './issue-report.js';
 /** Optional mod browser filters: a fixed category and "works on" choice, validated against fixed lists. */
 const modFilters=(p:Record<string,unknown>)=>({...('category' in p?{category:validateModCategory(p.category)}:{}),...('environment' in p?{environment:validateModEnvironment(p.environment)}:{})});
 const NO_PAYLOAD=new Set(['pendingGroupInvite','notifySettings','updateAllMods','keepOnlineRequests','checkHostingGroups','accountFriendPresence','undoModChange','pickMrpack','exportClientMrpack','playitAgentStatus','playitAgentConnect','playitAgentOpenApproval','describeInstalledMods','listHostingGroups','accountFriends','accountFriendRequests','accountStartGroup','accountStatus','accountRequests','accountLogout','playitStatus','playitImport','playitCheck','playitCreate','playitDisconnect','playitSetup','getState','importServer','createSnapshot','startServer','stopServer','startPeerListener','cleanUp','parkAtRelay','claimFromRelay','checkRelay','syncGroupWorld','exportClientPack','createInvite','listFriends','listSnapshots','listServerVersions','discoverJava','pickJava','checkGameGateway','alwaysOnStatus','alwaysOnDisable','alwaysOnNewCode','groupRecoveryStatus','groupAddressSetup','groupHostingOverview',
+  // Premium & Agentic Helper zero-arg reads/actions
+  'premiumStatus','premiumSignOut','premiumStartDevMock','premiumPortal','premiumResume','agentHelperState','agentHelperReset',
   // Window chrome acts only on the trusted app window.
   'getWindowState','windowMinimize','windowToggleMaximize','windowToggleFullscreen','windowClose','quitApp','dataLocationInfo','relocateDataLocation','updateStatus','updateCheck','updateDownload','updateInstall']);
-const METHODS=new Set(['createGroupInvite','dismissGroupInvite','parseGroupInvite','acceptGroupInviteLink','cancelDisband','dismissDisbandNotice','notify','saveNotifySettings','resetWorld','setGroupMembersCanReset','deleteSnapshot','scanStorage','freeUpSpace','dataLocationInfo','relocateDataLocation','chooseServerImport','chooseServerZip','importServerZip','chooseServerFolder','importServerFolder','clearConsole','getPlayerHead','setWindowTheme','checkHostingGroups','accountFriendPresence','friendAlerts','saveAppHostingPrefs','saveServerHostingPrefs','pickBackupMirrorDir','mirrorLatestBackup','pinSnapshot','listCrashReports','readCrashReport','manageOperator','probeTickHealth','searchModpacks','createServerFromMrpack','previewServerUpgrade','listUpgradeVersions','upgradeServer','previewOptimize','optimizeServer','undoOptimize','forceStopServer','respondIncomingHandoff','openServerFolder','getHostingControlRoute','setHostingControlRoute','setGroupMemberInvites','updateMod','claimPendingGroup','startGroup','recoverStuckHosting','withdrawDirectHandoff','groupHostStats','groupHostConsole','groupConsoleCommand','getServerPerformance',...DASHBOARD_METHODS,...NO_PAYLOAD,'leaveGroup','disbandGroup','renameServer','setServerIcon','setBedrock','publicAddressStatus','publicAddressEnable','publicAddressDisable','publicAddressReapprove','publicAddressOpenApproval','publicAddressReplace','oldAddressRemove','oldAddressKeep','accountUpdateProfile','accountProfiles','accountProfileSave','accountProfilePhoto','accountRegister','accountLogin','accountSend','accountAccept','accountDecline','accountFriendSend','accountFriendAccept','accountFriendDecline','accountFriendRemove','removeFriend','saveProfile','sendCommand','saveSettings','addPeer','sendSnapshot','handoff','recoverStopped','groupRecoveryStatus','saveRelay','addMods','removeMod','searchMods','installMod','saveModTarget','openModPage','previewInvite','joinWithInvite','saveOnboarding','restoreSnapshot','createServer','configureSimpleProfile','saveGameGateway','openSetupLink','openIssueReport','selectServer','deleteServer','alwaysOnEnable','pairAlwaysOn','setupFabricMods','searchSetupMods','sharedInstallLocation','serverMoveInfo','pickServerLocation','moveServerFiles','keepOnlineStatus','keepOnlineSet','keepOnlineApprove','keepOnlineSetUpAddress']);
+const METHODS=new Set(['createGroupInvite','dismissGroupInvite','parseGroupInvite','acceptGroupInviteLink','cancelDisband','dismissDisbandNotice','notify','saveNotifySettings','resetWorld','setGroupMembersCanReset','deleteSnapshot','scanStorage','freeUpSpace','dataLocationInfo','relocateDataLocation','chooseServerImport','chooseServerZip','importServerZip','chooseServerFolder','importServerFolder','clearConsole','getPlayerHead','setWindowTheme','checkHostingGroups','accountFriendPresence','friendAlerts','saveAppHostingPrefs','saveServerHostingPrefs','pickBackupMirrorDir','mirrorLatestBackup','pinSnapshot','listCrashReports','readCrashReport','manageOperator','probeTickHealth','searchModpacks','createServerFromMrpack','previewServerUpgrade','listUpgradeVersions','upgradeServer','previewOptimize','optimizeServer','undoOptimize','forceStopServer','respondIncomingHandoff','openServerFolder','getHostingControlRoute','setHostingControlRoute','setGroupMemberInvites','updateMod','claimPendingGroup','startGroup','recoverStuckHosting','withdrawDirectHandoff','groupHostStats','groupHostConsole','groupConsoleCommand','getServerPerformance',...DASHBOARD_METHODS,...NO_PAYLOAD,'leaveGroup','disbandGroup','renameServer','setServerIcon','setBedrock','publicAddressStatus','publicAddressEnable','publicAddressDisable','publicAddressReapprove','publicAddressOpenApproval','publicAddressReplace','oldAddressRemove','oldAddressKeep','accountUpdateProfile','accountProfiles','accountProfileSave','accountProfilePhoto','accountRegister','accountLogin','accountSend','accountAccept','accountDecline','accountFriendSend','accountFriendAccept','accountFriendDecline','accountFriendRemove','removeFriend','saveProfile','sendCommand','saveSettings','addPeer','sendSnapshot','handoff','recoverStopped','groupRecoveryStatus','saveRelay','addMods','removeMod','searchMods','installMod','saveModTarget','openModPage','previewInvite','joinWithInvite','saveOnboarding','restoreSnapshot','createServer','configureSimpleProfile','saveGameGateway','openSetupLink','openIssueReport','selectServer','deleteServer','alwaysOnEnable','pairAlwaysOn','setupFabricMods','searchSetupMods','sharedInstallLocation','serverMoveInfo','pickServerLocation','moveServerFiles','keepOnlineStatus','keepOnlineSet','keepOnlineApprove','keepOnlineSetUpAddress',
+  // Rust dedicated server methods
+  'createRustServer','updateRustServer','getRustInfo','updateRustConfig','setRustModFramework','wipeRustServer','listRustPlugins','pickInstallRustPlugin','installRustPluginSource','setRustPluginEnabled','removeRustPlugin','readRustPluginConfig','writeRustPluginConfig','reloadRustPlugin','rustPlayerList','rustAdminAction','rustPublicAddressStatus','rustPublicAddressEnable','rustPublicAddressDisable',
+  // SeedHost Premium, Cloud Sync, and DeepSeek Agentic Helper methods
+  'premiumSignIn','premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncDelete','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperSetAutoApprove']);
 function boundedString(v:unknown,max:number):v is string{return typeof v==='string'&&v.length<=max&&!v.includes('\0');}
 function fingerprint(v:unknown):v is string{return typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);}
 function locationToken(v:unknown):v is string|null{return v===null||(typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v));}
@@ -432,6 +438,108 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       if(p.epoch!==undefined&&(typeof p.epoch!=='number'||!Number.isSafeInteger(p.epoch)||(p.epoch as number)<0))throw new Error('Invalid recovery context');
       return {confirmed:true,id:p.id??null,epoch:p.epoch??null};
     }
+    // ---- Rust Dedicated Server IPC validation ----
+    case 'createRustServer':{
+      const allowed=new Set(['name','hostname','description','headerImage','url','level','worldSize','seed','maxPlayers','port','queryPort','rconPort','saveInterval','tickrate','modFramework','pve','tags','installNow']);
+      if(Object.keys(p).some(k=>!allowed.has(k))||!boundedString(p.name,100)||!p.name.trim())throw new Error('Invalid Rust server creation payload');
+      return {...p};
+    }
+    case 'updateRustServer':
+    case 'getRustInfo':
+    case 'listRustPlugins':
+    case 'pickInstallRustPlugin':
+    case 'rustPlayerList':
+    case 'rustPublicAddressStatus':
+    case 'rustPublicAddressEnable':
+    case 'rustPublicAddressDisable':
+      if(Object.keys(p).join(',')!=='id'||!isServerId(p.id))throw new Error('Invalid Rust server id');
+      return {id:p.id};
+    case 'updateRustConfig':
+      if(Object.keys(p).sort().join(',')!=='id,patch'||!isServerId(p.id)||!p.patch||typeof p.patch!=='object'||Array.isArray(p.patch))throw new Error('Invalid Rust config update');
+      return {id:p.id,patch:{...(p.patch as Record<string,unknown>)}};
+    case 'setRustModFramework':
+      if(Object.keys(p).sort().join(',')!=='framework,id'||!isServerId(p.id)||!['vanilla','oxide'].includes(p.framework as string))throw new Error('Invalid Rust framework selection');
+      return {id:p.id,framework:p.framework};
+    case 'wipeRustServer':{
+      const allowed=new Set(['id','mode','seed','worldSize']);
+      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!['map','full'].includes(p.mode as string))throw new Error('Invalid Rust wipe request');
+      return {id:p.id,mode:p.mode,...('seed' in p?{seed:p.seed}:{}),...('worldSize' in p?{worldSize:p.worldSize}:{})};
+    }
+    case 'installRustPluginSource':
+      if(Object.keys(p).sort().join(',')!=='code,filename,id'||!isServerId(p.id)||!boundedString(p.filename,80)||typeof p.code!=='string'||p.code.length>2*1024*1024)throw new Error('Invalid Oxide plugin upload');
+      return {id:p.id,filename:p.filename,code:p.code};
+    case 'setRustPluginEnabled':
+      if(Object.keys(p).sort().join(',')!=='enabled,id,pluginName'||!isServerId(p.id)||!boundedString(p.pluginName,80)||typeof p.enabled!=='boolean')throw new Error('Invalid Oxide plugin toggle');
+      return {id:p.id,pluginName:p.pluginName,enabled:p.enabled};
+    case 'removeRustPlugin':
+    case 'readRustPluginConfig':
+    case 'reloadRustPlugin':
+      if(Object.keys(p).sort().join(',')!=='id,pluginName'||!isServerId(p.id)||!boundedString(p.pluginName,80))throw new Error('Invalid Oxide plugin request');
+      return {id:p.id,pluginName:p.pluginName};
+    case 'writeRustPluginConfig':
+      if(Object.keys(p).sort().join(',')!=='content,id,pluginName'||!isServerId(p.id)||!boundedString(p.pluginName,80)||typeof p.content!=='string'||p.content.length>1024*1024)throw new Error('Invalid Oxide plugin config');
+      return {id:p.id,pluginName:p.pluginName,content:p.content};
+    case 'rustAdminAction':{
+      const allowed=new Set(['id','kind','target','name','reason','message']);
+      const validKinds=['kick','ban','unban','say','save','owner','moderator','remove-owner','remove-moderator'];
+      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!validKinds.includes(p.kind as string))throw new Error('Invalid Rust admin action');
+      return {...p};
+    }
+    // ---- SeedHost Premium, Cloud Sync & Agentic Helper ----
+    case 'premiumSignIn':{
+      const allowed=new Set(['username','password','serviceUrl']);
+      if(Object.keys(p).some(k=>!allowed.has(k))||!boundedString(p.username,64)||!boundedString(p.password,128))throw new Error('Invalid Premium sign-in payload');
+      if('serviceUrl' in p&&p.serviceUrl!==undefined&&!boundedString(p.serviceUrl,256))throw new Error('Invalid Premium service URL');
+      return {username:p.username,password:p.password,...(typeof p.serviceUrl==='string'&&p.serviceUrl.trim()?{serviceUrl:p.serviceUrl.trim()}:{})};
+    }
+    case 'premiumQuote':
+    case 'premiumCheckout':
+      if(Object.keys(p).join(',')!=='selection'||!p.selection||typeof p.selection!=='object'||Array.isArray(p.selection))throw new Error('Invalid modular plan selection');
+      return {selection:p.selection};
+    case 'premiumVerifyCheckout':
+      if(Object.keys(p).join(',')!=='sessionId'||typeof p.sessionId!=='string'||!/^cs_[A-Za-z0-9_]{8,200}$/.test(p.sessionId))throw new Error('Invalid Stripe checkout session id');
+      return {sessionId:p.sessionId};
+    case 'premiumSetAutoSync':
+    case 'agentHelperSetAutoApprove':
+      if(Object.keys(p).join(',')!=='enabled'||typeof p.enabled!=='boolean')throw new Error('Invalid toggle value');
+      return {enabled:p.enabled};
+    case 'cloudGroupStatus':
+      if(Object.keys(p).join(',')!=='fingerprint'||!fingerprint(p.fingerprint))throw new Error('Invalid hosting group');
+      return {fingerprint:p.fingerprint};
+    case 'cloudKeepGroup':
+      if(Object.keys(p).sort().join(',')!=='fingerprint,name'||!fingerprint(p.fingerprint)||typeof p.name!=='string'||p.name.length>100||/[\x00-\x1f\x7f]/.test(p.name))throw new Error('Invalid SeedHost Cloud request');
+      return {fingerprint:p.fingerprint,name:p.name};
+    case 'cloudSyncList':
+      if(Object.keys(p).some(k=>k!=='serverId')||('serverId' in p&&p.serverId!==undefined&&p.serverId!==null&&!isServerId(p.serverId)))throw new Error('Invalid Cloud Sync filter');
+      return {serverId:typeof p.serverId==='string'?p.serverId:undefined};
+    case 'cloudSyncUpload':{
+      const allowed=new Set(['serverId','note','passphrase']);
+      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.serverId))throw new Error('Invalid Cloud Sync upload request');
+      if('note' in p&&p.note!==undefined&&p.note!==null&&!boundedString(p.note,200))throw new Error('Invalid backup note');
+      if('passphrase' in p&&p.passphrase!==undefined&&p.passphrase!==null&&!boundedString(p.passphrase,256))throw new Error('Invalid sync passphrase');
+      return {serverId:p.serverId,...(typeof p.note==='string'?{note:p.note}:{}),...(typeof p.passphrase==='string'&&p.passphrase?{passphrase:p.passphrase}:{})};
+    }
+    case 'cloudSyncRestore':{
+      const allowed=new Set(['cloudSnapshotId','passphrase']);
+      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.cloudSnapshotId))throw new Error('Invalid Cloud Sync restore request');
+      if('passphrase' in p&&p.passphrase!==undefined&&p.passphrase!==null&&!boundedString(p.passphrase,256))throw new Error('Invalid sync passphrase');
+      return {cloudSnapshotId:p.cloudSnapshotId,...(typeof p.passphrase==='string'&&p.passphrase?{passphrase:p.passphrase}:{})};
+    }
+    case 'cloudSyncDelete':
+      if(Object.keys(p).join(',')!=='cloudSnapshotId'||!isServerId(p.cloudSnapshotId))throw new Error('Invalid Cloud Sync snapshot id');
+      return {cloudSnapshotId:p.cloudSnapshotId};
+    case 'agentHelperSend':
+      if(Object.keys(p).join(',')!=='prompt'||!boundedString(p.prompt,4000)||!p.prompt.trim())throw new Error('Invalid Agentic Helper message');
+      return {prompt:p.prompt.trim()};
+    case 'agentHelperApprove':{
+      const allowed=new Set(['proposalId','stopAndRestartIfRunning']);
+      if(!Object.keys(p).every(k=>allowed.has(k))||typeof p.proposalId!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.proposalId))throw new Error('Invalid proposal id');
+      if(p.stopAndRestartIfRunning!==undefined&&typeof p.stopAndRestartIfRunning!=='boolean')throw new Error('Invalid restart option');
+      return {proposalId:p.proposalId,...(p.stopAndRestartIfRunning?{stopAndRestartIfRunning:true}:{})};
+    }
+    case 'agentHelperReject':
+      if(Object.keys(p).join(',')!=='proposalId'||typeof p.proposalId!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.proposalId))throw new Error('Invalid proposal id');
+      return {proposalId:p.proposalId};
     default:throw new Error('Unknown IPC method');
   }
 }

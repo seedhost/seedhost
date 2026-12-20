@@ -51,6 +51,7 @@ input:not([type]):focus-visible, :is(input[type='text'], input[type='search'], t
 .home-library [data-scene='marsh'] { --scene: url('marsh.png'); }
 .home-library [data-scene='highlands'] { --scene: url('highlands.png'); }
 .home-library [data-scene='sunset'] { --scene: url('sunset.png'); }
+.home-library [data-scene='rust'] { --scene: url('rust.png'); }
 .home-library .server-card-top {
   align-items: flex-start; min-height: clamp(92px, 10vw, 120px); padding: var(--s-5);
   margin: calc(-1 * var(--s-6)) calc(-1 * var(--s-6)) var(--s-1);

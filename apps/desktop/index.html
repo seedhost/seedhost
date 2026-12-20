@@ -31,6 +31,8 @@
   <link rel="stylesheet" href="feedback.css">
   <link rel="stylesheet" href="polish.css">
   <link rel="stylesheet" href="report-issue.css">
+  <link rel="stylesheet" href="rust.css">
+  <link rel="stylesheet" href="premium.css">
   <script src="loading.js" defer></script>
   <script src="tooltips.js" defer></script>
   <script src="sounds.js" defer></script>
@@ -53,6 +55,8 @@
   <script src="accounts.js" defer></script>
   <script src="nav.js" defer></script>
   <script src="report-issue.js" defer></script>
+  <script src="rust.js" defer></script>
+  <script src="premium.js" defer></script>
 </head>
 <body class="is-splashing">
   <dialog id="profile-dialog" class="sheet account-dialog profile-dialog" aria-labelledby="profile-title">
@@ -216,6 +220,7 @@
         <div class="footer-nav">
           <button class="guide-button" id="nav-setup" type="button"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-guide"/></svg></span><span class="nav-copy"><span class="nav-text">Setup guide</span><span class="nav-sub">Step by step</span></span></button>
           <button id="settings-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></span><span class="nav-copy"><span class="nav-text">App settings</span><span class="nav-sub">Look, startup &amp; updates</span></span><span id="nav-update-badge" class="nav-count nav-update-badge" hidden>NEW</span></button>
+          <button id="premium-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="premium-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg></span><span class="nav-copy"><span class="nav-text">Premium</span><span class="nav-sub">AI helper &amp; Cloud Sync</span></span><span id="nav-premium-badge" class="nav-count" hidden>MODULAR</span></button>
         </div>
         <div class="footer-row">
           <button id="profile-open" type="button" class="profile-button" aria-haspopup="dialog" data-hint="Profile and account settings"><span id="profile-avatar" class="avatar" aria-hidden="true"></span><span class="profile-copy"><span class="profile-label">Profile</span><span id="profile-name" class="section-caption"></span></span><span id="device-led" class="led" aria-hidden="true"></span></button>
@@ -235,6 +240,7 @@
       <div class="topbar">
         <p id="activity-message" class="activity" role="status" aria-live="polite">Reading app state…</p>
         <p id="action-loading" class="loading-feedback" role="status" aria-live="polite" aria-atomic="true" hidden><span class="loading-spinner" aria-hidden="true"></span><span class="loading-label"></span></p>
+        <button id="open-agent-helper-btn" type="button" class="agent-launch-pill" data-hint="DeepSeek V4.1 Flash Personal Agentic Helper"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg><span>AI Helper</span></button>
         <div class="window-controls" role="group" aria-label="Window controls">
           <button id="window-minimize" type="button" class="window-button" aria-label="Minimize" data-hint="Minimize"><svg class="icon" aria-hidden="true"><use href="#i-min"/></svg></button>
           <button id="window-maximize" type="button" class="window-button" data-maximized="false" aria-label="Maximize" data-hint="Maximize"><svg class="icon icon-to-maximize" aria-hidden="true"><use href="#i-maximize"/></svg><svg class="icon icon-to-restore" aria-hidden="true"><use href="#i-restore"/></svg></button>
@@ -286,7 +292,7 @@
         </div>
       </div>
       <div id="error-banner" class="notice notice-error" role="alert" hidden>
-        <span id="error-text"></span><button id="error-undo-mods" type="button" class="button button-small" hidden>Undo the last mod change</button><button id="error-copy" type="button" class="button button-small button-quiet">Copy details</button><button id="dismiss-error" type="button" class="text-button" aria-label="Dismiss error">Dismiss</button>
+        <span id="error-text"></span><button id="error-undo-mods" type="button" class="button button-small" hidden>Undo the last mod change</button><button id="error-ask-ai" type="button" class="button button-small" data-hint="Ask your Agentic Helper to diagnose and fix this error"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Ask AI Helper</button><button id="error-copy" type="button" class="button button-small button-quiet">Copy details</button><button id="dismiss-error" type="button" class="text-button" aria-label="Dismiss error">Dismiss</button>
       </div>
 
       <!-- ===== My server ===== -->
@@ -407,6 +413,149 @@
               </dl></details>
             </div>
 
+            <!-- ===== First-class Rust Dedicated Server Workspace (shown when active server is Rust) ===== -->
+            <section id="rust-workspace" class="rust-workspace" aria-label="Rust dedicated server controls" hidden>
+              <div class="rust-grid">
+                <div class="card rust-card">
+                  <div class="rust-card-head">
+                    <div>
+                      <h3>Let friends join</h3>
+                      <p class="field-help">Share one command friends paste in Rust.</p>
+                    </div>
+                    <span id="rust-public-badge" class="badge">Local only</span>
+                  </div>
+                  <p id="rust-public-detail" class="field-help" role="status"></p>
+                  <div id="rust-connect-box" class="rust-connect-box" hidden>
+                    <code id="rust-connect-cmd" class="mono"></code>
+                    <button id="rust-connect-copy" type="button" class="button button-small button-primary">Copy join command</button>
+                  </div>
+                  <p id="rust-connect-howto" class="field-help" hidden>In Rust, press <kbd class="kbd">F1</kbd>, paste this command, and press Enter.</p>
+                  <div class="playit-actions">
+                    <button id="rust-public-enable" type="button" class="button button-primary button-small">Get free join address</button>
+                    <button id="rust-public-disable" type="button" class="button button-small" hidden>Turn off public address</button>
+                  </div>
+                </div>
+
+                <div class="card rust-card">
+                  <div class="rust-card-head">
+                    <div>
+                      <h3>Server files &amp; mode</h3>
+                      <p class="field-help">Switch between Vanilla and Modded anytime.</p>
+                    </div>
+                    <span id="rust-runtime-pill" class="badge">Checking…</span>
+                  </div>
+                  <p id="rust-runtime-status" class="field-help" role="status"></p>
+                  <div id="rust-install-progress" class="rust-progress" hidden>
+                    <div class="rust-progress-head"><span id="rust-progress-label">Updating Rust…</span><span id="rust-progress-pct" class="mono"></span></div>
+                    <progress id="rust-progress-bar" max="100" value="0"></progress>
+                  </div>
+                  <div class="playit-actions">
+                    <div class="rust-framework-toggle" role="group" aria-label="Rust game mode">
+                      <button id="rust-fw-vanilla" type="button" class="button button-small">Standard (Vanilla)</button>
+                      <button id="rust-fw-oxide" type="button" class="button button-small">Modded (Oxide)</button>
+                    </div>
+                    <button id="rust-update-btn" type="button" class="button button-small">Check for Rust update</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rust-grid">
+                <div class="card rust-card">
+                  <div class="rust-card-head">
+                    <div>
+                      <h3>Online players &amp; chat</h3>
+                      <p class="field-help">Manage connected players and send messages.</p>
+                    </div>
+                    <span id="rust-rcon-badge" class="badge">Offline</span>
+                  </div>
+                  <div id="rust-live-stats" class="rust-stats-strip">Start the server to see online players, FPS, and chat controls.</div>
+                  <div class="playit-actions">
+                    <button id="rust-rcon-refresh-btn" type="button" class="button button-small">Refresh</button>
+                    <button id="rust-rcon-save-btn" type="button" class="button button-small">Save world now</button>
+                  </div>
+                  <form id="rust-rcon-broadcast-form" class="rust-broadcast-row">
+                    <input id="rust-rcon-broadcast-input" type="text" maxlength="400" placeholder="Send a message to everyone on the server…">
+                    <button id="rust-rcon-broadcast-btn" type="submit" class="button button-small button-primary">Send</button>
+                  </form>
+                  <ul id="rust-player-list" class="rust-player-list" aria-label="Online Rust players"></ul>
+                </div>
+
+                <div class="card rust-card">
+                  <div class="rust-card-head">
+                    <div>
+                      <h3>Wipe world</h3>
+                      <p class="field-help">Start fresh for a new season — we always back up first.</p>
+                    </div>
+                    <span class="badge">Auto-backup</span>
+                  </div>
+                  <div class="rust-wipe-grid">
+                    <div class="rust-wipe-box">
+                      <strong>Map Wipe (Keep Blueprints)</strong>
+                      <p class="field-help">Fresh map &amp; bases. Players keep all unlocked blueprints.</p>
+                      <button id="rust-wipe-map-btn" type="button" class="button button-small">Backup &amp; Map Wipe</button>
+                    </div>
+                    <div class="rust-wipe-box is-danger">
+                      <strong>Full Wipe (Fresh Start)</strong>
+                      <p class="field-help">Resets map, bases, and blueprints. Keeps settings &amp; plugins.</p>
+                      <button id="rust-wipe-full-btn" type="button" class="button button-small button-stop">Backup &amp; Full Wipe</button>
+                    </div>
+                  </div>
+                  <details class="rust-sub-details">
+                    <summary>Pick a custom seed or map size for next wipe</summary>
+                    <div class="rust-form-grid rust-details-body">
+                      <div class="rust-field"><label for="rust-wipe-seed">Next map seed (blank = random)</label><input id="rust-wipe-seed" type="number" min="0" max="2147483647" placeholder="Random seed"></div>
+                      <div class="rust-field"><label for="rust-wipe-worldsize">Next map size (optional)</label><input id="rust-wipe-worldsize" type="number" min="1000" max="6000" placeholder="Keep current"></div>
+                    </div>
+                  </details>
+                </div>
+              </div>
+
+              <div class="rust-grid">
+                <div class="card rust-card">
+                  <div class="rust-card-head">
+                    <div>
+                      <h3>Plugins (Oxide / uMod)</h3>
+                      <p class="field-help">Add <code>.cs</code> plugins to customize gather rates, kits, and more.</p>
+                    </div>
+                    <button id="rust-plugin-pick" type="button" class="button button-small button-primary">Add .cs plugin…</button>
+                  </div>
+                  <ul id="rust-plugin-list" class="rust-plugin-list" aria-label="Installed Rust Oxide plugins"></ul>
+                </div>
+
+                <div class="card rust-card">
+                  <div class="rust-card-head">
+                    <div>
+                      <h3>Server settings</h3>
+                      <p class="field-help">Stop the server to change settings.</p>
+                    </div>
+                  </div>
+                  <form id="rust-cfg-form">
+                    <div class="rust-form-grid">
+                      <div class="rust-field"><label for="rust-cfg-hostname">Server name</label><input id="rust-cfg-hostname" type="text" maxlength="128" required></div>
+                      <div class="rust-field"><label for="rust-cfg-maxplayers">Max players</label><input id="rust-cfg-maxplayers" type="number" min="1" max="500"></div>
+                      <div class="rust-field"><label for="rust-cfg-worldsize">Island size (1000–6000)</label><input id="rust-cfg-worldsize" type="number" min="1000" max="6000" step="50"></div>
+                      <div class="rust-field"><label for="rust-cfg-description">Description</label><input id="rust-cfg-description" type="text" maxlength="512" placeholder="Optional server description"></div>
+                    </div>
+                    <details class="rust-sub-details">
+                      <summary>Advanced settings (map type, seed, port, tickrate)</summary>
+                      <div class="rust-form-grid rust-details-body">
+                        <div class="rust-field"><label for="rust-cfg-level">Map type</label><select id="rust-cfg-level"><option value="Procedural Map">Procedural Map</option><option value="Barren">Barren</option><option value="HapisIsland">HapisIsland</option><option value="SavasIsland">SavasIsland</option></select></div>
+                        <div class="rust-field"><label for="rust-cfg-seed">Map seed</label><input id="rust-cfg-seed" type="number" min="0" max="2147483647"></div>
+                        <div class="rust-field"><label for="rust-cfg-port">Game port (UDP)</label><input id="rust-cfg-port" type="number" min="1024" max="65535"></div>
+                        <div class="rust-field"><label for="rust-cfg-saveinterval">Auto-save interval (sec)</label><input id="rust-cfg-saveinterval" type="number" min="60" max="3600"></div>
+                        <div class="rust-field"><label for="rust-cfg-tickrate">Tickrate</label><input id="rust-cfg-tickrate" type="number" min="10" max="100"></div>
+                        <div class="rust-field"><label for="rust-cfg-tags">Server tags</label><input id="rust-cfg-tags" type="text" maxlength="128" placeholder="monthly,vanilla"></div>
+                      </div>
+                    </details>
+                    <div class="playit-actions rust-form-actions">
+                      <label class="inline-check"><input id="rust-cfg-pve" type="checkbox"> PvE mode (no PvP damage)</label>
+                      <button id="rust-cfg-save" type="submit" class="button button-primary button-small">Save settings</button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </section>
+
             <section id="snapshot-history" class="snapshot-history card" aria-labelledby="snapshot-history-title" hidden><div class="compact-heading"><h3 id="snapshot-history-title" data-hint="Saved locally on this PC (not a remote backup). Restoring backs up your current world first so nothing is lost.">Backups</h3><button id="refresh-snapshots" type="button" class="button button-small button-quiet" data-hint="Refresh backup list">Refresh</button></div><div id="backup-policy-bar" class="backup-policy-bar"><div class="backup-policy-group"><label class="backup-policy-field" for="backup-retention" data-hint="Up to 3 backups kept per world, pinned backups included."><span>Keep backups</span><select id="backup-retention" disabled><option value="1">Latest only (1)</option><option value="2">Last 2 backups</option><option value="3">Last 3 backups (max)</option></select></label><span class="field-help backup-policy-note">Max 3 per world, pins included.</span></div><div class="backup-mirror-row"><div class="backup-mirror-copy"><span class="backup-mirror-label" data-hint="Copy backups to a USB drive or cloud folder for safekeeping if this PC fails.">Copy to another drive</span><span id="backup-mirror-path" class="backup-mirror-path">Not configured</span></div><div class="backup-mirror-actions"><button id="pick-backup-mirror" type="button" class="button button-small" disabled>Choose folder…</button><button id="mirror-backup-now" type="button" class="button button-small" hidden disabled>Mirror now</button><button id="clear-backup-mirror" type="button" class="text-button" hidden disabled>Clear</button></div></div></div><p id="backup-policy-feedback" class="field-help" role="status"></p><p id="snapshot-history-status" class="field-help" role="status"></p><ul id="snapshot-list" class="snapshot-list" aria-label="Backups"></ul></section>
 
             <section id="mods-details" class="card mods-workspace" aria-label="Mods discovery and installed files">
@@ -512,6 +661,184 @@
         </div>
       </section>
 
+      <!-- ===== SeedHost Premium (Modular Add-ons & Cloud Sync) ===== -->
+      <section id="premium-panel" class="page" role="tabpanel" aria-labelledby="premium-tab" hidden>
+        <div class="page-inner premium-page">
+          <header class="premium-header">
+            <div class="premium-header-copy">
+              <p class="eyebrow">SeedHost Premium</p>
+              <h1>Build your own plan</h1>
+              <p class="page-lead">Hosting Minecraft &amp; Rust with friends is always free. Add only the optional upgrades you want — change or cancel anytime.</p>
+            </div>
+            <div class="premium-header-actions">
+              <span id="premium-account-pill" class="badge">Free plan</span>
+              <button id="premium-open-agent-btn" type="button" class="button button-small"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>AI Helper</button>
+              <button id="premium-demo-btn" type="button" class="button button-small button-primary">Try Demo Mode</button>
+              <button id="premium-account-toggle-btn" type="button" class="button button-small">Sign in</button>
+            </div>
+          </header>
+
+          <div id="premium-account-panel" class="card premium-account-drawer" hidden>
+            <div id="premium-auth-signed-out">
+              <div class="premium-drawer-head">
+                <div>
+                  <h3>Sign in to your SeedHost Premium account</h3>
+                  <p class="field-help">Connect your account to subscribe or restore your active add-ons on this PC.</p>
+                </div>
+                <button id="premium-account-close-btn" type="button" class="icon-button" aria-label="Close sign in"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <form id="premium-signin-form" class="premium-auth-grid">
+                <div class="rust-field"><label for="premium-username">SeedHost username</label><input id="premium-username" type="text" required autocomplete="username" placeholder="Your username"></div>
+                <div class="rust-field"><label for="premium-password">Password</label><input id="premium-password" type="password" required autocomplete="current-password" placeholder="Your password"></div>
+                <button type="submit" class="button button-primary">Sign in</button>
+              </form>
+              <details class="rust-sub-details">
+                <summary>Custom Premium server address (advanced)</summary>
+                <div class="rust-details-body">
+                  <div class="rust-field"><label for="premium-service-url">Service URL</label><input id="premium-service-url" type="url" placeholder="https://premium.seedhost.org"></div>
+                </div>
+              </details>
+              <p id="premium-auth-feedback" class="field-help" role="status"></p>
+            </div>
+
+            <div id="premium-auth-signed-in" hidden>
+              <div class="premium-drawer-head">
+                <div>
+                  <strong id="premium-signed-in-user">Signed in</strong>
+                  <p id="premium-signed-in-detail" class="field-help">Manage billing, switch add-ons, or sync your subscription.</p>
+                </div>
+                <div class="playit-actions">
+                  <button id="premium-refresh-btn" type="button" class="button button-small">Refresh</button>
+                  <button id="premium-portal-btn" type="button" class="button button-small">Manage Billing</button>
+                  <button id="premium-signout-btn" type="button" class="button button-small">Sign out</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="premium-subtabs" role="tablist" aria-label="Premium sections">
+            <button id="premium-subtab-builder" type="button" class="button button-small is-active" role="tab" aria-selected="true">Plans &amp; Pricing</button>
+            <button id="premium-subtab-sync" type="button" class="button button-small" role="tab" aria-selected="false">Cloud Backups</button>
+          </div>
+
+          <!-- View 1: Modular Plan Builder -->
+          <div id="premium-view-builder">
+            <div class="premium-presets" aria-label="Quick plan presets">
+              <span class="premium-presets-label">Quick picks:</span>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none">AI Helper Only <strong>$2.50</strong></button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="none" data-preset-sync="sync_15gb">Cloud Sync Only <strong>$2.50</strong></button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="sync_15gb">Starter Bundle <strong>$5.00</strong> <span class="premium-pill-tag">Popular</span></button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_pro" data-preset-sync="sync_50gb">Power Host <strong>$10.00</strong></button>
+            </div>
+
+            <div class="premium-storefront">
+              <div class="premium-modules">
+                <section class="card premium-module-card" aria-labelledby="mod-agent-title">
+                  <div class="premium-module-head">
+                    <span class="premium-module-icon is-ai" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span>
+                    <div class="premium-module-copy">
+                      <div class="premium-module-title-row">
+                        <h2 id="mod-agent-title">Agentic Helper</h2>
+                        <span class="agent-model-chip">DeepSeek V4.1 Flash</span>
+                      </div>
+                      <p class="field-help">Your personal server mechanic. Finds why a server crashed or lagged and proposes 1-click fixes with an automatic backup first.</p>
+                    </div>
+                  </div>
+                  <div id="modular-agent-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-agent-title"></div>
+                  <ul class="premium-perks-list" aria-label="Agentic Helper features">
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Inspects live logs, configs, mods &amp; Rust plugins automatically</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Shows an exact preview and backs up your world before applying fixes</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Destructive changes always wait for your confirmation</span></li>
+                  </ul>
+                </section>
+
+                <section class="card premium-module-card" aria-labelledby="mod-sync-title">
+                  <div class="premium-module-head">
+                    <span class="premium-module-icon is-sync" aria-hidden="true"><svg class="icon"><use href="#i-backup"/></svg></span>
+                    <div class="premium-module-copy">
+                      <div class="premium-module-title-row">
+                        <h2 id="mod-sync-title">Cloud Sync &amp; Storage</h2>
+                        <span class="badge">End-to-End Encrypted</span>
+                      </div>
+                      <p class="field-help">Automatic off-site backups of your Minecraft and Rust worlds so you never lose progress and can restore on any PC.</p>
+                    </div>
+                  </div>
+                  <div id="modular-sync-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-sync-title"></div>
+                  <ul class="premium-perks-list" aria-label="Cloud Sync features">
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Auto-backs up cleanly every time you stop your server</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Encrypted on your PC (AES-256) before leaving your computer</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Restore any Minecraft world or Rust save onto another PC in 1 click</span></li>
+                  </ul>
+                </section>
+              </div>
+
+              <aside class="premium-receipt-col" aria-label="Your selected plan">
+                <div class="card premium-receipt">
+                  <div class="premium-receipt-head">
+                    <h2>Your Plan</h2>
+                    <span id="premium-plan-badge" class="badge">Customizing</span>
+                  </div>
+                  <ul id="modular-receipt-items" class="premium-receipt-items" aria-label="Selected add-ons"></ul>
+                  <div class="premium-receipt-divider" aria-hidden="true"></div>
+                  <div class="premium-receipt-total-row">
+                    <span>Monthly total</span>
+                    <div id="modular-total-price" class="modular-total">$0.00/mo</div>
+                  </div>
+                  <p id="modular-selected-summary" class="field-help modular-selected-summary">Pick any add-on on the left — starting at $2.50/mo.</p>
+                  <div id="premium-billing-alert" class="premium-billing-alert" hidden>
+                    <p id="premium-billing-alert-text" class="field-help"></p>
+                    <button id="premium-billing-alert-btn" type="button" class="button button-small button-primary"></button>
+                  </div>
+                  <div id="premium-checkout-pending" class="premium-pending-box" hidden>
+                    <span class="loading-spinner" aria-hidden="true"></span>
+                    <div>
+                      <strong>Waiting for Stripe Checkout…</strong>
+                      <p class="field-help">Finish in your browser — Seed Hosting unlocks your add-ons automatically.</p>
+                    </div>
+                  </div>
+                  <button id="premium-checkout-btn" type="button" class="button button-primary button-large premium-cta" disabled>Select an add-on</button>
+                  <button id="premium-receipt-demo-btn" type="button" class="button premium-cta-secondary" hidden>Preview free in Local Demo Mode</button>
+                  <p class="premium-receipt-fine">Monthly prices before tax. Applicable tax added at checkout. Plan changes are prorated. Cancel anytime and keep access through the paid period.</p>
+                  <div class="premium-free-box">
+                    <strong>Always free in SeedHost</strong>
+                    <p class="field-help">Local Minecraft &amp; Rust hosting, Hosting Groups with friends, playit.gg public addresses, and local backups are free forever.</p>
+                  </div>
+                </div>
+              </aside>
+            </div>
+          </div>
+
+          <!-- View 2: Cloud Backups -->
+          <div id="premium-view-sync" hidden>
+            <div class="card rust-card">
+              <div class="rust-card-head">
+                <div>
+                  <h3>Encrypted Cloud Backups</h3>
+                  <p class="field-help">Your worlds are encrypted on this PC before being uploaded.</p>
+                </div>
+                <label class="inline-check"><input id="cloud-sync-auto-toggle" type="checkbox"> Auto-sync after server stop</label>
+              </div>
+              <p id="cloud-sync-quota-label" class="field-help"></p>
+              <div class="premium-meter"><progress id="cloud-sync-meter-bar" class="premium-meter-bar" max="100" value="0"></progress></div>
+              <div class="rust-form-grid">
+                <div class="rust-field"><label for="cloud-sync-note">Backup label (optional)</label><input id="cloud-sync-note" type="text" maxlength="200" placeholder="e.g. Before Ender Dragon or Monthly Wipe"></div>
+              </div>
+              <details class="rust-sub-details">
+                <summary>Cross-PC passphrase (optional — needed only to restore on a different computer)</summary>
+                <div class="rust-details-body">
+                  <div class="rust-field"><label for="cloud-sync-passphrase">Encryption passphrase</label><input id="cloud-sync-passphrase" type="password" maxlength="256" placeholder="Leave blank to use this PC’s automatic vault key"></div>
+                </div>
+              </details>
+              <div class="playit-actions">
+                <button id="cloud-sync-upload-btn" type="button" class="button button-primary button-small">Back up active server now</button>
+              </div>
+              <p id="cloud-sync-feedback" class="field-help" role="status"></p>
+              <ul id="cloud-sync-list" class="cloud-sync-list" aria-label="Cloud Sync snapshots"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- ===== Friends: requests & invites, hosting groups, friends (top to bottom) ===== -->
       <section id="friends-panel" class="page friends-page" role="tabpanel" aria-labelledby="friends-tab" hidden>
         <div class="page-inner">
@@ -577,6 +904,14 @@
               <p id="friend-feedback" class="field-help" role="status" aria-live="polite">Not in a group yet.</p>
               <p id="friend-last-checked" class="field-help"></p><p id="friend-holder" class="holder-line" role="status">Current holder: not checked</p><ul id="friend-list" class="friend-list" aria-label="Group members"></ul>
             </div>
+            <section id="cloud-group-card" class="card card-tight cloud-group-card" aria-labelledby="cloud-group-title" hidden>
+              <div class="keep-online-head">
+                <div class="keep-online-heading"><h3 id="cloud-group-title" data-hint="SeedHost Premium Cloud Sync. SeedHost's server keeps this group's world and address online, so friends can start it even when every PC is off.">Keep in SeedHost Cloud</h3><p id="cloud-group-help" class="field-help">Friends can play even when every PC is off. One address, no setup.</p></div>
+                <button id="cloud-group-on" type="button" class="button button-small button-primary">Turn on</button>
+              </div>
+              <p id="cloud-group-status" class="keep-online-status" role="status" aria-live="polite"></p>
+              <div id="cloud-group-address-row" class="cloud-group-address-row" hidden><code id="cloud-group-address" class="cloud-group-address"></code><button id="cloud-group-copy" type="button" class="button button-small">Copy</button><button id="cloud-group-off" type="button" class="button button-small" data-hint="Moves the group, its world and its address back to this PC with the same verified move as Keep this group online. Nothing is deleted until your PC has it.">Move back to my PC</button></div>
+            </section>
             <section id="keep-online-card" class="card card-tight keep-online-card" aria-labelledby="keep-online-title" hidden>
               <div class="keep-online-head">
                 <div class="keep-online-heading"><h3 id="keep-online-title" data-hint="Optional. Turn it on, on a PC that stays on (such as a mini PC), so friends can play even when your PC is off.">Keep this group online</h3><p id="keep-online-switch-help" class="field-help">Optional. Keep a PC on for friends.</p></div>
@@ -814,10 +1149,11 @@
       <p id="setup-error" class="notice notice-error" role="alert" hidden></p><button id="setup-close-unsaved" type="button" class="text-button" hidden>Close without saving progress</button>
       <div class="setup-body">
         <section id="setup-server" data-setup-panel="server">
-          <p id="setup-intro" class="setup-lead">Play Minecraft Java with friends. Host on this PC or join their world.</p>
+          <p id="setup-intro" class="setup-lead">Play Minecraft or Rust with friends. Host on this PC or join their world.</p>
           <p id="setup-existing" class="setup-done-note" hidden></p>
           <div id="setup-choices" class="setup-choices" role="group" aria-label="How do you want to start?">
             <button id="setup-choose-create" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span><span class="choice-tag">Recommended</span><strong>Create a new world</strong><span>Start with Vanilla, or add mods and plugins.</span></button>
+            <button id="setup-choose-rust" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span><span class="choice-tag">New</span><strong>Create a Rust server</strong><span>Host a Rust survival game server (Steam) — auto-installed and ready to play.</span></button>
             <button id="setup-choose-modpack" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><strong>Install a modpack</strong><span>Browse Modrinth or open a local .mrpack file.</span></button>
             <button id="setup-import" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-folder"/></svg></span><strong>Use a server I already have</strong><span>Import a folder or .zip without changing the original.</span></button>
             <button id="setup-choose-join" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-friends"/></svg></span><strong>Join a friend’s world</strong><span>Give your friend your username, then accept their invitation.</span></button>
@@ -909,6 +1245,66 @@
               <div class="form-section"><label for="setup-modpack-name" class="section-title">Name your world</label><input id="setup-modpack-name" class="input-large" type="text" maxlength="80" autocomplete="off"></div>
               <div class="setup-create-actions"><button id="setup-modpack-create" type="submit" class="button button-primary button-large">Install &amp; create world</button><span class="field-help">Downloads verified server files, loader, Java, and pack mods (starts with 4 GB RAM).</span></div>
               <p class="field-help eula-note">By creating a world you agree to the <button type="button" data-setup-link="eula" class="text-button inline-link">Minecraft EULA</button>.</p>
+            </div>
+          </form>
+          <form id="setup-rust-form" class="setup-create-form" novalidate hidden>
+            <div class="world-preview rust-preview-card">
+              <div class="world-preview-art rust-preview-art" aria-hidden="true"><img class="rust-preview-img" src="rust.png" alt=""></div>
+              <div class="world-preview-copy">
+                <p class="eyebrow">YOUR NEW RUST SERVER</p>
+                <p id="setup-rust-preview-name" class="world-preview-name">My Rust Island</p>
+                <p id="setup-rust-preview-meta" class="world-preview-meta">Standard (Vanilla) · Medium island · Up to 50 players</p>
+              </div>
+              <p id="setup-rust-preview-ready" class="world-preview-ready" role="status" aria-live="polite">Auto-installs (~10 GB)</p>
+            </div>
+
+            <div class="form-section">
+              <div class="form-section-head"><span class="section-num" aria-hidden="true">1</span><div><label for="setup-rust-name" class="section-title">Name your Rust server</label><p class="field-help">Friends see this name when connecting. You can rename it anytime.</p></div></div>
+              <div class="name-row">
+                <input id="setup-rust-name" class="input-large" type="text" maxlength="100" value="My Rust Island" autocomplete="off" required>
+                <button id="setup-rust-random-name" type="button" class="button dice-button" data-hint="Suggest a Rust island name"><svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg>Surprise me</button>
+              </div>
+            </div>
+
+            <fieldset class="form-section">
+              <legend class="form-section-head"><span class="section-num" aria-hidden="true">2</span><span><span class="section-title">Game style</span><span class="field-help">Not sure? Pick Standard for classic Rust — you can turn on plugins anytime later.</span></span></legend>
+              <div class="option-tiles rust-style-tiles">
+                <label class="option-tile"><input type="radio" name="setup-rust-style" value="vanilla" checked><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span><span class="tile-copy"><strong>Standard (Vanilla)</strong><span>Classic Rust survival, straight from Facepunch.</span></span></label>
+                <label class="option-tile"><input type="radio" name="setup-rust-style" value="oxide"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>Modded (Plugins)</strong><span>Adds Oxide / uMod for 2x gather, kits &amp; custom plugins.</span></span></label>
+              </div>
+              <select id="setup-rust-framework" class="select-bridge" tabindex="-1" aria-hidden="true"><option value="vanilla">Vanilla Rust</option><option value="oxide">Oxide / uMod (C# Plugins)</option></select>
+            </fieldset>
+
+            <fieldset class="form-section">
+              <legend class="form-section-head"><span class="section-num" aria-hidden="true">3</span><span><span class="section-title">Rust island size</span><span class="field-help">Unlike Minecraft’s infinite worlds, Rust generates a circular ocean island. Standard (3500m) fits most groups, and smaller islands use less RAM.</span></span></legend>
+              <div class="option-tiles rust-size-tiles">
+                <label class="option-tile"><input type="radio" name="setup-rust-preset" value="small"><span class="tile-copy"><strong>Cozy Friends</strong><span>Small map · up to 16 players · fastest load</span></span></label>
+                <label class="option-tile"><input type="radio" name="setup-rust-preset" value="medium" checked><span class="tile-copy"><strong>Standard Squad</strong><span>Medium map · up to 50 players · balanced monuments</span></span></label>
+                <label class="option-tile"><input type="radio" name="setup-rust-preset" value="large"><span class="tile-copy"><strong>Large Island</strong><span>Big map · up to 100 players · needs 16 GB+ RAM</span></span></label>
+              </div>
+              <label class="inline-check setup-hardcore-check rust-pve-check" for="setup-rust-pve"><input id="setup-rust-pve" type="checkbox"><span><strong>Friendly PvE mode</strong> · no player-vs-player damage — great for co-op building</span></label>
+            </fieldset>
+
+            <details id="setup-rust-advanced" class="setup-more">
+              <summary>Customize map type, seed, players &amp; download</summary>
+              <div class="rust-form-grid rust-details-body">
+                <div class="rust-field"><label for="setup-rust-level">Map type</label><select id="setup-rust-level"><option value="Procedural Map">Procedural Map</option><option value="Barren">Barren</option><option value="HapisIsland">HapisIsland</option><option value="SavasIsland">SavasIsland</option></select></div>
+                <div class="rust-field"><label for="setup-rust-worldsize">Exact map size (1000–6000)</label><input id="setup-rust-worldsize" type="number" min="1000" max="6000" step="50" value="3500"></div>
+                <div class="rust-field"><label for="setup-rust-maxplayers">Max players</label><input id="setup-rust-maxplayers" type="number" min="1" max="500" value="50"></div>
+                <div class="rust-field"><label for="setup-rust-seed">Map seed (optional)</label><div class="name-row"><input id="setup-rust-seed" type="number" min="0" max="2147483647" placeholder="Random"><button id="setup-rust-random-seed" type="button" class="button button-small">Random</button></div></div>
+              </div>
+              <label class="inline-check rust-install-check" for="setup-rust-install-now"><input id="setup-rust-install-now" type="checkbox" checked><span>Download official Rust server files automatically (~10 GB, one-time)</span></label>
+            </details>
+
+            <div id="setup-rust-progress" class="rust-progress" hidden>
+              <div class="rust-progress-head"><span id="setup-rust-progress-label">Getting Rust ready…</span><span id="setup-rust-progress-pct" class="mono"></span></div>
+              <progress id="setup-rust-progress-bar" max="100" value="0"></progress>
+            </div>
+            <p id="setup-rust-feedback" class="field-help" role="status"></p>
+            <div class="setup-create-actions">
+              <button id="setup-rust-create" type="submit" class="button button-primary button-large">Create Rust server</button>
+              <button id="setup-rust-back" type="button" class="text-button">← Back to choices</button>
+              <span class="field-help">Sets everything up automatically. Nothing starts until you press Start server.</span>
             </div>
           </form>
         </section>
@@ -1214,6 +1610,73 @@
     </div>
     <p id="group-invite-link-error" class="field-help is-error" role="alert" hidden></p>
   </dialog>
+  <dialog id="rust-plugin-config-dialog" class="sheet account-dialog rust-plugin-config-dialog" aria-labelledby="rust-plugin-config-title">
+    <div class="sheet-head"><h2 id="rust-plugin-config-title">Edit Oxide plugin config</h2><button id="rust-plugin-config-close" type="button" class="icon-button" aria-label="Close plugin config"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <p class="field-help">Validated JSON — saved atomically into <code>oxide/config/</code>.</p>
+    <textarea id="rust-plugin-config-text" spellcheck="false"></textarea>
+    <p id="rust-plugin-config-error" class="field-help is-error" role="alert"></p>
+    <footer class="location-dialog-footer">
+      <button id="rust-plugin-config-cancel" type="button" class="button">Cancel</button>
+      <button id="rust-plugin-config-save" type="button" class="button button-primary">Save JSON</button>
+    </footer>
+  </dialog>
+
+  <dialog id="agent-helper-drawer" class="agent-drawer" aria-labelledby="agent-drawer-title">
+    <div class="agent-drawer-inner">
+      <header class="agent-drawer-head">
+        <div>
+          <h2 id="agent-drawer-title"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Helper <span class="agent-model-chip">DeepSeek V4.1 Flash</span></h2>
+        </div>
+        <button id="agent-drawer-close" type="button" class="icon-button" aria-label="Close AI Helper"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </header>
+
+      <div id="agent-context-bar" class="agent-context-bar" role="status">
+        <span id="agent-context-dot" class="agent-context-dot" aria-hidden="true"></span>
+        <span id="agent-context-text">No server selected yet</span>
+      </div>
+
+      <div id="agent-paywall-card" class="agent-messages" hidden>
+        <div class="card rust-card">
+          <h3>Unlock your Agentic Helper</h3>
+          <p class="field-help">Powered by <strong>DeepSeek V4.1 Flash</strong>. Reads your logs and crash reports, recommends &amp; installs compatible Modrinth mods, tunes RAM &amp; lag settings, manages players, and fixes Rust/Oxide configs — always with a backup first.</p>
+          <ul class="field-help agent-paywall-list">
+            <li><strong>Standard — $2.50/mo</strong> · Everyday troubleshooting, lag fixes &amp; config edits</li>
+            <li><strong>Pro — $5.00/mo</strong> · 2× monthly AI allowance for big modpacks &amp; Rust servers</li>
+          </ul>
+          <button id="agent-paywall-upgrade-btn" type="button" class="button button-primary">Add AI Helper in Premium</button>
+        </div>
+      </div>
+
+      <div id="agent-chat-body" class="agent-chat-body">
+        <div class="agent-toolbar">
+          <div class="agent-quota-wrap">
+            <span id="agent-quota-text" class="field-help">DeepSeek V4.1 Flash</span>
+            <progress id="agent-quota-bar" class="agent-quota-bar" max="100" value="0" hidden></progress>
+          </div>
+          <div class="agent-toolbar-right">
+            <label class="inline-check" data-hint="Safe config, RAM & backup tweaks apply automatically. Mod removal & Rust wipes always ask first."><input id="agent-auto-approve-toggle" type="checkbox"> Auto-apply safe fixes</label>
+            <button id="agent-reset-btn" type="button" class="text-button">New chat</button>
+          </div>
+        </div>
+        <div id="agent-bulk-approve-bar" class="agent-bulk-bar" hidden>
+          <span id="agent-bulk-label" class="field-help"></span>
+          <button id="agent-approve-all-safe-btn" type="button" class="button button-small button-primary">Approve all safe fixes</button>
+        </div>
+        <div id="agent-messages" class="agent-messages" aria-live="polite"></div>
+        <div id="agent-starters" class="agent-starters" aria-label="Quick prompts">
+          <button type="button" class="button button-small agent-starter-btn" data-prompt="Check my server status, crash reports, and latest logs. Is anything broken or misconfigured?">Diagnose issues</button>
+          <button type="button" class="button button-small agent-starter-btn" data-prompt="My server feels laggy. Inspect my settings, RAM, and logs, then propose safe optimizations.">Fix lag &amp; RAM</button>
+          <button type="button" class="button button-small agent-starter-btn" data-prompt="Check my installed mods or plugins for conflicts and available updates.">Check mods &amp; updates</button>
+          <button type="button" class="button button-small agent-starter-btn" data-prompt="Save a verified local backup snapshot of my server right now.">Save backup</button>
+        </div>
+        <form id="agent-composer-form" class="agent-composer">
+          <textarea id="agent-prompt-input" rows="2" maxlength="4000" placeholder="Ask anything — fix crashes, tune lag, install Modrinth mods, whitelist a friend, or tweak Rust…" autocomplete="off"></textarea>
+          <button id="agent-send-btn" type="submit" class="button button-primary">Send</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
   <div id="zip-drop-overlay" class="zip-drop-overlay" hidden><div class="zip-drop-card"><svg class="icon" aria-hidden="true"><use href="#i-import"/></svg><strong>Drop to import this server</strong><span>A server folder or .zip</span></div></div>
   <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 </body>

@@ -22,6 +22,7 @@
 .setup-header #setup-save-close:hover { background: var(--c-surface-2); }
 .setup-body .setup-choices { gap: var(--s-6); }
 #setup-choose-create { --scene: url('grove.png'); }
+#setup-choose-rust { --scene: url('rust.png'); }
 #setup-choose-modpack { --scene: url('alpine.png'); }
 #setup-import { --scene: url('mesa.png'); }
 #setup-choose-join { --scene: url('lagoon.png'); }
