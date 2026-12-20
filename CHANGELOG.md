@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+
+Stable release for Windows and Linux x64. Both portable builds are unsigned. Everyone in a hosting group should update to 1.1.0 before hosting together. Keep your own backups of important worlds: SeedHost Cloud is an extra copy, not a replacement.
+
+- **Rust servers:** Seed Hosting can now host a Rust dedicated server. In setup, choose **Create a Rust server**: the app installs the server through SteamCMD and Oxide (uMod) if you want plugins, then starts it. The Rust workspace shows status and online players, the join command, a game mode, **Wipe world** (with an option to keep blueprints), and the Oxide plugin list with a config editor. Backups cover Rust saves too. Tested end to end on Windows; Linux uses the same code but has had less testing.
+- **SeedHost Premium (optional, paid):** A new **Premium** tab sells two monthly add-ons. Everything that was free stays free.
+  - **Agentic Helper** ($2.50 or $5.00 a month): a chat that reads your server's settings, logs and mods and helps fix problems. It asks before changing anything and has a monthly usage budget, so you are never charged more than the plan price.
+  - **Cloud Sync** ($2.50 for 15 GB or $5.00 for 50 GB a month): **Encrypted Cloud Backups** of your worlds, encrypted on your PC before upload, that you can restore on any PC.
+  - Checkout, plan changes and cancelling go through Stripe. Premium is sold through Link, Stripe's reseller service, which adds any sales tax at checkout. Cancelling keeps your add-on until the end of the paid month. See the [Premium](https://seedhost.org/premium), [Terms](https://seedhost.org/terms), [Privacy](https://seedhost.org/privacy) and [Refund](https://seedhost.org/refunds) pages.
+- **Keep a group in SeedHost Cloud (with Cloud Sync):** On a group world, **Sharing → Group → Keep in SeedHost Cloud → Turn on** moves the world and the group's address to SeedHost's server. Any member can then start the world even when every other PC is off, and friends always join through one address such as `yourworld.play.seedhost.org`. Minecraft still runs on the PC of whoever presses Start. **Move back to my PC** brings the group home with the same verified move; nothing is deleted until your PC has it. If a plan ends, the stored world is kept.
+- **Refunds and disputes:** A refunded payment ends that add-on at once. While a bank dispute is open, Premium pauses with a plain message, your worlds and backups stay, and it turns back on if the dispute is settled in SeedHost's favour.
+
 ## 1.0.7
 
 Stable release for Windows and Linux x64. Both portable builds are unsigned.

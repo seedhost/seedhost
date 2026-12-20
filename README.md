@@ -26,7 +26,7 @@
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.5-57606a?style=flat-square" alt="Node.js"></a>
 </p>
 
-> **Current release: 1.0.7** — unsigned portable builds for Windows x64 and Linux x64. Keep independent backups of worlds you care about.
+> **Current release: 1.1.0** — unsigned portable builds for Windows x64 and Linux x64. Adds Rust servers and optional SeedHost Premium. Keep independent backups of worlds you care about.
 >
 > The app is called **Seed Hosting**. The repository, package, CLI, IPC channel and profile directory use the `seedhost` name.
 
