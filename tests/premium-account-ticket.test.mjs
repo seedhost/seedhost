@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -26,7 +26,7 @@ async function setup(t) {
   });
   const { baseUrl } = await premium.start();
   const login = await device.call('register', { username: 'island', password: randomUUID() });
-  return { root, device, login, baseUrl, endpoint };
+  return { root, device, login, baseUrl, endpoint, premium };
 }
 
 test('the directory advertises service tickets', async t => {
@@ -71,4 +71,57 @@ test('password sign-in keeps working for 1.1.0 apps', async t => {
   await device.call('register', { username: 'meadow', password: 'meadow-pass-1' });
   const client = new PremiumClient(join(root, 'old'), { baseUrl });
   assert.equal((await client.signIn('meadow', 'meadow-pass-1')).username, 'meadow');
+});
+
+test('upgrading from the demo uses the configured service, never the old port, token or backup key', async t => {
+  const { root, device, login, baseUrl } = await setup(t);
+  const profile = join(root, 'upgrade');
+  const demo = new PremiumService({ root: join(root, 'demo'), devMock: true });
+  const old = await demo.start();
+  try {
+    const legacy = new PremiumClient(profile);
+    await legacy.signIn('island', randomUUID(), old.baseUrl);
+    const key = await legacy.getOrCreateSyncKey();
+    await legacy.setAutoSyncOnStop(true);
+    const defaultClient = new PremiumClient(profile);
+    assert.equal(await defaultClient.resolveBaseUrl(), 'https://premium.seedhost.org');
+    assert.equal((await defaultClient.getSessionInfo()).signedIn, false);
+    const target = new PremiumClient(profile, { baseUrl });
+    assert.equal((await target.getSessionInfo()).autoSyncOnStop, false);
+    await assert.rejects(target.getSubscription(), /Sign in/);
+    await writeFile(join(profile, 'premium-service.json'), JSON.stringify({ baseUrl }));
+    const upgraded = new PremiumClient(profile);
+    const { ticket } = await device.call('service-ticket', { token: login.token, audience: 'premium' });
+    assert.equal((await upgraded.signInWithTicket(ticket)).username, 'island');
+    assert.equal((await upgraded.getSubscription()).status, 'none');
+    assert.equal((await upgraded.getSessionInfo()).autoSyncOnStop, false);
+    assert.ok(!key.equals(await upgraded.getOrCreateSyncKey()));
+    const next = new PremiumClient(profile);
+    assert.equal((await next.getSessionInfo()).signedIn, true);
+    assert.ok((await next.getOrCreateSyncKey()).equals(await upgraded.getOrCreateSyncKey()));
+    await next.signIn('island', randomUUID(), old.baseUrl);
+    assert.ok(key.equals(await next.getOrCreateSyncKey()), 'old backup key still recoverable');
+  } finally { await demo.close(); }
+});
+
+test('a rejected Premium token renews once from the same SeedHost login, without losing Cloud Sync settings', async t => {
+  const { root, device, login, baseUrl, premium } = await setup(t);
+  const profile = join(root, 'revoked');
+  const client = new PremiumClient(profile, { baseUrl });
+  const ticket = async () => (await device.call('service-ticket', { token: login.token, audience: 'premium' })).ticket;
+  await client.signInWithTicket(await ticket());
+  const key = await client.getOrCreateSyncKey();
+  await client.setAutoSyncOnStop(true);
+  const invalidate = async () => premium.store.revokeSession(JSON.parse(await readFile(join(profile, 'premium-session.json'), 'utf8')).plainToken);
+  await invalidate();
+  let tries = 0;
+  const refresh = () => client.getSubscriptionOrSignedOut(async () => { tries++; return ticket(); });
+  assert.equal((await refresh()).subscription?.username, 'island');
+  assert.equal((await refresh()).autoSyncOnStop, true);
+  assert.ok(key.equals(await client.getOrCreateSyncKey()));
+  assert.equal(tries, 1);
+  await invalidate();
+  const rejected = await client.getSubscriptionOrSignedOut(async () => { tries++; return 'b'.repeat(64); });
+  assert.equal(rejected.signedIn, false);
+  assert.equal(tries, 2);
 });

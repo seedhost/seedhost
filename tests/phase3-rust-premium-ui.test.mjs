@@ -350,3 +350,29 @@ test('a dispute pause explains itself, keeps worlds visible, and offers no plan 
   await page.locator('[data-category="agent"][data-tier="agent_pro"]').click();
   assert.equal(await page.locator('#premium-checkout-btn').isDisabled(), true);
 });
+
+test('Premium connection failures offer retry, not another login, and keep the chosen add-on', async t => {
+  const page = await openUi(t, { state: makeBaseState() });
+  await page.locator('#premium-tab').click();
+  await page.evaluate(() => {
+    const fixture = window.phase3Fixture;
+    fixture.connected = fixture.premiumStatus;
+    fixture.premiumStatus = { signedIn: false, account: { signedIn: true, username: 'alex' },
+      catalog: fixture.connected.catalog, subscription: null, error: 'fetch failed' };
+    window.dispatchEvent(new Event('seedhost-premium-account'));
+  });
+  await page.waitForFunction(() => !document.querySelector('#premium-account-pill').classList.contains('is-ok') &&
+    document.querySelector('#premium-account-toggle-btn').textContent !== 'Account & Billing');
+  await page.locator('[data-preset-sync="sync_15gb"][data-preset-agent="none"]').click();
+  const checkout = page.locator('#premium-checkout-btn');
+  assert.match(await checkout.textContent(), /retry/i);
+  assert.match(await page.locator('#premium-account-pill').textContent(), /@alex/);
+  assert.equal(await page.locator('#premium-auth-feedback').isVisible(), true);
+  await page.evaluate(() => { window.phase3Fixture.premiumStatus = window.phase3Fixture.connected; });
+  await checkout.click();
+  await page.waitForFunction(() => document.querySelector('#premium-checkout-btn').textContent.includes('Subscribe with Stripe'), null, {timeout:3000});
+  assert.equal(await page.evaluate(() => window.phase3Fixture.calls.filter(c => c.method === 'premiumCheckout').length), 0);
+  await checkout.click();
+  assert.deepEqual(await page.evaluate(() => window.phase3Fixture.calls.filter(c => c.method === 'premiumCheckout').map(c => c.payload)),
+    [{selection: {agent: 'none', cloudSync: 'sync_15gb'}}]);
+});
