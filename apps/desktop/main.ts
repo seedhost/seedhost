@@ -45,7 +45,6 @@ import { PremiumClient } from '../../src/core/premium-client.js';
 import { keepGroupInCloud } from '../../src/core/cloud-group-setup.js';
 import { uploadServerSnapshotToCloud, downloadCloudSnapshotToFolder } from '../../src/core/cloud-sync.js';
 import { AgenticHelper } from '../../src/core/agentic-helper.js';
-import { PremiumService } from '../../src/premium/server.js';
 import type { ModularSelection } from '../../src/premium/plans.js';
 const setupLinks: Record<string,string> = Object.freeze({
   eula:'https://www.minecraft.net/en-us/eula',
@@ -81,7 +80,7 @@ function resolvePickedLocation(token: string): string {
   return folder;
 }
 let window:BrowserWindow;let tray:Tray;let backend:SeedHostApplication;let helpers:GroupHelpers;let publicAddress:PerServerPublicAddresses;let keepOnline:KeepOnlineService|undefined;
-let premiumClient:PremiumClient;let agentHelper:AgenticHelper;let devMockPremiumService:PremiumService|undefined;
+let premiumClient:PremiumClient;let agentHelper:AgenticHelper;
 /** Requests to keep a group online (banner, badges, notification): the last list read, and a fresh read. */
 let keepOnlineRequests:Awaited<ReturnType<KeepOnlineService['requests']>>=[];let keepOnlineRequestsAt=0;let refreshKeepOnlineRequests:(()=>Promise<typeof keepOnlineRequests>)|undefined;let quitAllowed=false;let quitting=false;
 let appNotice:string|null=null;let appNoticeAction:{notice:string;page:'playit-agents'}|null=null;const incomingHandoff=new InlineHandoffConsent();
@@ -348,7 +347,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
   app.on('open-url',(event,url)=>{event.preventDefault();captureProtocolDeepLink(url);show();});
   app.on('second-instance',(_event,argv)=>{captureProtocolDeepLink(extractProtocolUrlFromArgv(argv));show();});
   app.on('before-quit',event=>{if(!quitAllowed){event.preventDefault();void quit();}});
-  app.on('will-quit',()=>{void devMockPremiumService?.close().catch(()=>undefined);closeWindowsProbe();});
+  app.on('will-quit',()=>{closeWindowsProbe();});
   app.whenReady().then(async()=>{
     // Register the seedhost:// protocol only for packaged non-test profiles so dev/test runs never mutate OS registry.
     if(app.isPackaged&&!profileArgument){try{app.setAsDefaultProtocolClient('seedhost');}catch{/* best-effort protocol registration */}}
@@ -1755,17 +1754,6 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return keepGroupInCloud({premium:premiumClient,group,worldName:p.name as string,
             invite:device=>backend.createInviteForGroup(group,device),
             approve:device=>service.approve(group,device,true)});
-        }
-        case 'premiumStartDevMock':{
-          if(!devMockPremiumService){
-            devMockPremiumService=new PremiumService({root:path.join(root,'premium-dev-mock'),devMock:true});
-            await devMockPremiumService.start();
-          }
-          const addr=devMockPremiumService.address!;
-          const acct=await accounts.status().catch(()=>null);
-          const demoUser=acct?.username||'seedhost_demo';
-          const subscription=await premiumClient.signIn(demoUser,'demo-local-session',addr.baseUrl);
-          return {baseUrl:addr.baseUrl,subscription};
         }
         case 'premiumQuote':return premiumClient.quoteLocal(p.selection as ModularSelection);
         case 'premiumCheckout':{

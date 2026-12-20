@@ -179,17 +179,14 @@
     if (accountPill) {
       if (signedIn && sub) {
         accountPill.textContent = sub.entitlements.active
-          ? `@${sub.username} · ${sub.formattedMonthly}${sub.devMock ? ' (Demo)' : ''}`
-          : `@${sub.username} · Free plan${sub.devMock ? ' (Demo)' : ''}`;
+          ? `@${sub.username} · ${sub.formattedMonthly}`
+          : `@${sub.username} · Free plan`;
         accountPill.className = `badge ${sub.entitlements.active ? 'is-ok' : ''}`;
       } else {
         accountPill.textContent = 'Free plan';
         accountPill.className = 'badge';
       }
     }
-
-    const demoBtn = $('premium-demo-btn');
-    if (demoBtn) demoBtn.hidden = signedIn;
 
     const toggleBtn = $('premium-account-toggle-btn');
     if (toggleBtn) toggleBtn.textContent = signedIn ? 'Account & Billing' : 'Sign in';
@@ -202,7 +199,7 @@
     if (signedIn && sub) {
       const userLbl = $('premium-signed-in-user');
       if (userLbl) {
-        userLbl.textContent = `@${sub.username}${sub.devMock ? ' · Local Demo Mode' : ''}`;
+        userLbl.textContent = `@${sub.username}`;
       }
       const userDetail = $('premium-signed-in-detail');
       if (userDetail) {
@@ -361,7 +358,7 @@
         planBadge.textContent = 'Cancels at period end';
         planBadge.className = 'badge is-warn';
       } else if (matchesCurrent) {
-        planBadge.textContent = sub.devMock ? 'Active (Demo)' : 'Current plan';
+        planBadge.textContent = 'Current plan';
         planBadge.className = 'badge is-ok';
       } else if (selectedItems.length) {
         planBadge.textContent = `${selectedItems.length} add-on${selectedItems.length > 1 ? 's' : ''}`;
@@ -403,7 +400,7 @@
       }
     }
 
-    const hasLiveStripeSub = Boolean(signedIn && sub?.hasActiveSubscription && !sub?.devMock);
+    const hasLiveStripeSub = Boolean(signedIn && sub?.hasActiveSubscription);
     const checkoutBtn = $('premium-checkout-btn');
     if (checkoutBtn) {
       if (disputePaused) {
@@ -422,10 +419,6 @@
         checkoutBtn.disabled = busy || disabledBecauseSame || (!selectedItems.length && !sub?.entitlements?.active);
         if (disabledBecauseSame) {
           checkoutBtn.textContent = 'This is your active plan';
-        } else if (sub?.devMock) {
-          checkoutBtn.textContent = selectedItems.length
-            ? `Activate Plan (${fmtUsd(totalCents)}/mo)`
-            : 'Switch Back to Free';
         } else if (hasLiveStripeSub) {
           checkoutBtn.textContent = selectedItems.length
             ? `Update Plan (${fmtUsd(totalCents)}/mo · Prorated)`
@@ -436,12 +429,6 @@
             : 'Select an add-on';
         }
       }
-    }
-
-    const receiptDemoBtn = $('premium-receipt-demo-btn');
-    if (receiptDemoBtn) {
-      receiptDemoBtn.hidden = signedIn;
-      receiptDemoBtn.disabled = busy;
     }
 
     const portalBtn = $('premium-portal-btn');
@@ -933,14 +920,6 @@
       });
     });
 
-    const startDemo = () => void runPremiumAction(async () => {
-      await api().call('premiumStartDevMock');
-      toast('Demo Mode started — try activating any combination of add-ons!', 'success');
-      setAccountDrawerOpen(false);
-      await refreshPremium();
-    });
-    $('premium-demo-btn')?.addEventListener('click', startDemo);
-    $('premium-receipt-demo-btn')?.addEventListener('click', startDemo);
 
     $('premium-signout-btn')?.addEventListener('click', () => void runPremiumAction(async () => {
       await api().call('premiumSignOut');
