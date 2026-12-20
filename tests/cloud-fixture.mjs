@@ -91,4 +91,3 @@ export async function fixture(t, cloudOptions = {}) {
   };
   return { root, relay, owner, friend, peer, minecraftPort, openCloud, approveWhenAsked, takeOver, closers, cloudIdentity, cloudRoot };
 }
-
