@@ -17,7 +17,10 @@ async function reset(setup={}){
    accountRequests:[],accountFriendRequests:[],accountFriends:[],
    state:{deviceId:'a'.repeat(64),server,servers:[{id:server.id,name:server.name,active:true,state:'offline'}],peers:[],pendingGroups:[],settings:{},logs:[],relay:null,onboarding:{version:1,step:'ready',dismissed:true,completed:true,skipped:[],draft:{}},gateway:{enabled:false}},...setup};
   const clone=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
-  window.seedhost={onEvent:listener=>{f.listener=listener;return()=>{};},call:async(method,payload)=>{
+  // Match preload: the shell, Rust and Premium subscribe independently to the same channel.
+  const listeners=new Set();
+  f.listener=event=>{for (const listener of listeners) listener(event);};
+  window.seedhost={onEvent:listener=>{listeners.add(listener);return()=>listeners.delete(listener);},call:async(method,payload)=>{
    f.calls.push({method,payload:clone(payload)});
    switch(method){
     case 'getState':return clone(f.state);

@@ -28,7 +28,7 @@
   }
   const activeServer = () => worlds().find(s => s.active) || null;
   function goPage(name) {
-    if (['home', 'friends', 'settings'].includes(name)) return press($(name + '-tab'));
+    if (['home', 'friends', 'premium', 'settings'].includes(name)) return press($(name + '-tab'));
     const tab = $(name + '-tab'); if (!tab || tab.hidden) return false;
     nav()?.select(name); return true;
   }
@@ -54,7 +54,7 @@
     replaying = true;
     try {
       const sameWorld = !target.server || target.server === activeServer()?.id;
-      if (!sameWorld && !['home', 'friends', 'settings'].includes(target.page)) { if (!openWorld(target.server)) return false; }
+      if (!sameWorld && !['home', 'friends', 'premium', 'settings'].includes(target.page)) { if (!openWorld(target.server)) return false; }
       else if (!goPage(target.page)) return false;
       cursor += step; return true;
     } finally { replaying = false; }
@@ -111,7 +111,9 @@
     const add = (group, label, run, extra = {}) => out.push({ group, label, run, keywords: extra.keywords || '', shortcut: extra.shortcut || '', hint: extra.hint || '' });
     add('Go to', 'Home', () => goPage('home'), { keywords: 'library worlds servers dashboard', shortcut: 'Ctrl 1' });
     add('Go to', 'Friends', () => goPage('friends'), { keywords: 'people requests invitations groups', shortcut: 'Ctrl 2' });
+    add('Go to', 'SeedHost Premium', () => goPage('premium'), { keywords: 'subscription modular cloud sync billing ai helper' });
     add('Go to', 'App settings', () => goPage('settings'), { keywords: 'preferences options', shortcut: 'Ctrl ,' });
+    add('Actions', 'Open Agentic Helper (DeepSeek V4.1 Flash)', () => window.seedPremium?.openAgent?.(), { keywords: 'ai assistant helper deepseek fix crash lag rust minecraft' });
     for (const [cat, label, words] of [['appearance', 'Appearance', 'theme accent colour dark light density motion sound'], ['app', 'App and updates', 'window startup tray updates version'], ['advanced', 'Advanced', 'direct transfers pc to pc fingerprint trusted'], ['storage', 'Storage', 'free up space disk clean delete backups cache'], ['help', 'Help & feedback', 'report issue bug problem broken feedback support github']]) {
       add('App settings', label, () => { goPage('settings'); press($('settings-cat-' + cat)); }, { keywords: 'settings ' + words });
     }

@@ -1,0 +1,109 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp } from 'node:fs/promises';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { _electron as electron } from 'playwright';
+
+// "Keep in SeedHost Cloud" on Sharing → Group (docs/cloud-groups.md): owner only, one button, plain status, the
+// group's fixed address with Copy. Real Electron renderer with the TEST-ONLY fixture bridge; no backend or network.
+let app, page;
+const errors = [];
+const pin = 'c'.repeat(64), cloudDevice = 'f'.repeat(64);
+before(async () => {
+  const root = await mkdtemp(path.join(process.env.TMPDIR, 'seed-cloud-group-ui-'));
+  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
+  app = await electron.launch({ executablePath: createRequire(import.meta.url)('electron'), args: [path.resolve('tools/dashboard-fixture-main.cjs'), '--profile-root=' + root], env });
+  page = await app.firstWindow(); page.setDefaultTimeout(5000);
+  page.on('pageerror', e => errors.push(e.message));
+});
+after(async () => { if (app) { app.process().kill(); await app.close().catch(() => {}); } assert.deepEqual(errors, []); });
+const read = () => page.evaluate(() => window.dashboardFixture.read());
+const text = id => page.locator(id).textContent();
+const keep = { fingerprint: pin, mode: 'off', keptBy: null, keptByThisPc: false, waitingForOwner: false, request: null, youOwn: true, address: null, addressState: null, addressDetail: null, problem: null, migrated: false };
+const serving = { group: pin, label: 'moss-island', address: 'moss-island.play.seedhost.org', state: 'serving', error: null, custody: 'owned', cloudBytes: 300 * 1024 ** 2, revisions: 2, pendingUpload: false, problem: null, since: 1 };
+
+async function open(cloud, { youOwn = true, hold = null, keepResult = null } = {}) {
+  await page.evaluate(() => window.dashboardFixture.reset()); await page.reload();
+  await page.waitForFunction(() => document.querySelector('#splash').hidden);
+  await page.evaluate(({ pin, cloud, keep, youOwn, hold, keepResult }) => {
+    const f = window.dashboardFixture.read();
+    f.state.relay = { name: 'Group', fingerprint: pin, parkOnStop: true };
+    f.state.server.group = { name: 'Group', fingerprint: pin, parkOnStop: true };
+    f.state.servers[0].group = { fingerprint: pin, parkOnStop: true };
+    f.state.server.ownership = { state: 'transferred', owner: pin }; f.state.pendingGroups = [];
+    const responses = { keepOnlineStatus: { value: { ...keep, youOwn } }, cloudGroupStatus: { value: cloud },
+      cloudKeepGroup: keepResult ?? { value: { state: 'serving' } },
+      groupHostingOverview: { value: [{ serverId: 'alpha', hosting: false, holder: null, holderName: null, holderIsThisPc: false }] } };
+    window.dashboardFixture.set({ state: f.state, friends: { members: [{ name: 'Angel', fingerprint: f.state.deviceId, you: true }], canManage: true, owner: f.state.deviceId, custody: 'parked', holder: null },
+      responses, ...(hold ? { holdCalls: [hold] } : {}) });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, { pin, cloud, keep, youOwn, hold, keepResult });
+  await page.locator('#server-list [data-action="open"][data-id="alpha"]').click(); await page.locator('#sharing-tab').click(); await page.locator('#peers-tab').click();
+  await page.waitForFunction(() => !document.getElementById('keep-online-card').hidden && !/Checking/.test(document.getElementById('keep-online-status').textContent));
+}
+const visible = () => page.locator('#cloud-group-card').isVisible();
+
+test('signed out or without Cloud Sync: the owner sees what it does and one button to get it', async () => {
+  await open({ signedIn: false, entitled: false, group: null });
+  await page.waitForFunction(() => !document.getElementById('cloud-group-card').hidden);
+  assert.equal(await text('#cloud-group-on'), 'Sign in to Premium');
+  assert.match(await text('#cloud-group-status'), /Cloud Sync in SeedHost Premium/);
+  await open({ signedIn: true, entitled: false, quotaBytes: 0, usedBytes: 0, group: null });
+  await page.waitForFunction(() => document.getElementById('cloud-group-on').textContent === 'Get Cloud Sync');
+  await page.locator('#cloud-group-on').click();
+  assert.equal((await read()).calls.some(c => c.method === 'cloudKeepGroup'), false, 'no takeover without the plan');
+});
+
+test('members who do not own the group, and servers without SeedHost Cloud, never see the switch', async () => {
+  await open({ signedIn: true, entitled: true, quotaBytes: 15 * 1024 ** 3, usedBytes: 0, group: null }, { youOwn: false });
+  await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'cloudGroupStatus'));
+  assert.equal(await visible(), false);
+  await open({ signedIn: true, entitled: false, unavailable: true, group: null });
+  await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'cloudGroupStatus'));
+  assert.equal(await visible(), false);
+});
+
+test('one click: Turn on sends the world name, says it is moving, then shows the address with Copy', async () => {
+  await open({ signedIn: true, entitled: true, quotaBytes: 15 * 1024 ** 3, usedBytes: 0, group: null }, { hold: 'cloudKeepGroup' });
+  await page.waitForFunction(() => document.getElementById('cloud-group-on').textContent === 'Turn on');
+  assert.match(await text('#cloud-group-status'), /^Off\./);
+  await page.locator('#cloud-group-on').click();
+  await page.waitForFunction(() => window.dashboardFixture.read().heldCalls?.cloudKeepGroup);
+  const call = (await read()).calls.find(c => c.method === 'cloudKeepGroup');
+  assert.equal(call.payload.fingerprint, pin);
+  assert.equal(typeof call.payload.name, 'string');
+  assert.ok(call.payload.name.length > 0);
+  assert.equal(await text('#cloud-group-on'), 'Turning on…');
+  assert.equal(await page.locator('#cloud-group-on').isDisabled(), true);
+  assert.match(await text('#cloud-group-status'), /Moving the group to SeedHost Cloud/);
+  await page.evaluate(({ serving }) => { const f = window.dashboardFixture.read(); window.dashboardFixture.set({ responses: { ...f.responses, cloudGroupStatus: { value: { signedIn: true, entitled: true, quotaBytes: 15 * 1024 ** 3, usedBytes: 300 * 1024 ** 2, group: serving } } } }); }, { serving });
+  await page.evaluate(() => window.dashboardFixture.releaseCall('cloudKeepGroup'));
+  await page.waitForFunction(() => !document.getElementById('cloud-group-address-row').hidden);
+  assert.equal(await text('#cloud-group-address'), 'moss-island.play.seedhost.org');
+  assert.equal(await page.locator('#cloud-group-on').isVisible(), false);
+  assert.match(await text('#cloud-group-status'), /^On\. .*0\.29 GB of 15\.0 GB used/);
+});
+
+test('a failed takeover says why and that the world is still on this PC', async () => {
+  await open({ signedIn: true, entitled: true, quotaBytes: 15 * 1024 ** 3, usedBytes: 0, group: null }, { keepResult: { error: 'The group owner didn’t approve SeedHost Cloud in time. Nothing was moved.' } });
+  await page.waitForFunction(() => document.getElementById('cloud-group-on').textContent === 'Turn on');
+  await page.locator('#cloud-group-on').click();
+  await page.waitForFunction(() => /still on your PC/.test(document.getElementById('cloud-group-status').textContent));
+  assert.match(await text('#cloud-group-status'), /didn’t approve/);
+  assert.equal(await page.locator('#cloud-group-on').isEnabled(), true, 'can try again');
+});
+
+test('on: Move back to my PC uses the existing verified move; when Cloud Sync ended it says so and asks for it', async () => {
+  await open({ signedIn: true, entitled: true, quotaBytes: 15 * 1024 ** 3, usedBytes: 0, group: serving });
+  await page.waitForFunction(() => !document.getElementById('cloud-group-address-row').hidden);
+  assert.equal(await page.locator('#cloud-group-off').isVisible(), true);
+  await page.locator('#cloud-group-off').click();
+  await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'keepOnlineSet'));
+  assert.deepEqual((await read()).calls.find(c => c.method === 'keepOnlineSet').payload, { fingerprint: pin, mode: 'address' });
+  await open({ signedIn: true, entitled: false, quotaBytes: 0, usedBytes: 0, group: { ...serving, problem: 'Cloud Sync is not active for the group owner, so the world stays on the host\'s PC.' } });
+  await page.waitForFunction(() => /Cloud Sync ended/.test(document.getElementById('cloud-group-status').textContent));
+  assert.equal(await page.locator('#cloud-group-off').isVisible(), true);
+  assert.match(await page.locator('#cloud-group-off').getAttribute('class'), /button-primary/);
+  assert.equal(await page.locator('#cloud-group-on').isVisible(), false);
+});

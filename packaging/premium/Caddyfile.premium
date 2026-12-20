@@ -1,0 +1,11 @@
+# Caddy reverse proxy for https://premium.seedhost.org (automatic Let's Encrypt TLS)
+# Note: accounts.seedhost.org uses pinned-TLS raw TCP separately — put premium.seedhost.org on its own subdomain/IP or SNI route.
+
+premium.seedhost.org {
+    request_body {
+        max_size 2GB
+    }
+    reverse_proxy 127.0.0.1:47650 {
+        flush_interval -1
+    }
+}

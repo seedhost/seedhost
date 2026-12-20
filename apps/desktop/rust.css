@@ -1,0 +1,333 @@
+/* First-class Rust Dedicated Server UI — uses SeedHost native design tokens (dark & light themes) */
+
+.rust-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--r-full, 999px);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: color-mix(in srgb, #e05a2b 18%, transparent);
+  color: #f38258;
+  border: 1px solid color-mix(in srgb, #e05a2b 38%, transparent);
+}
+
+:root[data-theme="light"] .rust-badge {
+  color: #b53810;
+  background: color-mix(in srgb, #e05a2b 12%, transparent);
+}
+
+/* Setup Guide: Rust preview card & preset tiles */
+.rust-preview-art {
+  overflow: hidden;
+  border-radius: var(--r-md, 10px);
+  padding: 0;
+  border: 1px solid var(--c-border);
+}
+
+.rust-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.rust-style-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4, 8px);
+}
+
+.rust-size-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s-4, 8px);
+}
+
+.rust-pve-check {
+  margin-top: var(--s-4, 8px);
+}
+
+.rust-install-check {
+  margin-top: var(--s-4, 8px);
+}
+
+.rust-sub-details {
+  margin-top: var(--s-4, 8px);
+  padding: var(--s-4, 8px) var(--s-5, 12px);
+  border-radius: var(--r-md, 10px);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+}
+
+.rust-sub-details > summary {
+  cursor: pointer;
+  font: var(--t-label);
+  color: var(--c-text-2);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3, 6px);
+}
+
+.rust-sub-details > summary::after {
+  content: '▾';
+  font-size: 12px;
+  color: var(--c-text-3);
+  transition: transform var(--d-fast, 140ms) var(--ease-out);
+}
+
+.rust-sub-details[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.rust-details-body {
+  margin-top: var(--s-4, 8px);
+}
+
+/* Rust Workspace */
+.rust-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-6, 16px);
+  margin-top: var(--s-6, 16px);
+}
+
+.rust-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: var(--s-6, 16px);
+}
+
+.rust-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5, 12px);
+}
+
+.rust-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-4, 8px);
+  flex-wrap: wrap;
+}
+
+.rust-card-head h3 {
+  margin: 0;
+  font: var(--t-heading);
+  color: var(--c-text);
+}
+
+.rust-card-head .field-help {
+  margin: 2px 0 0;
+}
+
+.rust-connect-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4, 8px);
+  padding: var(--s-4, 8px) var(--s-5, 12px);
+  border-radius: var(--r-md, 10px);
+  background: var(--c-inset);
+  border: 1px solid var(--c-border);
+}
+
+.rust-connect-box code {
+  font: var(--t-mono);
+  color: var(--c-text);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.rust-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3, 6px);
+  padding: var(--s-4, 8px) var(--s-5, 12px);
+  border-radius: var(--r-md, 10px);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border);
+}
+
+.rust-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font: var(--t-small);
+  color: var(--c-text-2);
+}
+
+.rust-progress progress {
+  width: 100%;
+  height: 8px;
+  border-radius: var(--r-full, 999px);
+}
+
+.rust-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: var(--s-4, 8px) var(--s-5, 12px);
+}
+
+.rust-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rust-field label {
+  font: var(--t-small);
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.rust-field input,
+.rust-field select,
+.rust-field textarea {
+  width: 100%;
+}
+
+.rust-form-actions {
+  margin-top: var(--s-5, 12px);
+}
+
+.rust-framework-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--r-md, 10px);
+  background: var(--c-inset);
+  border: 1px solid var(--c-border);
+}
+
+.rust-framework-toggle .button {
+  border-color: transparent;
+  background: transparent;
+}
+
+.rust-framework-toggle .button.is-selected {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: transparent;
+  font-weight: 700;
+}
+
+.rust-plugin-list,
+.rust-player-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4, 8px);
+}
+
+.rust-plugin-row,
+.rust-player-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4, 8px);
+  flex-wrap: wrap;
+  padding: var(--s-4, 8px) var(--s-5, 12px);
+  border-radius: var(--r-md, 10px);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border);
+}
+
+.rust-plugin-meta,
+.rust-player-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 140px;
+}
+
+.rust-plugin-actions,
+.rust-player-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3, 6px);
+  flex-wrap: wrap;
+}
+
+.rust-empty-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4, 8px);
+  flex-wrap: wrap;
+  padding: var(--s-5, 12px);
+  border-radius: var(--r-md, 10px);
+  background: var(--c-surface-2);
+  border: 1px dashed var(--c-border-strong);
+}
+
+.rust-wipe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--s-4, 8px);
+}
+
+.rust-wipe-box {
+  padding: var(--s-5, 12px);
+  border-radius: var(--r-md, 10px);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3, 6px);
+}
+
+.rust-wipe-box.is-danger {
+  border-color: color-mix(in srgb, var(--c-danger) 42%, var(--c-border));
+}
+
+.rust-stats-strip {
+  display: flex;
+  gap: var(--s-5, 12px);
+  flex-wrap: wrap;
+  font: var(--t-small);
+  color: var(--c-text-2);
+  padding: var(--s-4, 8px) var(--s-5, 12px);
+  border-radius: var(--r-md, 10px);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-subtle);
+}
+
+.rust-stats-strip strong {
+  color: var(--c-text);
+}
+
+.rust-broadcast-row {
+  display: flex;
+  gap: var(--s-4, 8px);
+  align-items: center;
+}
+
+.rust-broadcast-row input {
+  flex: 1;
+}
+
+.rust-plugin-config-dialog {
+  max-width: 640px;
+  width: min(92vw, 640px);
+}
+
+.rust-plugin-config-dialog textarea {
+  width: 100%;
+  min-height: 260px;
+  font: var(--t-mono);
+}
+
+@media (max-width: 680px) {
+  .rust-style-tiles,
+  .rust-size-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

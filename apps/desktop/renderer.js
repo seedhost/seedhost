@@ -30,6 +30,15 @@
     chooseServerFolder: 'Opening the server folder…', importServerFolder: 'Importing the server folder…', clearConsole: 'Clearing the console…', getPlayerHead: 'Loading player skin…',
     saveProfile: 'Saving launch settings…', startGroup: 'Syncing the latest stopped server, acquiring exclusive hosting and starting…', startServer: 'Syncing / acquiring / starting server…', stopServer: 'Stopping server, saving and publishing the latest world…',
     createServer: 'Setting up your world — downloading and checking the official files (and Java, if needed)… this can take a few minutes.', saveOnboarding: 'Saving…',
+    createRustServer: 'Setting up Rust server via Steam…',
+    updateRustServer: 'Updating Rust server via Steam…',
+    updateRustConfig: 'Saving Rust server settings…',
+    setRustModFramework: 'Updating Rust mod framework…',
+    wipeRustServer: 'Backing up and wiping Rust server…',
+    installRustPlugin: 'Installing Oxide plugin…',
+    setRustPluginEnabled: 'Updating Oxide plugin…',
+    removeRustPlugin: 'Removing Oxide plugin…',
+    writeRustPluginConfig: 'Saving Oxide plugin config…',
     configureSimpleProfile: 'Saving Java and memory…', pickJava: 'Checking the Java you chose…', restoreSnapshot: 'Restoring backup…',
     saveGameGateway: 'Saving…', checkGameGateway: 'Testing the player address…', selectServer: 'Switching server…', deleteServer: 'Deleting the server and its backups…',
     sendCommand: 'Sending command…', groupConsoleCommand: 'Sending command to host…', saveSettings: 'Saving preferences…', startPeerListener: 'Starting peer listener…',
@@ -260,6 +269,9 @@
   const LOADER_NAMES = { vanilla: 'Vanilla', fabric: 'Fabric', quilt: 'Quilt', forge: 'Forge', neoforge: 'NeoForge', paper: 'Paper', purpur: 'Purpur' };
   function serverKindLine(server) {
     if (!server) return 'Java server';
+    if (server.game === 'rust') {
+      return server.rust?.config?.modFramework === 'oxide' ? 'Rust server · Oxide / uMod' : 'Rust server · Vanilla';
+    }
     const target = server.modTarget || {}, loader = LOADER_NAMES[target.loader] || (typeof target.loader === 'string' && target.loader ? target.loader : null);
     const version = typeof target.gameVersion === 'string' && target.gameVersion ? target.gameVersion : null;
     const detail = [loader, version].filter(Boolean).join(' ');
@@ -518,7 +530,7 @@
     }
     $('setup-position').textContent = `Step ${setupSteps.indexOf(step) + 1} of ${setupSteps.length}`;
     const choosingWorld = step === 'server' && !server;
-    const titles = { choose: state?.servers?.length ? 'Add a server' : 'Welcome to Seed Hosting', create: 'Create a new world', modpack: 'Install a modpack' };
+    const titles = { choose: state?.servers?.length ? 'Add a server' : 'Welcome to Seed Hosting', create: 'Create a new world', modpack: 'Install a modpack', rust: 'Create a Rust server' };
     $('setup-title').textContent = choosingWorld ? titles[setupMode] : 'Setup guide';
     for (const id of ['setup-back', 'setup-later', 'setup-save-close', 'setup-skip', 'setup-unskip', 'setup-next']) $(id).disabled = blocked;
     $('setup-back').hidden = step === 'server' && (setupMode === 'choose' || Boolean(server));
@@ -538,6 +550,7 @@
     $('setup-seed').disabled = $('setup-type').disabled = blocked;
     $('setup-create-form').hidden = Boolean(server) || setupMode !== 'create';
     if ($('setup-modpack-form')) $('setup-modpack-form').hidden = Boolean(server) || setupMode !== 'modpack';
+    if ($('setup-rust-form')) $('setup-rust-form').hidden = Boolean(server) || setupMode !== 'rust';
     $('setup-name').disabled = blocked || Boolean(server);
     for (const id of ['setup-loader', 'setup-version', 'setup-all-versions', 'setup-create', 'setup-hardcore']) $(id).disabled = blocked || Boolean(server);
     // Hardcore worlds always use Hard difficulty: the choice is locked at Hard while Hardcore is on.
@@ -546,6 +559,7 @@
     $('setup-existing').textContent = server ? `✓ “${server.name}” is ready on this PC. Continue to set up its public address and memory.` : '';
     $('setup-import').disabled = blocked || Boolean(server);
     $('setup-choose-create').disabled = blocked || Boolean(server);
+    if ($('setup-choose-rust')) $('setup-choose-rust').disabled = blocked || Boolean(server);
     if ($('setup-choose-modpack')) $('setup-choose-modpack').disabled = blocked || Boolean(server);
     $('setup-choose-join').disabled = blocked;
     // Runtime stage.
@@ -821,6 +835,8 @@
   });
   $('import-server-empty').addEventListener('click', () => { if (!$('import-server-empty').disabled) openImport(); });
   $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; renderSetup(); $('setup-name').focus(); });
+  $('setup-choose-rust')?.addEventListener('click', () => { if ($('setup-choose-rust').disabled) return; setupMode = 'rust'; renderSetup(); $('setup-rust-name')?.focus(); });
+  $('setup-rust-back')?.addEventListener('click', () => { setupMode = 'choose'; renderSetup(); });
   $('setup-choose-modpack')?.addEventListener('click', () => { if ($('setup-choose-modpack').disabled) return; setupMode = 'modpack'; renderSetup(); if (setupModpackQuery === null && !setupModpackLoading) void searchSetupModpacks(0, ''); $('setup-modpack-query')?.focus(); });
   $('setup-modpack-back')?.addEventListener('click', () => { setupMode = 'choose'; renderSetup(); });
   $('setup-choose-join').addEventListener('click', async () => {
@@ -860,7 +876,7 @@
     renderFriends();
   });
   $('setup-back').addEventListener('click', () => {
-    if (setupDraft.step === 'server' && (setupMode === 'create' || setupMode === 'modpack')) { setupMode = setupMode === 'modpack' ? setupModpackReturn : 'choose'; return renderSetup(); }
+    if (setupDraft.step === 'server' && (setupMode === 'create' || setupMode === 'modpack' || setupMode === 'rust')) { setupMode = setupMode === 'modpack' ? setupModpackReturn : 'choose'; return renderSetup(); }
     return saveSetup(setupSteps[Math.max(0, setupSteps.indexOf(setupDraft.step) - 1)]);
   });
   // “Join a friend’s world” lands on the Friends page: the guide closes first, then sign-in or the add-by-username form is focused.
@@ -2979,9 +2995,84 @@
     // Only who hosts right now; the Address + server rule ("runs it whenever nobody else hosts") is in the explain line.
     return null;
   }
+  // ---- Keep in SeedHost Cloud (Premium Cloud Sync; docs/cloud-groups.md). Owner only; one click, no other setup. ----
+  let cloudGroup = null, cloudGroupFor = null, cloudGroupBusy = false, cloudGroupError = '', cloudGroupAt = 0, cloudGroupInFlight = null;
+  const cloudGb = bytes => `${(Math.max(0, Number(bytes) || 0) / 1024 ** 3).toFixed(bytes < 1024 ** 3 ? 2 : 1)} GB`;
+  async function refreshCloudGroup(force = false) {
+    const fingerprint = state?.server?.group?.fingerprint ?? null;
+    if (cloudGroupFor !== fingerprint) { cloudGroup = null; cloudGroupError = ''; cloudGroupAt = 0; }
+    cloudGroupFor = fingerprint;
+    if (!fingerprint || !bridgeReady) { renderCloudGroup(); return; }
+    if (cloudGroupInFlight || (!force && Date.now() - cloudGroupAt < 20000)) return;
+    cloudGroupInFlight = window.seedhost.call('cloudGroupStatus', { fingerprint })
+      .then(result => { if (cloudGroupFor === fingerprint) { cloudGroup = result; cloudGroupAt = Date.now(); } })
+      .catch(() => { if (cloudGroupFor === fingerprint) cloudGroupAt = Date.now(); })
+      .finally(() => { cloudGroupInFlight = null; renderCloudGroup(); });
+  }
+  function renderCloudGroup() {
+    const card = $('cloud-group-card');
+    if (!card) return;
+    const k = keepOnline ?? keepOnlineLast;
+    const fingerprint = state?.server?.group?.fingerprint ?? null;
+    // Only the owner can move the group; members never see the switch. Rust/Bedrock keep their own addresses.
+    const show = Boolean(fingerprint && k?.youOwn && k.fingerprint === fingerprint && state?.server?.game !== 'rust' && cloudGroup && !cloudGroup.unavailable);
+    if (card.hidden !== !show) card.hidden = !show;
+    if (!show) return;
+    const g = cloudGroup.group, serving = g?.state === 'serving', moving = cloudGroupBusy || g?.state === 'moving';
+    const button = $('cloud-group-on');
+    button.hidden = serving;
+    button.disabled = moving || isBusy();
+    setText(button, !cloudGroup.signedIn ? 'Sign in to Premium' : !cloudGroup.entitled ? 'Get Cloud Sync' : moving ? 'Turning on…' : 'Turn on');
+    let status;
+    const lapsed = serving && !cloudGroup.entitled;
+    const off = $('cloud-group-off');
+    if (off) { off.classList.toggle('button-primary', lapsed); off.disabled = isBusy() || Boolean(keepOnlineTurning); }
+    if (lapsed) {
+      status = 'Cloud Sync ended. Friends can still play, but new progress stays on whoever hosted last. Move the group back to your PC.';
+    } else if (serving) {
+      status = g.problem || `On. The world rests in SeedHost Cloud between hosts${g.pendingUpload ? ' (saving the latest copy…)' : ''}. Cloud Sync: ${cloudGb(cloudGroup.usedBytes)} of ${cloudGb(cloudGroup.quotaBytes)} used.`;
+    } else if (moving) status = 'Moving the group to SeedHost Cloud. Keep Seed Hosting open; this can take a few minutes for big worlds.';
+    else if (cloudGroupError) status = cloudGroupError;
+    else if (g?.state === 'failed') status = `${g.error || 'SeedHost Cloud could not take over the group.'} Your world is still on your PC.`;
+    else if (!cloudGroup.signedIn) status = 'Included with Cloud Sync in SeedHost Premium.';
+    else if (!cloudGroup.entitled) status = 'Add Cloud Sync (from $2.50/mo) to keep this group online without any PC.';
+    else status = 'Off. Your world rests on a member’s PC between hosts.';
+    setText($('cloud-group-status'), status);
+    card.classList.toggle('is-on', serving);
+    $('cloud-group-address-row').hidden = !serving;
+    if (serving) setText($('cloud-group-address'), g.address);
+  }
+  $('cloud-group-on')?.addEventListener('click', async () => {
+    if (!cloudGroup || $('cloud-group-on').disabled) return;
+    if (!cloudGroup.signedIn || !cloudGroup.entitled) { $('premium-tab')?.click(); return; }
+    const fingerprint = state?.server?.group?.fingerprint, name = String(state?.server?.name ?? 'world').slice(0, 100);
+    if (!fingerprint) return;
+    cloudGroupBusy = true; cloudGroupError = ''; renderCloudGroup();
+    try {
+      await window.seedhost.call('cloudKeepGroup', { fingerprint, name });
+      window.seedToast?.('This group now stays online in SeedHost Cloud', 'success');
+    } catch (error) {
+      cloudGroupError = `${cleanError(error)} Your world is still on your PC.`;
+    } finally {
+      cloudGroupBusy = false;
+      await refreshCloudGroup(true);
+      void refreshKeepOnline(true);
+    }
+  });
+  $('cloud-group-off')?.addEventListener('click', () => {
+    if ($('cloud-group-off').disabled) return;
+    // The existing "Move to this PC": the same verified, crash-safe move; SeedHost Cloud lets go once it commits.
+    void setKeepOnline('address').finally(() => { cloudGroupAt = 0; void refreshCloudGroup(true); });
+  });
+  $('cloud-group-copy')?.addEventListener('click', async () => {
+    const address = $('cloud-group-address')?.textContent || '';
+    try { await navigator.clipboard.writeText(address); window.seedToast?.('Group address copied', 'success', 2500); } catch { /* the address is selectable */ }
+  });
   function renderKeepOnline() {
     const card = $('keep-online-card');
     if (!card) return;
+    renderCloudGroup();
+    if (state?.server?.group && bridgeReady) void refreshCloudGroup();
     card.hidden = !state?.server?.group;
     if (card.hidden) { syncKeepOnlinePolling(null, null); $('group-address-kept').hidden = true; $('group-address')?.classList.remove('is-kept-online'); return; }
     const fingerprint = state.server.group.fingerprint;
@@ -4289,6 +4380,7 @@
     });
   });
 
+  window.addEventListener('seedhost-request-refresh', () => { void refresh(); });
   function refresh() {
     if (refreshInFlight) return refreshInFlight;
     refreshInFlight = Promise.resolve().then(async () => {

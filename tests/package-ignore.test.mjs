@@ -12,6 +12,13 @@ test('release packages leave out developer material and source maps', () => {
   }
 });
 
+test('desktop installers never include local Premium credentials', () => {
+  for (const file of ['.env', '.premium.test.env', 'premium.env', '.env.local', '.premium.live.env', 'config/premium.env']) {
+    assert.equal(ignored('/' + file), true, file);
+  }
+  assert.ok(PACKAGE_MUST_NOT_CONTAIN.includes('.premium.test.env'));
+});
+
 test('release packages keep what the app runs on', () => {
   for (const p of ['/package.json', '/LICENSE', '/README.md', '/CHANGELOG.md', '/SECURITY.md', '/dist/apps/desktop/main.js', '/dist/src/core/updater.js',
     '/apps/desktop/index.html', '/apps/desktop/renderer.js', '/apps/desktop/public-account-service.json', '/node_modules/selfsigned/index.js',

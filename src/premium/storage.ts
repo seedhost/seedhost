@@ -1,0 +1,182 @@
+import { createHash, createHmac } from 'node:crypto';
+import { mkdir, readFile, rename, rm, open } from 'node:fs/promises';
+import { openAsBlob } from 'node:fs';
+import { Readable } from 'node:stream';
+import path from 'node:path';
+import { durableWriteFile } from '../core/atomic-fs.js';
+
+export interface CloudObjectStore {
+  putFile(key: string, file: string, digest: string): Promise<void>;
+  openStream(key: string): Promise<Readable | null>;
+  putObject(key: string, data: Buffer, contentType?: string): Promise<void>;
+  getObject(key: string): Promise<Buffer | null>;
+  deleteObject(key: string): Promise<void>;
+}
+
+const SAFE_OBJECT_KEY = /^[A-Za-z0-9/_.-]{1,256}$/;
+
+function assertSafeKey(key: string): string {
+  if (!SAFE_OBJECT_KEY.test(key) || key.includes('..') || key.startsWith('/')) {
+    throw new Error(`Unsafe cloud object key: ${key}`);
+  }
+  return key;
+}
+
+/**
+ * Local disk object store for self-hosted, dev, and test runs (zero external dependencies).
+ */
+export class LocalDiskObjectStore implements CloudObjectStore {
+  constructor(private readonly rootDir: string) {}
+
+  private resolve(key: string): string {
+    const safe = assertSafeKey(key);
+    const base = path.resolve(this.rootDir);
+    const target = path.resolve(base, safe);
+    if (!target.startsWith(base + path.sep)) {
+      throw new Error(`Cloud object key escapes storage root: ${key}`);
+    }
+    return target;
+  }
+
+  async putFile(key: string, file: string): Promise<void> {
+    const target = this.resolve(key);
+    await mkdir(path.dirname(target), { recursive: true });
+    await rename(file, target);
+  }
+
+  async openStream(key: string): Promise<Readable | null> {
+    try { return (await open(this.resolve(key), 'r')).createReadStream(); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async putObject(key: string, data: Buffer): Promise<void> {
+    const target = this.resolve(key);
+    await mkdir(path.dirname(target), { recursive: true });
+    await durableWriteFile(target, data, { ensureDir: true });
+  }
+
+  async getObject(key: string): Promise<Buffer | null> {
+    const target = this.resolve(key);
+    try {
+      return await readFile(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async deleteObject(key: string): Promise<void> {
+    await rm(this.resolve(key), { force: true });
+  }
+}
+
+export interface S3CompatConfig {
+  endpoint: string;
+  bucket: string;
+  region?: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+}
+
+function sha256(data: Buffer | string): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function hmac(key: Buffer | string, data: string): Buffer {
+  return createHmac('sha256', key).update(data, 'utf8').digest();
+}
+
+/**
+ * Minimal, dependency-free AWS Signature Version 4 client for Cloudflare R2 & AWS S3.
+ */
+export class S3CompatObjectStore implements CloudObjectStore {
+  private readonly endpoint: URL;
+  private readonly region: string;
+
+  constructor(private readonly cfg: S3CompatConfig) {
+    this.endpoint = new URL(cfg.endpoint);
+    this.region = cfg.region ?? 'auto';
+  }
+
+  private signHeaders(method: string, key: string, body: Buffer | { digest: string }, contentType?: string, now = new Date()): { url: string; headers: Record<string, string> } {
+    const safe = assertSafeKey(key);
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const payloadHash = Buffer.isBuffer(body) ? sha256(body) : body.digest;
+    const encodedPath = `/${encodeURIComponent(this.cfg.bucket)}/${safe.split('/').map(encodeURIComponent).join('/')}`;
+    const host = this.endpoint.host;
+
+    const headerMap: Record<string, string> = {
+      host,
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+    };
+    if (contentType) headerMap['content-type'] = contentType;
+
+    const sortedKeys = Object.keys(headerMap).sort();
+    const canonicalHeaders = sortedKeys.map((k) => `${k}:${headerMap[k]!.trim()}\n`).join('');
+    const signedHeaders = sortedKeys.join(';');
+    const canonicalRequest = [method, encodedPath, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
+
+    const credentialScope = `${dateStamp}/${this.region}/s3/aws4_request`;
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256(canonicalRequest)].join('\n');
+
+    const kDate = hmac(`AWS4${this.cfg.secretAccessKey}`, dateStamp);
+    const kRegion = hmac(kDate, this.region);
+    const kService = hmac(kRegion, 's3');
+    const kSigning = hmac(kService, 'aws4_request');
+    const signature = createHmac('sha256', kSigning).update(stringToSign, 'utf8').digest('hex');
+
+    const headers: Record<string, string> = {
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+      authorization: `AWS4-HMAC-SHA256 Credential=${this.cfg.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    };
+    if (contentType) headers['content-type'] = contentType;
+
+    return { url: `${this.endpoint.origin}${encodedPath}`, headers };
+  }
+
+  // A file-backed Blob gives fetch a Content-Length without holding the archive in RAM.
+  async putFile(key: string, file: string, digest: string): Promise<void> {
+    const { url, headers } = this.signHeaders('PUT', key, { digest }, 'application/octet-stream');
+    const res = await fetch(url, { method: 'PUT', headers, body: await openAsBlob(file), redirect: 'error',
+      signal: AbortSignal.timeout(30 * 60 * 1000) });
+    await res.body?.cancel();
+    if (!res.ok) throw new Error(`S3/R2 PUT failed (HTTP ${res.status})`);
+  }
+
+  async openStream(key: string): Promise<Readable | null> {
+    const { url, headers } = this.signHeaders('GET', key, Buffer.alloc(0));
+    const res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(30 * 60 * 1000) });
+    if (!res.ok || !res.body) {
+      await res.body?.cancel();
+      if (res.status === 404) return null;
+      throw new Error(`S3/R2 GET failed (HTTP ${res.status})`);
+    }
+    return Readable.from(res.body, { objectMode: false });
+  }
+
+  async putObject(key: string, data: Buffer, contentType = 'application/octet-stream'): Promise<void> {
+    const { url, headers } = this.signHeaders('PUT', key, data, contentType);
+    const res = await fetch(url, { method: 'PUT', headers, body: new Uint8Array(data) });
+    if (!res.ok) throw new Error(`S3/R2 PUT failed (HTTP ${res.status}): ${await res.text().catch(() => '')}`);
+  }
+
+  async getObject(key: string): Promise<Buffer | null> {
+    const { url, headers } = this.signHeaders('GET', key, Buffer.alloc(0));
+    const res = await fetch(url, { method: 'GET', headers });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`S3/R2 GET failed (HTTP ${res.status})`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+
+  async deleteObject(key: string): Promise<void> {
+    const { url, headers } = this.signHeaders('DELETE', key, Buffer.alloc(0));
+    const res = await fetch(url, { method: 'DELETE', headers });
+    if (!res.ok && res.status !== 404) throw new Error(`S3/R2 DELETE failed (HTTP ${res.status})`);
+  }
+}

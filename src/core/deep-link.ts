@@ -158,3 +158,37 @@ export function extractProtocolUrlFromArgv(argv: readonly string[]): string | nu
   }
   return null;
 }
+
+export interface PremiumReturnDeepLink {
+  status: 'success' | 'canceled' | 'portal';
+  sessionId: string | null;
+}
+
+/**
+ * Parse a `seedhost://premium/return?status=success&session_id=cs_...` protocol deep link
+ * triggered after Stripe Checkout or Stripe Billing Portal completes.
+ */
+export function parsePremiumReturnDeepLink(raw: string | null | undefined): PremiumReturnDeepLink | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_LINK_INPUT_LENGTH) return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol.toLowerCase() !== 'seedhost:') return null;
+  const host = url.hostname.toLowerCase();
+  const pathname = url.pathname.replace(/\/+$/, '').toLowerCase();
+  if (host !== 'premium' || (pathname && pathname !== '/return')) return null;
+  const rawStatus = (url.searchParams.get('status') ?? 'success').toLowerCase();
+  const status: PremiumReturnDeepLink['status'] = rawStatus === 'canceled'
+    ? 'canceled'
+    : rawStatus === 'portal'
+      ? 'portal'
+      : 'success';
+  const rawSession = url.searchParams.get('session_id')?.trim() ?? '';
+  const sessionId = /^cs_[A-Za-z0-9_]{8,200}$/.test(rawSession) ? rawSession : null;
+  return { status, sessionId };
+}

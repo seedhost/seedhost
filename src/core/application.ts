@@ -6,7 +6,44 @@ import { gunzipSync } from 'node:zlib';
 import type { TLSSocket } from 'node:tls';
 import { defaultSettings, validateSettings, type Settings } from './settings.js';
 import { PhaseTimer } from './phase-timer.js';
-import { importServer, createSnapshot, folderMatchesSnapshot, materializeSnapshot, readSnapshot, assertSafeStore, loadManifest, pruneStore, pruneBackupHistory, planBackupHistory, readStoreUsage, objectsFreedBy, unreferencedObjects, deleteSnapshots, syncDirectory, isEphemeralServerFile, guardOversizedServerLog, type SnapshotManifest, type StoreUsage } from './snapshots.js';
+import { importServer, createSnapshot, folderMatchesSnapshot, materializeSnapshot, readSnapshot, assertSafeStore, loadManifest, pruneStore, pruneBackupHistory, planBackupHistory, readStoreUsage, objectsFreedBy, unreferencedObjects, deleteSnapshots, syncDirectory, isEphemeralServerFile, guardOversizedServerLog, type SnapshotManifest, type SnapshotOptions, type StoreUsage } from './snapshots.js';
+import {
+  buildRustLaunchArgs,
+  defaultRustConfig,
+  DEFAULT_RUST_PORT,
+  readRustConfig,
+  redactRustConfigForUi,
+  RUST_CONFIG_FILE,
+  rustExecutableName,
+  writeRustConfig,
+  type PublicRustServerConfig,
+  type RustModFramework,
+  type RustServerConfigInput,
+} from './rust-config.js';
+import { applyRustSaveSnapshot, isRustSnapshotExcludedPath } from './rust-snapshots.js';
+import {
+  installOrUpdateOxide,
+  installOrUpdateRustServer,
+  readOxideMetadata,
+  readRustRuntimeMetadata,
+  removeOxideToVanilla,
+  type OxideMetadata,
+  type RustInstallerTestOnly,
+  type RustInstallProgress,
+  type RustRuntimeMetadata,
+} from './rust-steamcmd.js';
+import { wipeRustServer, type RustWipeMode, type RustWipeResult } from './rust-wipe.js';
+import {
+  installRustPluginFromFile,
+  installRustPluginFromSource,
+  listRustPlugins,
+  readRustPluginConfig,
+  removeRustPlugin,
+  setRustPluginEnabled,
+  writeRustPluginConfig,
+  type RustPluginEntry,
+} from './rust-plugins.js';
+import type { RustPlayerInfo, RustRconSocketLike, RustServerStatusInfo } from './rust-rcon.js';
 import { LEFTOVER_AGE_MS, STORAGE_CATEGORIES, entriesOf, isStorageCategory, isStorageScope, selectedByDefault, treeInfo, type FreeUpSpaceResult, type StorageCategoryId, type StorageScan, type StorageScope } from './storage-cleanup.js';
 import { compareVersions } from './updater.js';
 import { warmWindowsProbe } from './windows-probe.js';
@@ -183,6 +220,10 @@ interface ApplicationOptions {
   groupHandbackWaitMs?: number;
   /** TEST-ONLY pauses inside a server-files move: after the verified copy, and right after the library is switched. */
   serverMoveHooks?: { afterCopy?: () => Promise<void>; afterSwitch?: () => Promise<void> };
+  /** Test seam for Rust SteamCMD / Oxide downloads. */
+  rustInstaller?: RustInstallerTestOnly;
+  /** Test seam for Rust WebRCON WebSocket factory. */
+  rustRconSocketFactory?: (url: string) => RustRconSocketLike;
   /** TEST-ONLY tighter limits for unpacking a server .zip. */
   zipLimits?: Partial<ZipLimits>;
   /** Free space a server-files move must leave on the destination drive. Default 1 GiB. */
@@ -263,6 +304,12 @@ export async function groupJavaLaunchArgs(serverDir: string, localArgs: string[]
 const isStoppedState = (state: string | undefined) => state === undefined || state === 'offline' || state === 'failed';
 
 const SNAPSHOT_OPTIONS = Object.freeze({ exclude: isEphemeralServerFile });
+function snapshotOptionsFor(server: Pick<SavedServer, 'game'>): SnapshotOptions {
+  if (server.game === 'rust') {
+    return { exclude: (rel, size) => isRustSnapshotExcludedPath(rel, size) };
+  }
+  return SNAPSHOT_OPTIONS;
+}
 
 const OPTIMIZE_BACKUP = 'Before optimizing';
 const UNDO_OPTIMIZE_BACKUP = 'Before undoing Optimize';
@@ -660,10 +707,15 @@ export class SeedHostApplication {
       } catch (error) {
         modsError = `Mod information unavailable; repair the managed mod index/folders before changing mods. ${String((error as Error).message).slice(0, 240)}`;
       }
-      server = { ...active, profile: { ...active.profile, args: [...active.profile.args] },
+      const isRust = active.game === 'rust';
+      const activePlayerPort = isRust
+        ? (await readRustConfig(serverDir).catch(() => null))?.port ?? DEFAULT_RUST_PORT
+        : await readServerPort(serverDir);
+      const rustSummary = isRust ? await this.getRustSummary(active) : null;
+      server = { ...active, game: active.game ?? 'minecraft', profile: { ...active.profile, args: [...active.profile.args] },
         state: this.process?.state ?? 'offline', ownership, ownershipError, ownerName: this.nameOf(ownership.owner), mods, modsError, modInstallError, modTarget: target,
         processAlive: this.process?.pid !== undefined, stopRecovery: this.stopRecovery(active.id),
-        playerPort: await readServerPort(serverDir),
+        playerPort: activePlayerPort,
         icon: await readServerIconDataUrl(serverDir),
         hostingPrefs: this.serverHostingPrefs(active.id),
         tickHealth: this.tickHealth.snapshot(this.process?.state === 'running'),
@@ -671,9 +723,10 @@ export class SeedHostApplication {
         lastCrash: this.lastCrashByServer.get(active.id) ?? null,
         ...(active.group ? { sharedGroupAddress: this.usesSharedGroupAddress(active), groupCopy: this.groupCopy(active) } : {}),
         location: this.locationView(active),
-        bedrock: await this.bedrockView(active, target.loader),
-        modSafety: await this.modSafetyView(active, target.loader),
-        optimized: await this.optimizeStatusView(active, target) };
+        bedrock: isRust ? { supported: false, enabled: false, platform: null, address: null, port: null, reason: 'Bedrock cross-play is for Minecraft servers.' } : await this.bedrockView(active, target.loader),
+        modSafety: isRust ? null : await this.modSafetyView(active, target.loader),
+        optimized: isRust ? null : await this.optimizeStatusView(active, target),
+        ...(rustSummary ? { rust: rustSummary } : {}) };
     }
     const relay = this.relayReadback();
     const gateway = await readGameGateway(this.root);
@@ -694,7 +747,10 @@ export class SeedHostApplication {
           ownerName = this.nameOf(ownership.owner);
           state = entry.id === active?.id ? this.process?.state ?? 'offline' : 'offline';
         } catch { /* An unreadable ledger is unknown, not proof of local ownership. */ }
-        return { id: entry.id, name: entry.name, active: entry.id === this.saved.activeServerId, state, ownerName, configured: Boolean(entry.profile.executable && entry.profile.args.length), playerPort: await readServerPort(entry.serverDir),
+        const entryPort = entry.game === 'rust'
+          ? (await readRustConfig(entry.serverDir).catch(() => null))?.port ?? DEFAULT_RUST_PORT
+          : await readServerPort(entry.serverDir);
+        return { id: entry.id, name: entry.name, ...(entry.game === 'rust' ? { game: 'rust' as const } : {}), active: entry.id === this.saved.activeServerId, state, ownerName, configured: Boolean(entry.profile.executable && entry.profile.args.length), playerPort: entryPort,
           icon: entry.id === active?.id && server ? server.icon : await readServerIconDataUrl(entry.serverDir),
           autoStart: this.serverHostingPrefs(entry.id).autoStart,
           ...(entry.installPending === true ? { installPending: true } : {}),
@@ -3278,7 +3334,7 @@ export class SeedHostApplication {
           if (server.id === this.saved.activeServerId) this.assertStopped();
           if (owner.state !== 'owned') throw new Error('Backup requires a safely stopped server; no live file copy was attempted');
           await Promise.all([assertModInstallComplete(server.serverDir), assertServerFileTransactionsComplete(server.serverDir)]);
-          const snapshot = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
+          const snapshot = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
           await ledger.updateSnapshot(snapshot.id);
           server.snapshotId = snapshot.id;
           await this.persist();
@@ -3403,6 +3459,399 @@ export class SeedHostApplication {
       this.log(downloadParent === undefined ? 'Created a verified managed server. Nothing was started.' : 'Downloaded verified server files into the selected folder and created a separate managed working copy. Nothing was started.');
       return { serverId };
     });
+  }
+
+  // ---------------------------------------------------------------- Rust dedicated server lifecycle
+
+  private steamCmdDir(): string {
+    return path.join(this.root, 'runtimes', 'steamcmd');
+  }
+
+  private requireRustServer(id?: string): SavedServer {
+    const server = id === undefined ? this.activeServer() : this.selectedServer(id);
+    if (!server) throw new Error('No server selected');
+    if (server.game !== 'rust') throw new Error(`"${server.name}" is a Minecraft server, not a Rust server`);
+    return server;
+  }
+
+  private async getRustSummary(server: SavedServer): Promise<{
+    config: PublicRustServerConfig | null;
+    runtimeInstalled: boolean;
+    runtime: RustRuntimeMetadata | null;
+    oxide: OxideMetadata | null;
+    pluginCount: number;
+    rconConnected: boolean;
+  }> {
+    const [cfg, runtime, oxide, plugins] = await Promise.all([
+      readRustConfig(server.serverDir).catch(() => null),
+      readRustRuntimeMetadata(server.serverDir).catch(() => null),
+      readOxideMetadata(server.serverDir).catch(() => null),
+      listRustPlugins(server.serverDir).catch(() => []),
+    ]);
+    const exePath = server.profile.executable || path.join(server.serverDir, rustExecutableName(this.options.rustInstaller?.platform));
+    const exeStat = exePath ? await lstat(exePath).catch(() => null) : null;
+    const isActive = this.saved.activeServerId === server.id;
+    return {
+      config: cfg ? redactRustConfigForUi(cfg) : null,
+      runtimeInstalled: Boolean(exeStat && exeStat.isFile()),
+      runtime,
+      oxide,
+      pluginCount: plugins.length,
+      rconConnected: Boolean(isActive && this.process?.rcon?.isConnected),
+    };
+  }
+
+  /** Create a first-class Rust Dedicated Server (Steam AppID 258550), optionally installing SteamCMD/Oxide immediately. */
+  async createRustServer(
+    input: RustServerConfigInput & {
+      name: string;
+      installNow?: boolean;
+      onProgress?: (progress: RustInstallProgress) => void;
+    },
+  ): Promise<{ serverId: string; config: PublicRustServerConfig }> {
+    this.assertStopped();
+    if (!input || typeof input.name !== 'string' || !input.name.trim() || input.name.length > 100 || /[\x00-\x1f\x7f<>:"/\\|?*]/.test(input.name)) {
+      throw new Error('Choose a valid Rust server name (1–100 characters, no path symbols)');
+    }
+    const serverName = input.name.trim();
+    return this.operation('createRustServer', async () => {
+      this.assertCapacity(1);
+      const existingRustConfigs = await Promise.all(
+        this.saved.servers
+          .filter((s) => s.game === 'rust')
+          .map((s) => readRustConfig(s.serverDir).catch(() => null)),
+      );
+      const usedPorts = new Set<number>();
+      for (const existing of existingRustConfigs) {
+        if (!existing) continue;
+        usedPorts.add(existing.port);
+        usedPorts.add(existing.queryPort);
+        usedPorts.add(existing.rconPort);
+      }
+      const pickPort = (preferred: number, step = 10): number => {
+        let p = preferred;
+        while (usedPorts.has(p) && p < 65000) p += step;
+        usedPorts.add(p);
+        return p;
+      };
+      const port = input.port ?? pickPort(DEFAULT_RUST_PORT);
+      const rconPort = input.rconPort ?? pickPort(port + 1);
+      const queryPort = input.queryPort ?? pickPort(port + 2);
+
+      const { name: _n, installNow, onProgress, ...cfgOverrides } = input;
+      const config = defaultRustConfig({
+        hostname: cfgOverrides.hostname ?? serverName,
+        ...cfgOverrides,
+        port,
+        rconPort,
+        queryPort,
+      });
+
+      const serverId = newServerId();
+      const serverDir = path.join(defaultServerContainer(this.root), `rust-${serverId}`);
+      const storeDir = sharedDefaultStore(this.root);
+      await mkdir(serverDir, { recursive: true });
+      await writeRustConfig(serverDir, config);
+
+      const platform = this.options.rustInstaller?.platform ?? process.platform;
+      const exePath = path.join(serverDir, rustExecutableName(platform));
+
+      if (installNow !== false) {
+        await installOrUpdateRustServer({
+          serverDir,
+          steamCmdDir: this.steamCmdDir(),
+          validate: true,
+          onProgress,
+          testOnly: this.options.rustInstaller,
+        });
+        if (config.modFramework === 'oxide') {
+          await installOrUpdateOxide({
+            serverDir,
+            onProgress,
+            testOnly: this.options.rustInstaller,
+          });
+        }
+      }
+
+      const snapshot = await createSnapshot(serverDir, storeDir, null, snapshotOptionsFor({ game: 'rust' }));
+      const ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
+      await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(snapshot.id);
+      const profile = validateLaunchProfile({
+        executable: exePath,
+        args: buildRustLaunchArgs(config),
+        startTimeoutSeconds: 600,
+        stopTimeoutSeconds: 180,
+      });
+
+      this.addServer({
+        id: serverId,
+        name: serverName,
+        game: 'rust',
+        serverDir,
+        storeDir,
+        snapshotId: snapshot.id,
+        profile,
+        ledgerFile,
+        group: null,
+      });
+      try { await this.persist(); }
+      catch (error) { await new OwnershipLedger(ledgerFile, this.identity.fingerprint).markUncertain(); throw error; }
+      this.log(`Created Rust server "${serverName}" (${config.modFramework === 'oxide' ? 'Oxide/uMod' : 'Vanilla'}, seed ${config.seed}, size ${config.worldSize}).`, serverId);
+      return { serverId, config: redactRustConfigForUi(config) };
+    });
+  }
+
+  /** Install or update the Rust Dedicated Server binaries (SteamCMD AppID 258550), re-applying Oxide if enabled. */
+  async updateRustServer(id: string, onProgress?: (progress: RustInstallProgress) => void): Promise<{ runtime: RustRuntimeMetadata; oxide: OxideMetadata | null }> {
+    this.assertStopped();
+    return this.operation('updateRustServer', async () => {
+      const server = this.requireRustServer(id);
+      const cfg = await readRustConfig(server.serverDir);
+      const runtime = await installOrUpdateRustServer({
+        serverDir: server.serverDir,
+        steamCmdDir: this.steamCmdDir(),
+        validate: true,
+        onProgress,
+        testOnly: this.options.rustInstaller,
+      });
+      let oxide: OxideMetadata | null = null;
+      if (cfg?.modFramework === 'oxide') {
+        oxide = await installOrUpdateOxide({
+          serverDir: server.serverDir,
+          onProgress,
+          testOnly: this.options.rustInstaller,
+        });
+      }
+      server.profile = validateLaunchProfile({
+        ...server.profile,
+        executable: runtime.executable,
+        ...(cfg ? { args: buildRustLaunchArgs(cfg) } : {}),
+      });
+      await this.persist();
+      this.log(`Updated Rust server binaries${oxide ? ` and Oxide ${oxide.version}` : ''}.`, server.id);
+      return { runtime, oxide };
+    });
+  }
+
+  async getRustInfo(id?: string): Promise<{
+    serverId: string;
+    config: PublicRustServerConfig;
+    runtimeInstalled: boolean;
+    runtime: RustRuntimeMetadata | null;
+    oxide: OxideMetadata | null;
+    plugins: RustPluginEntry[];
+    rconConnected: boolean;
+    liveStatus: RustServerStatusInfo | null;
+    livePlayers: RustPlayerInfo[];
+  }> {
+    const server = this.requireRustServer(id);
+    const cfg = await readRustConfig(server.serverDir);
+    if (!cfg) throw new Error('Rust configuration file (seedhost-rust.json) is missing');
+    const [summary, plugins] = await Promise.all([
+      this.getRustSummary(server),
+      listRustPlugins(server.serverDir).catch(() => []),
+    ]);
+    let liveStatus: RustServerStatusInfo | null = null;
+    let livePlayers: RustPlayerInfo[] = [];
+    if (this.saved.activeServerId === server.id && this.process?.rcon?.isConnected) {
+      [liveStatus, livePlayers] = await Promise.all([
+        this.process.rcon.status().catch(() => null),
+        this.process.rcon.playerList().catch(() => []),
+      ]);
+    }
+    return {
+      serverId: server.id,
+      config: redactRustConfigForUi(cfg),
+      runtimeInstalled: summary.runtimeInstalled,
+      runtime: summary.runtime,
+      oxide: summary.oxide,
+      plugins,
+      rconConnected: summary.rconConnected,
+      liveStatus,
+      livePlayers,
+    };
+  }
+
+  async updateRustConfig(id: string, patch: RustServerConfigInput): Promise<{ config: PublicRustServerConfig }> {
+    this.assertStopped();
+    return this.operation('updateRustConfig', async () => {
+      const server = this.requireRustServer(id);
+      const current = await readRustConfig(server.serverDir);
+      if (!current) throw new Error('Rust configuration file is missing');
+      const next = await writeRustConfig(server.serverDir, { ...current, ...patch, rconPassword: patch.rconPassword || current.rconPassword });
+      server.profile = validateLaunchProfile({
+        ...server.profile,
+        args: buildRustLaunchArgs(next),
+      });
+      const owner = await new OwnershipLedger(server.ledgerFile, this.identity.fingerprint).status();
+      if (owner.state === 'owned' && owner.owner === this.identity.fingerprint) {
+        const snapshot = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
+        await new OwnershipLedger(server.ledgerFile, this.identity.fingerprint).updateSnapshot(snapshot.id);
+        server.snapshotId = snapshot.id;
+      }
+      await this.persist();
+      this.log(`Updated Rust server settings (seed ${next.seed}, size ${next.worldSize}, max players ${next.maxPlayers}).`, server.id);
+      return { config: redactRustConfigForUi(next) };
+    });
+  }
+
+  async setRustModFramework(id: string, framework: RustModFramework, onProgress?: (progress: RustInstallProgress) => void): Promise<{ modFramework: RustModFramework; oxide: OxideMetadata | null }> {
+    this.assertStopped();
+    if (framework !== 'vanilla' && framework !== 'oxide') throw new Error('Choose vanilla or oxide');
+    return this.operation('setRustModFramework', async () => {
+      const server = this.requireRustServer(id);
+      const current = await readRustConfig(server.serverDir);
+      if (!current) throw new Error('Rust configuration file is missing');
+      let oxide: OxideMetadata | null = null;
+      if (framework === 'oxide') {
+        oxide = await installOrUpdateOxide({
+          serverDir: server.serverDir,
+          onProgress,
+          testOnly: this.options.rustInstaller,
+        });
+      } else {
+        await removeOxideToVanilla({
+          serverDir: server.serverDir,
+          steamCmdDir: this.steamCmdDir(),
+          onProgress,
+          testOnly: this.options.rustInstaller,
+        });
+      }
+      const next = await writeRustConfig(server.serverDir, { ...current, modFramework: framework });
+      server.profile = validateLaunchProfile({ ...server.profile, args: buildRustLaunchArgs(next) });
+      const owner = await new OwnershipLedger(server.ledgerFile, this.identity.fingerprint).status();
+      if (owner.state === 'owned' && owner.owner === this.identity.fingerprint) {
+        const snapshot = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
+        await new OwnershipLedger(server.ledgerFile, this.identity.fingerprint).updateSnapshot(snapshot.id);
+        server.snapshotId = snapshot.id;
+      }
+      await this.persist();
+      this.log(framework === 'oxide' ? `Enabled Oxide/uMod (${oxide?.version ?? 'latest'}) on Rust server.` : 'Switched Rust server back to Vanilla (existing Oxide plugin files preserved).', server.id);
+      return { modFramework: framework, oxide };
+    });
+  }
+
+  async wipeRustServer(id: string, options: { mode: RustWipeMode; seed?: number | 'random'; worldSize?: number }): Promise<RustWipeResult & { safetySnapshotId: string }> {
+    this.assertStopped();
+    return this.operation('wipeRustServer', async () => {
+      const server = this.requireRustServer(id);
+      const ledger = new OwnershipLedger(server.ledgerFile, this.identity.fingerprint);
+      const owner = await ledger.status();
+      if (owner.state !== 'owned' || owner.owner !== this.identity.fingerprint) throw new Error(this.notHeldHere(server, owner));
+      // Always take a pre-wipe safety snapshot before deleting map/blueprint data!
+      const safety = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
+      await ledger.updateSnapshot(safety.id);
+      server.snapshotId = safety.id;
+      await saveBackupNote(this.root, server.id, safety.id, `Before ${options.mode === 'full' ? 'full' : 'map'} Rust wipe`).catch(() => undefined);
+
+      const result = await wipeRustServer({
+        serverDir: server.serverDir,
+        mode: options.mode,
+        seed: options.seed,
+        worldSize: options.worldSize,
+      });
+      server.profile = validateLaunchProfile({ ...server.profile, args: buildRustLaunchArgs(result.config) });
+      const post = await createSnapshot(server.serverDir, server.storeDir, safety.id, snapshotOptionsFor(server));
+      await ledger.updateSnapshot(post.id);
+      server.snapshotId = post.id;
+      await this.persist();
+      this.log(`Completed Rust ${options.mode === 'full' ? 'full wipe (map + blueprints)' : 'map wipe (blueprints kept)'}; removed ${result.removedFiles.length} file(s), new seed ${result.config.seed}. Pre-wipe backup: ${safety.id}.`, server.id);
+      return { ...result, safetySnapshotId: safety.id };
+    });
+  }
+
+  async listRustPlugins(id?: string): Promise<RustPluginEntry[]> {
+    const server = this.requireRustServer(id);
+    return listRustPlugins(server.serverDir);
+  }
+
+  async installRustPlugin(id: string, input: { sourceFile?: string; filename?: string; code?: string }): Promise<RustPluginEntry> {
+    return this.operation('installRustPlugin', async () => {
+      const server = this.requireRustServer(id);
+      const entry = input.sourceFile
+        ? await installRustPluginFromFile(server.serverDir, input.sourceFile)
+        : await installRustPluginFromSource(server.serverDir, input.filename ?? '', input.code ?? '');
+      this.log(`Installed Oxide plugin ${entry.filename}.`, server.id);
+      return entry;
+    });
+  }
+
+  async setRustPluginEnabled(id: string, pluginName: string, enabled: boolean): Promise<RustPluginEntry> {
+    return this.operation('setRustPluginEnabled', async () => {
+      const server = this.requireRustServer(id);
+      const entry = await setRustPluginEnabled(server.serverDir, pluginName, enabled);
+      this.log(`${enabled ? 'Enabled' : 'Disabled'} Oxide plugin ${entry.name}.`, server.id);
+      return entry;
+    });
+  }
+
+  async removeRustPlugin(id: string, pluginName: string): Promise<{ removed: boolean }> {
+    return this.operation('removeRustPlugin', async () => {
+      const server = this.requireRustServer(id);
+      const result = await removeRustPlugin(server.serverDir, pluginName);
+      if (result.removed) this.log(`Removed Oxide plugin ${pluginName}.`, server.id);
+      return result;
+    });
+  }
+
+  async readRustPluginConfig(id: string, pluginName: string): Promise<{ content: string | null }> {
+    const server = this.requireRustServer(id);
+    return { content: await readRustPluginConfig(server.serverDir, pluginName) };
+  }
+
+  async writeRustPluginConfig(id: string, pluginName: string, content: string): Promise<{ path: string }> {
+    return this.operation('writeRustPluginConfig', async () => {
+      const server = this.requireRustServer(id);
+      return writeRustPluginConfig(server.serverDir, pluginName, content);
+    });
+  }
+
+  async reloadRustPlugin(id: string, pluginName: string): Promise<{ output: string }> {
+    const server = this.requireRustServer(id);
+    if (this.saved.activeServerId !== server.id || !this.process?.rcon?.isConnected) {
+      throw new Error('Start the Rust server and wait for WebRCON to connect before reloading plugins live');
+    }
+    const output = await this.process.rcon.reloadOxidePlugin(pluginName);
+    this.log(`Reloaded Oxide plugin ${pluginName}: ${output || 'ok'}`, server.id);
+    return { output };
+  }
+
+  async rustPlayerList(id?: string): Promise<RustPlayerInfo[]> {
+    const server = this.requireRustServer(id);
+    if (this.saved.activeServerId !== server.id || !this.process?.rcon?.isConnected) return [];
+    return this.process.rcon.playerList();
+  }
+
+  async rustAdminAction(
+    id: string,
+    action: {
+      kind: 'kick' | 'ban' | 'unban' | 'say' | 'save' | 'owner' | 'moderator' | 'remove-owner' | 'remove-moderator';
+      target?: string;
+      name?: string;
+      reason?: string;
+      message?: string;
+    },
+  ): Promise<{ output: string }> {
+    const server = this.requireRustServer(id);
+    if (this.saved.activeServerId !== server.id || !this.process?.rcon?.isConnected) {
+      throw new Error('Rust server must be running with WebRCON connected');
+    }
+    const rcon = this.process.rcon;
+    let output = '';
+    switch (action.kind) {
+      case 'say': output = await rcon.say(action.message ?? ''); break;
+      case 'save': output = await rcon.save(); break;
+      case 'kick': output = await rcon.kick(action.target ?? '', action.reason ?? 'Kicked by admin'); break;
+      case 'ban': output = await rcon.ban(action.target ?? '', action.name ?? 'Player', action.reason ?? 'Banned by admin'); break;
+      case 'unban': output = await rcon.unban(action.target ?? ''); break;
+      case 'owner': output = await rcon.setOwner(action.target ?? '', action.name ?? 'Admin'); break;
+      case 'moderator': output = await rcon.setModerator(action.target ?? '', action.name ?? 'Moderator'); break;
+      case 'remove-owner': output = await rcon.removeOwner(action.target ?? ''); break;
+      case 'remove-moderator': output = await rcon.removeModerator(action.target ?? ''); break;
+      default: throw new Error('Unsupported Rust admin action');
+    }
+    this.log(`Rust admin (${action.kind}): ${output || 'done'}`, server.id);
+    return { output };
   }
 
   /** Create a managed server from a Modrinth modpack project or a native-picked local .mrpack file. */
@@ -4555,7 +5004,17 @@ export class SeedHostApplication {
       ]);
       // Never launch Java into a failure the mods already show: fix what can be fixed (Fabric Loader, players'-game
       // mods, an older duplicate, a missing required mod), refuse the rest in plain words.
-      await this.checkModsBeforeStart(server);
+      const isRustServer = server.game === 'rust';
+      if (!isRustServer) await this.checkModsBeforeStart(server);
+      const rustConfig = isRustServer ? await readRustConfig(server.serverDir) : null;
+      if (isRustServer) {
+        if (!rustConfig) throw new Error('Rust server configuration (seedhost-rust.json) is missing');
+        const exeStat = await lstat(server.profile.executable).catch(() => null);
+        if (!exeStat || !exeStat.isFile()) {
+          throw new Error('Rust server binaries are not installed on this PC yet. Click "Install / Update Rust" to download via SteamCMD first.');
+        }
+        server.profile = validateLaunchProfile({ ...server.profile, args: buildRustLaunchArgs(rustConfig) });
+      }
       const original = JSON.stringify(server);
       const approval: LaunchApproval = Object.freeze({
         root: this.root, serverDir: server.serverDir, snapshotId: server.snapshotId,
@@ -4574,21 +5033,22 @@ export class SeedHostApplication {
       };
       revalidate();
       const ledger = this.ledger();
-      const [eula, ledgerStatus, , , playerPort] = await Promise.all([
-        readFile(path.join(approval.serverDir, 'eula.txt'), 'utf8').catch(() => ''),
+      const [eula, ledgerStatus, , , mcPort] = await Promise.all([
+        isRustServer ? Promise.resolve('eula=true') : readFile(path.join(approval.serverDir, 'eula.txt'), 'utf8').catch(() => ''),
         ledger.status(),
-        assertModInstallComplete(server.serverDir),
+        isRustServer ? Promise.resolve() : assertModInstallComplete(server.serverDir),
         assertServerFileTransactionsComplete(server.serverDir),
-        readServerPort(server.serverDir),
+        isRustServer ? Promise.resolve(rustConfig!.port) : readServerPort(server.serverDir),
       ]);
-      if (!/^\s*eula\s*=\s*true\s*$/m.test(eula)) {
+      const playerPort = isRustServer ? rustConfig!.port : mcPort;
+      if (!isRustServer && !/^\s*eula\s*=\s*true\s*$/m.test(eula)) {
         throw new Error('Minecraft EULA acceptance is missing in the managed server copy; review and accept it yourself before launching');
       }
       if (ledgerStatus.snapshotId !== approval.snapshotId) throw new Error('Snapshot revision mismatch; reconcile metadata before hosting');
       revalidate();
       await this.options.beforeServerStart?.({ id: server.id, playerPort });
       revalidate();
-      await preflightMinecraftPort(server.serverDir);
+      if (!isRustServer) await preflightMinecraftPort(server.serverDir);
       revalidate();
       await ledger.startHosting();
       let admissionAttempted = false;
@@ -4598,7 +5058,7 @@ export class SeedHostApplication {
       try {
         revalidate();
         // Recheck after the ledger's filesystem awaits, then spawn without another await.
-        await this.options.beforeServerStart?.({ id: server.id, playerPort: await readServerPort(server.serverDir) });
+        await this.options.beforeServerStart?.({ id: server.id, playerPort });
         revalidate();
         if (server.group) {
           // A 0.9+ group: say this PC opens its tunnels to an address kept online elsewhere (an older group never sees it).
@@ -4626,47 +5086,59 @@ export class SeedHostApplication {
           await saveAdmission(this.root, this.groupHostReservation);
           revalidate();
         }
-        await preflightMinecraftPort(server.serverDir);
-        const [logGuard, aot] = await Promise.all([
-          guardOversizedServerLog(approval.serverDir),
-          resolveJavaAotArgs({
-            cacheRoot: path.join(this.root, 'aot-cache'),
-            serverDir: approval.serverDir,
-            executable: approval.profile.executable,
-            args: approval.profile.args,
-          }),
-        ]);
-        if (logGuard.rotated) {
-          this.log(`Trimmed oversized logs/latest.log (${((logGuard.originalBytes ?? 0) / (1024 * 1024)).toFixed(1)} MiB) before launch; tail preserved in ${logGuard.tailFile}.`, server.id);
+        if (!isRustServer) await preflightMinecraftPort(server.serverDir);
+        let launchArgs = [...approval.profile.args];
+        let bedrockPort: number | null = null;
+        if (!isRustServer) {
+          const [logGuard, aot] = await Promise.all([
+            guardOversizedServerLog(approval.serverDir),
+            resolveJavaAotArgs({
+              cacheRoot: path.join(this.root, 'aot-cache'),
+              serverDir: approval.serverDir,
+              executable: approval.profile.executable,
+              args: approval.profile.args,
+            }),
+          ]);
+          if (logGuard.rotated) {
+            this.log(`Trimmed oversized logs/latest.log (${((logGuard.originalBytes ?? 0) / (1024 * 1024)).toFixed(1)} MiB) before launch; tail preserved in ${logGuard.tailFile}.`, server.id);
+          }
+          if (aot.mode === 'use') {
+            this.log('Using Java 25 AOT cache for faster startup.', server.id);
+          }
+          // Bedrock on: Geyser listens on a free UDP port (19132 when free), passed as a JVM property.
+          const bedrock = await readBedrock(approval.serverDir).catch(() => null);
+          const bedrockLoader = bedrock?.enabled ? await readModIndex(approval.serverDir).then((index) => modTarget(approval.serverDir, index)).then((target) => target.loader).catch(() => null) : null;
+          const bedrockServable = Boolean(bedrock?.enabled && bedrock.platform && bedrockSupport(bedrockLoader).platform === bedrock.platform);
+          if (bedrock?.enabled && !bedrockServable) this.log('Bedrock players are switched on, but Geyser can’t run on this server type, so Bedrock players can’t join. Turn the Bedrock switch off and on again after choosing a Paper, Purpur, Fabric or NeoForge server.', server.id);
+          const wantedBedrockPort = preferredBedrockPort(await readServerPort(approval.serverDir).catch(() => null));
+          bedrockPort = bedrockServable ? await chooseBedrockPort(this.options.bedrockPortFree, wantedBedrockPort) : null;
+          launchArgs = withBedrockPort(aot.args, bedrockPort, approval.profile.executable);
+          if (bedrockPort !== null) this.log(`Bedrock players can join on UDP port ${bedrockPort}${bedrockPort === wantedBedrockPort ? '' : ` (${wantedBedrockPort} is in use on this PC)`}.`, server.id);
         }
-        if (aot.mode === 'use') {
-          this.log('Using Java 25 AOT cache for faster startup.', server.id);
-        }
-        // Bedrock on: Geyser listens on a free UDP port (19132 when free), passed as a JVM property.
-        const bedrock = await readBedrock(approval.serverDir).catch(() => null);
-        // Only when the installed Geyser build matches what this server type can load: a world later switched to a
-        // type Geyser cannot run on (or to another platform) never advertises Bedrock it cannot serve.
-        const bedrockLoader = bedrock?.enabled ? await readModIndex(approval.serverDir).then((index) => modTarget(approval.serverDir, index)).then((target) => target.loader).catch(() => null) : null;
-        const bedrockServable = Boolean(bedrock?.enabled && bedrock.platform && bedrockSupport(bedrockLoader).platform === bedrock.platform);
-        if (bedrock?.enabled && !bedrockServable) this.log('Bedrock players are switched on, but Geyser can’t run on this server type, so Bedrock players can’t join. Turn the Bedrock switch off and on again after choosing a Paper, Purpur, Fabric or NeoForge server.', server.id);
-        const wantedBedrockPort = preferredBedrockPort(await readServerPort(approval.serverDir).catch(() => null));
-        const bedrockPort = bedrockServable ? await chooseBedrockPort(this.options.bedrockPortFree, wantedBedrockPort) : null;
-        // Launch profiles start Java; a non-Java fixture process never receives the JVM property.
-        const launchArgs = withBedrockPort(aot.args, bedrockPort, approval.profile.executable);
         revalidate();
         this.tickHealth.reset();
         this.clearLivePlayers(server.id);
         this.cancelPendingCrashRestart();
         this.crashRestartPaused.delete(server.id);
         const launched = new ServerProcess({
-          executable: approval.profile.executable, args: launchArgs, cwd: approval.serverDir,
-          startTimeoutMs: server.profile.startTimeoutSeconds * 1000, stopTimeoutMs: server.profile.stopTimeoutSeconds * 1000,
+          executable: approval.profile.executable,
+          args: launchArgs,
+          cwd: approval.serverDir,
+          startTimeoutMs: server.profile.startTimeoutSeconds * 1000,
+          stopTimeoutMs: server.profile.stopTimeoutSeconds * 1000,
+          ...(isRustServer && rustConfig ? {
+            readyPatterns: ['Server startup complete', 'SteamServer Connected'],
+            rustRcon: {
+              port: rustConfig.rconPort,
+              password: rustConfig.rconPassword,
+              socketFactory: this.options.rustRconSocketFactory,
+            },
+          } : {}),
         });
         this.process = launched;
         this.controlledProcess = launched;
-        this.launchHeap = { process: launched, maxMiB: parseMaxHeapMiB(launchArgs) };
+        this.launchHeap = { process: launched, maxMiB: isRustServer ? null : parseMaxHeapMiB(launchArgs) };
         this.bedrockLaunch = bedrockPort === null ? undefined : { process: launched, serverId: server.id, port: bedrockPort };
-        if (bedrockPort !== null) this.log(`Bedrock players can join on UDP port ${bedrockPort}${bedrockPort === wantedBedrockPort ? '' : ` (${wantedBedrockPort} is in use on this PC)`}.`, server.id);
         launched.on('line', (line: string) => {
           this.tickHealth.ingestLine(line);
           this.ingestPlayerLog(server.id, line);
@@ -5017,7 +5489,7 @@ export class SeedHostApplication {
         this.setBusy('stopServer: saving');
         const snapshot = await this.timed('safety copy', async () => {
           await assertServerFileTransactionsComplete(server.serverDir);
-          return createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
+          return createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
         });
         const endRecords = this.stepTimer?.begin('records');
         if (this.groupHostReservation?.serverId === server.id) {
@@ -5055,7 +5527,7 @@ export class SeedHostApplication {
       const owner = await this.ledger().status();
       if (owner.state !== 'owned' || owner.owner !== this.identity.fingerprint) throw new Error(this.notHeldHere(server, owner));
       await Promise.all([assertModInstallComplete(server.serverDir), assertServerFileTransactionsComplete(server.serverDir)]);
-      const snapshot = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
+      const snapshot = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
       await this.ledger().updateSnapshot(snapshot.id);
       server.snapshotId = snapshot.id;
       await this.persist();
@@ -5404,6 +5876,26 @@ export class SeedHostApplication {
       if (ownership.snapshotId !== server.snapshotId) throw new Error('Snapshot revision mismatch; reconcile metadata before restoring');
       await assertModInstallComplete(server.serverDir);
       if (!(await this.listSnapshots()).some((row) => row.id === snapshotId)) throw new Error('Choose a retained revision from this server’s history');
+      if (server.game === 'rust') {
+        // For Rust servers, overlay ONLY portable saves/blueprints/cfg/oxide in place so 10 GB SteamCMD binaries stay intact!
+        await assertServerFileTransactionsComplete(server.serverDir);
+        const safety = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
+        const current = await ledger.status();
+        if (JSON.stringify(current) !== JSON.stringify(ownership)) throw new Error('Ownership changed while preparing restore; nothing activated');
+        this.assertStopped();
+        await ledger.updateSnapshot(safety.id);
+        server.snapshotId = safety.id;
+        await this.persist();
+        await applyRustSaveSnapshot(server.storeDir, snapshotId, server.serverDir);
+        const restoredCfg = await readRustConfig(server.serverDir);
+        if (restoredCfg) server.profile = validateLaunchProfile({ ...server.profile, args: buildRustLaunchArgs(restoredCfg) });
+        const restored = await createSnapshot(server.serverDir, server.storeDir, safety.id, snapshotOptionsFor(server));
+        await ledger.updateSnapshot(restored.id);
+        this.replaceActive({ ...server, snapshotId: restored.id });
+        await this.persist();
+        this.log('Restored Rust world saves & configs (keeping SteamCMD binaries intact). Previous safety revision retained: ' + safety.id);
+        return;
+      }
       const serverDir = this.newServerDirBeside(server);
       let safety!: SnapshotManifest, restored!: SnapshotManifest;
       try {
@@ -5516,7 +6008,7 @@ export class SeedHostApplication {
         cancelledObservation = !neverAdmitted && observation?.state === 'cancelled';
       }
       await Promise.all([assertModInstallComplete(server.serverDir), assertServerFileTransactionsComplete(server.serverDir)]);
-      const snapshot = await createSnapshot(server.serverDir, server.storeDir, state.snapshotId, SNAPSHOT_OPTIONS);
+      const snapshot = await createSnapshot(server.serverDir, server.storeDir, state.snapshotId, snapshotOptionsFor(server));
       server.snapshotId = snapshot.id;
       await this.persist();
       if (server.group) {
@@ -7444,7 +7936,7 @@ export class SeedHostApplication {
       if (!snapshotId || snapshotId !== server.snapshotId || state.snapshotId !== snapshotId) {
         const snapshot = await this.timed('group copy check', async () => {
           await assertServerFileTransactionsComplete(server.serverDir);
-          return createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
+          return createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
         });
         await ledger.updateSnapshot(snapshot.id);
         server.snapshotId = snapshot.id;
@@ -8078,7 +8570,23 @@ export class SeedHostApplication {
   private async installServerCopy(server: SavedServer): Promise<void> {
     try {
       const snapshot = await loadManifest(server.storeDir, server.snapshotId);
-      await materializeSnapshot(server.storeDir, snapshot.id, server.serverDir);
+      const isRustSnap = server.game === 'rust' || snapshot.files.some((f) => f.path.toLowerCase() === RUST_CONFIG_FILE.toLowerCase());
+      if (isRustSnap) {
+        server.game = 'rust';
+        await applyRustSaveSnapshot(server.storeDir, snapshot.id, server.serverDir);
+        const cfg = await readRustConfig(server.serverDir);
+        if (cfg) {
+          const platform = this.options.rustInstaller?.platform ?? process.platform;
+          server.profile = validateLaunchProfile({
+            executable: server.profile.executable || path.join(server.serverDir, rustExecutableName(platform)),
+            args: buildRustLaunchArgs(cfg),
+            startTimeoutSeconds: server.profile.startTimeoutSeconds,
+            stopTimeoutSeconds: server.profile.stopTimeoutSeconds,
+          });
+        }
+      } else {
+        await materializeSnapshot(server.storeDir, snapshot.id, server.serverDir);
+      }
     } catch (error) {
       const message = installPendingMessage(error);
       this.log(message, server.id);
@@ -8245,8 +8753,9 @@ export class SeedHostApplication {
     // so it is hosted from there with no second copy. Checked by re-reading the folder, never assumed.
     const reuse = this.claimReuse;
     const reuseDir = Boolean(previous && reuse && reuse.serverId === previous.id && reuse.snapshotId === snapshot.id && !previous.installPending && previous.snapshotId === snapshot.id);
-    // A newer copy of a world already on this PC goes next to its current folder (wherever the user keeps it).
-    const serverDir = reuseDir ? previous!.serverDir : previous ? this.newServerDirBeside(previous) : path.join(defaultServerContainer(this.root), randomUUID());
+    const isRustIncoming = previous?.game === 'rust' || snapshot.files.some((f) => f.path.toLowerCase() === RUST_CONFIG_FILE.toLowerCase());
+    // A newer copy of a Minecraft world goes beside its current folder; a Rust server reuses its folder to keep 10 GB SteamCMD binaries intact.
+    const serverDir = (reuseDir || (isRustIncoming && previous)) ? previous!.serverDir : previous ? this.newServerDirBeside(previous) : path.join(defaultServerContainer(this.root), randomUUID());
     // Fast pre-acceptance check only: the copy needs room on its own volume. The copy itself is not made here.
     if (!reuseDir) await this.requireIncomingInstallSpace(serverDir, snapshot);
     revalidate();
@@ -8254,7 +8763,7 @@ export class SeedHostApplication {
     const profile = previous ? { ...previous.profile, args: [...previous.profile.args] } : validateLaunchProfile({ executable: '', args: [] }, true);
     // The durable marker is written BEFORE the acknowledgement: if this app dies or the copy fails between the ack
     // and a finished folder, the next Start/open installs from the published replica instead of downloading again.
-    const candidate: SavedServer = { id: previous?.id ?? newServerId(), name: previous?.group?.fingerprint === authenticatedSource && canonicalName !== undefined ? canonicalName : previous?.name ?? 'Received server', serverDir, storeDir, snapshotId: snapshot.id, profile, ledgerFile, group: previous?.group ?? null, ...(reuseDir ? {} : { installPending: true as const }) };
+    const candidate: SavedServer = { id: previous?.id ?? newServerId(), name: previous?.group?.fingerprint === authenticatedSource && canonicalName !== undefined ? canonicalName : previous?.name ?? 'Received server', ...(isRustIncoming ? { game: 'rust' as const } : {}), serverDir, storeDir, snapshotId: snapshot.id, profile, ledgerFile, group: previous?.group ?? null, ...(reuseDir ? {} : { installPending: true as const }) };
     let authorityAttempted = false;
     this.replaceActive(candidate);
     // A fresh direct receive journals its append too, so an interruption between the state write and the
@@ -8306,7 +8815,7 @@ export class SeedHostApplication {
 
   /** Whether a stopped world's folder still holds exactly its own latest revision (read-only re-check). */
   private async folderHolds(server: SavedServer): Promise<boolean> {
-    try { return await folderMatchesSnapshot(server.serverDir, server.storeDir, await loadManifest(server.storeDir, server.snapshotId), SNAPSHOT_OPTIONS); }
+    try { return await folderMatchesSnapshot(server.serverDir, server.storeDir, await loadManifest(server.storeDir, server.snapshotId), snapshotOptionsFor(server)); }
     catch { return false; }
   }
 
@@ -8327,7 +8836,8 @@ export class SeedHostApplication {
     // Fast pre-acceptance check only: the copy needs room on its own volume. The copy itself is not made here.
     await this.requireIncomingInstallSpace(serverDir, snapshot);
     // The durable marker is written before the acknowledgement so an interrupted install resumes locally.
-    const candidate: SavedServer = { id: newServerId(), name: canonicalName ?? 'Shared server (name unavailable)', serverDir, storeDir, snapshotId: snapshot.id,
+    const isRustIncoming = snapshot.files.some((f) => f.path.toLowerCase() === RUST_CONFIG_FILE.toLowerCase());
+    const candidate: SavedServer = { id: newServerId(), name: canonicalName ?? 'Shared server (name unavailable)', ...(isRustIncoming ? { game: 'rust' as const } : {}), serverDir, storeDir, snapshotId: snapshot.id,
       profile: validateLaunchProfile({ executable: '', args: [] }, true), ledgerFile: path.join(this.root, `ownership-${randomUUID()}.sqlite`),
       group: { fingerprint: group.fingerprint, parkOnStop: group.parkOnStop }, installPending: true };
     const assertSession = () => {

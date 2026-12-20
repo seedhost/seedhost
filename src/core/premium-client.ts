@@ -1,0 +1,489 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
+import { mkdir, open, readFile, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { durableWriteJson } from './atomic-fs.js';
+import type { IdentityVault } from './identity-store.js';
+import {
+  EMPTY_SELECTION,
+  getPremiumCatalog,
+  quoteModularSelection,
+  type ModularQuote,
+  type ModularSelection,
+  type PremiumEntitlements,
+} from '../premium/plans.js';
+import type { AgentChatMessage, AgentToolCall, AgentToolSpec, DeepSeekUsageBreakdown } from '../premium/deepseek.js';
+
+export interface AiBudgetQuotaView {
+  periodYm: string;
+  messagesUsed: number;
+  tokensUsed: number;
+  spendMicroUsd: number;
+  budgetMicroUsd: number;
+  budgetPercentUsed: number;
+}
+
+export interface PremiumSubscriptionView {
+  username: string;
+  status: 'none' | 'active' | 'trialing' | 'past_due' | 'canceled';
+  selection: ModularSelection;
+  monthlyCents: number;
+  formattedMonthly: string;
+  cancelAtPeriodEnd: boolean;
+  currentPeriodEnd: number | null;
+  /** Set while a payment dispute pauses Premium; worlds and backups are kept. */
+  paused?: 'dispute' | null;
+  pausedReason?: string | null;
+  hasStripeCustomer: boolean;
+  hasActiveSubscription: boolean;
+  devMock: boolean;
+  entitlements: PremiumEntitlements;
+  aiUsage: AiBudgetQuotaView;
+  cloudSync: {
+    usedBytes: number;
+    quotaBytes: number;
+    snapshotCount: number;
+  };
+}
+
+export interface CloudSnapshotView {
+  id: string;
+  username: string;
+  serverId: string;
+  serverName: string;
+  game: 'minecraft' | 'rust';
+  snapshotId: string;
+  sizeBytes: number;
+  sha256: string;
+  encrypted: boolean;
+  note: string | null;
+  createdAt: number;
+}
+
+export interface AgentProxyResponse {
+  model: string;
+  content: string | null;
+  toolCalls: AgentToolCall[];
+  finishReason: string;
+  usage: DeepSeekUsageBreakdown;
+  quota: AiBudgetQuotaView;
+}
+
+interface StoredPremiumSession {
+  version: 1;
+  baseUrl: string;
+  username: string;
+  encryptedToken?: string;
+  plainToken?: string;
+  expiresAt: number;
+  encryptedSyncKey?: string;
+  plainSyncKey?: string;
+  autoSyncOnStop?: boolean;
+}
+
+export class PremiumApiError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: number,
+    readonly requiredAddon?: string,
+  ) {
+    super(message);
+    this.name = 'PremiumApiError';
+  }
+}
+
+export const DEFAULT_PREMIUM_SERVICE_URL = 'https://premium.seedhost.org';
+
+export function validatePremiumBaseUrl(raw: string): string {
+  const url = new URL(raw.trim());
+  const isLoopback = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(isLoopback && url.protocol === 'http:')) {
+    throw new Error('SeedHost Premium service URL must use HTTPS (or HTTP on localhost for local dev)');
+  }
+  return url.origin;
+}
+
+/**
+ * Local desktop client for the SeedHost Premium companion service.
+ * Persists session tokens & client-side Cloud Sync AES-256 encryption key via OS vault (or 0600 file fallback).
+ */
+export class PremiumClient {
+  private readonly sessionFile: string;
+  private baseUrlOverride?: string;
+  private sessionCache: StoredPremiumSession | null | undefined;
+
+  constructor(
+    private readonly root: string,
+    private readonly options: { baseUrl?: string; vault?: IdentityVault } = {},
+  ) {
+    this.sessionFile = path.join(root, 'premium-session.json');
+    if (options.baseUrl) this.baseUrlOverride = validatePremiumBaseUrl(options.baseUrl);
+  }
+
+  async resolveBaseUrl(): Promise<string> {
+    if (this.baseUrlOverride) return this.baseUrlOverride;
+    const envUrl = process.env.SEEDHOST_PREMIUM_URL?.trim();
+    if (envUrl) return validatePremiumBaseUrl(envUrl);
+    const stored = await this.readSession();
+    if (stored?.baseUrl) return validatePremiumBaseUrl(stored.baseUrl);
+    const configFile = path.join(this.root, 'premium-service.json');
+    try {
+      const parsed = JSON.parse(await readFile(configFile, 'utf8')) as { baseUrl?: string };
+      if (parsed?.baseUrl) return validatePremiumBaseUrl(parsed.baseUrl);
+    } catch { /* use default */ }
+    return DEFAULT_PREMIUM_SERVICE_URL;
+  }
+
+  setBaseUrl(url: string): string {
+    this.baseUrlOverride = validatePremiumBaseUrl(url);
+    return this.baseUrlOverride;
+  }
+
+  private async readSession(): Promise<StoredPremiumSession | null> {
+    if (this.sessionCache !== undefined) return this.sessionCache;
+    let handle;
+    try {
+      handle = await open(this.sessionFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.sessionCache = null;
+        return null;
+      }
+      throw error;
+    }
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > 32 * 1024) throw new Error('Invalid saved Premium session');
+      const parsed = JSON.parse((await handle.readFile()).toString('utf8')) as StoredPremiumSession;
+      if (parsed?.version !== 1 || typeof parsed.username !== 'string') {
+        this.sessionCache = null;
+        return null;
+      }
+      this.sessionCache = parsed;
+      return parsed;
+    } catch {
+      this.sessionCache = null;
+      return null;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  private async writeSession(session: StoredPremiumSession): Promise<void> {
+    await mkdir(this.root, { recursive: true });
+    await durableWriteJson(this.sessionFile, session, { ensureDir: true, mode: 0o600 });
+    this.sessionCache = session;
+  }
+
+  private decodeSecret(encrypted?: string, plain?: string): string | null {
+    if (encrypted && this.options.vault) {
+      try { return this.options.vault.decrypt(Buffer.from(encrypted, 'base64')); } catch { return null; }
+    }
+    return plain ?? null;
+  }
+
+  private encodeSecret(secret: string): { encrypted?: string; plain?: string } {
+    if (this.options.vault) {
+      return { encrypted: this.options.vault.encrypt(secret).toString('base64') };
+    }
+    return { plain: secret };
+  }
+
+  async getSessionInfo(): Promise<{ signedIn: boolean; username: string | null; baseUrl: string; autoSyncOnStop: boolean }> {
+    const stored = await this.readSession();
+    const baseUrl = await this.resolveBaseUrl();
+    const token = stored ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
+    const valid = Boolean(stored && token && stored.expiresAt > Date.now());
+    return {
+      signedIn: valid,
+      username: valid ? stored!.username : null,
+      baseUrl,
+      autoSyncOnStop: Boolean(stored?.autoSyncOnStop),
+    };
+  }
+
+  async setAutoSyncOnStop(enabled: boolean): Promise<{ autoSyncOnStop: boolean }> {
+    const stored = await this.readSession();
+    if (!stored) throw new Error('Sign in to SeedHost Premium before changing Cloud Sync auto-sync');
+    await this.writeSession({ ...stored, autoSyncOnStop: Boolean(enabled) });
+    return { autoSyncOnStop: Boolean(enabled) };
+  }
+
+  // Backup keys outlive login tokens. Scope them by both service and account, never by display name alone.
+  private syncKeyFile(baseUrl: string, username: string): string {
+    const id = createHash('sha256').update(JSON.stringify([baseUrl, username])).digest('hex');
+    return path.join(this.root, 'premium-keys', `${id}.json`);
+  }
+
+  private async keepSyncKey(session: StoredPremiumSession | null): Promise<void> {
+    if (!session?.encryptedSyncKey && !session?.plainSyncKey) return;
+    const key = { encryptedSyncKey: session.encryptedSyncKey, plainSyncKey: session.plainSyncKey };
+    await durableWriteJson(this.syncKeyFile(session.baseUrl, session.username), key, { ensureDir: true, mode: 0o600 });
+  }
+
+  private async loadSyncKey(baseUrl: string, username: string): Promise<Pick<StoredPremiumSession, 'encryptedSyncKey' | 'plainSyncKey'>> {
+    const file = this.syncKeyFile(baseUrl, username);
+    try {
+      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size > 32768) throw new Error('Invalid saved Cloud Sync key');
+        const { encryptedSyncKey, plainSyncKey } = JSON.parse(await handle.readFile('utf8'));
+        if (!encryptedSyncKey && !plainSyncKey) throw new Error('Missing saved Cloud Sync key');
+        return { encryptedSyncKey, plainSyncKey };
+      } finally { await handle.close(); }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const key = this.encodeSecret(randomBytes(32).toString('hex'));
+      return { encryptedSyncKey: key.encrypted, plainSyncKey: key.plain };
+    }
+  }
+
+  async getOrCreateSyncKey(passphrase?: string): Promise<Buffer> {
+    if (passphrase && passphrase.trim()) {
+      return createHash('sha256').update(`seedhost-cloud-sync-v1:${passphrase.trim()}`, 'utf8').digest();
+    }
+    const stored = await this.readSession();
+    if (stored) {
+      const hex = this.decodeSecret(stored.encryptedSyncKey, stored.plainSyncKey);
+      if (hex && /^[a-f0-9]{64}$/i.test(hex)) return Buffer.from(hex, 'hex');
+      if (stored.encryptedSyncKey || stored.plainSyncKey) throw new Error('Could not open the saved Cloud Sync key on this PC');
+      const fresh = randomBytes(32).toString('hex');
+      const enc = this.encodeSecret(fresh);
+      await this.writeSession({
+        ...stored,
+        encryptedSyncKey: enc.encrypted,
+        plainSyncKey: enc.plain,
+      });
+      return Buffer.from(fresh, 'hex');
+    }
+    return randomBytes(32);
+  }
+
+  private async authToken(): Promise<string> {
+    const stored = await this.readSession();
+    const token = stored ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
+    if (!stored || !token || stored.expiresAt <= Date.now()) {
+      throw new PremiumApiError('Sign in to SeedHost Premium first', 401);
+    }
+    return token;
+  }
+
+  private async requestJson<T>(method: string, route: string, body?: unknown, auth = true): Promise<T> {
+    const baseUrl = await this.resolveBaseUrl();
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (auth) headers.authorization = `Bearer ${await this.authToken()}`;
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    const res = await fetch(`${baseUrl}${route}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok) {
+      throw new PremiumApiError(String(data?.error ?? `Premium request failed (HTTP ${res.status})`), res.status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
+    }
+    return data as T;
+  }
+
+  getLocalCatalog() {
+    return getPremiumCatalog();
+  }
+
+  quoteLocal(selection: ModularSelection): ModularQuote {
+    return quoteModularSelection(selection);
+  }
+
+  async getPlans() {
+    return this.requestJson<ReturnType<typeof getPremiumCatalog>>('GET', '/v1/plans', undefined, false);
+  }
+
+  async signIn(username: string, password: string, serviceUrl?: string): Promise<PremiumSubscriptionView> {
+    const baseUrl = serviceUrl?.trim() ? validatePremiumBaseUrl(serviceUrl) : await this.resolveBaseUrl();
+    const prev = await this.readSession();
+    const res = await fetch(`${baseUrl}/v1/auth/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ username: username.trim().toLowerCase(), password }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok) {
+      throw new PremiumApiError(String(data?.error ?? 'Could not sign in to SeedHost Premium'), res.status);
+    }
+    const tokenEnc = this.encodeSecret(String(data.token));
+    const account = String(data.subscription?.username ?? username.trim().toLowerCase());
+    await this.keepSyncKey(prev);
+    const key = await this.loadSyncKey(baseUrl, account);
+    await this.writeSession({
+      version: 1,
+      baseUrl,
+      username: account,
+      encryptedToken: tokenEnc.encrypted,
+      plainToken: tokenEnc.plain,
+      expiresAt: Number(data.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000),
+      ...key,
+      autoSyncOnStop: Boolean(prev?.baseUrl === baseUrl && prev.username === account && prev.autoSyncOnStop),
+    });
+    this.baseUrlOverride = baseUrl;
+    return data.subscription as PremiumSubscriptionView;
+  }
+
+  async signOut(): Promise<void> {
+    await this.keepSyncKey(await this.readSession());
+    await rm(this.sessionFile, { force: true });
+    this.sessionCache = null;
+    this.baseUrlOverride = this.options.baseUrl ? validatePremiumBaseUrl(this.options.baseUrl) : undefined;
+  }
+
+  async getSubscription(): Promise<PremiumSubscriptionView> {
+    return this.requestJson<PremiumSubscriptionView>('GET', '/v1/subscription');
+  }
+
+  async getSubscriptionOrSignedOut(): Promise<{
+    signedIn: boolean;
+    baseUrl: string;
+    autoSyncOnStop: boolean;
+    catalog: ReturnType<typeof getPremiumCatalog>;
+    subscription: PremiumSubscriptionView | null;
+    error: string | null;
+  }> {
+    const info = await this.getSessionInfo();
+    const catalog = this.getLocalCatalog();
+    if (!info.signedIn) {
+      return { signedIn: false, baseUrl: info.baseUrl, autoSyncOnStop: false, catalog, subscription: null, error: null };
+    }
+    try {
+      const subscription = await this.getSubscription();
+      return { signedIn: true, baseUrl: info.baseUrl, autoSyncOnStop: info.autoSyncOnStop, catalog, subscription, error: null };
+    } catch (error) {
+      return {
+        signedIn: false,
+        baseUrl: info.baseUrl,
+        autoSyncOnStop: info.autoSyncOnStop,
+        catalog,
+        subscription: null,
+        error: String((error as Error).message),
+      };
+    }
+  }
+
+  async checkout(selection: ModularSelection): Promise<{
+    mode: 'stripe' | 'instant' | 'updated';
+    checkoutUrl?: string;
+    sessionId?: string;
+    canceledAtPeriodEnd?: boolean;
+    subscription?: PremiumSubscriptionView;
+    quote?: ModularQuote;
+  }> {
+    return this.requestJson('POST', '/v1/subscription/checkout', { selection });
+  }
+
+  async verifyCheckout(sessionId: string): Promise<{ synced: boolean; subscription: PremiumSubscriptionView }> {
+    return this.requestJson('POST', '/v1/subscription/verify-checkout', { sessionId });
+  }
+
+  async resumeSubscription(): Promise<{ mode: 'updated' | 'instant'; subscription: PremiumSubscriptionView }> {
+    return this.requestJson('POST', '/v1/subscription/resume', {});
+  }
+
+  async billingPortal(): Promise<{ portalUrl: string | null; detail?: string }> {
+    return this.requestJson('POST', '/v1/subscription/portal', {});
+  }
+
+  async chatAgent(input: {
+    messages: AgentChatMessage[];
+    tools?: AgentToolSpec[];
+    maxTokens?: number;
+    temperature?: number;
+    countTurn?: boolean;
+  }): Promise<AgentProxyResponse> {
+    return this.requestJson<AgentProxyResponse>('POST', '/v1/agent/chat', input);
+  }
+
+  // ---- SeedHost Cloud keeps groups online (docs/cloud-groups.md) ----
+
+  async cloudGroups(): Promise<{
+    entitled: boolean; cloudDevice: string; quotaBytes: number; usedBytes: number;
+    groups: Array<{ group: string; label: string; address: string; state: 'moving' | 'serving' | 'failed'; error: string | null;
+      custody: string | null; cloudBytes: number; revisions: number; pendingUpload: boolean; problem: string | null; since: number }>;
+  }> {
+    return this.requestJson('GET', '/v1/cloud/groups');
+  }
+
+  async suggestCloudAddress(worldName: string): Promise<{ label: string; address: string }> {
+    return this.requestJson('GET', `/v1/cloud/address?name=${encodeURIComponent(String(worldName).slice(0, 100))}`);
+  }
+
+  async startCloudGroup(invite: string, label: string): Promise<{ cloudDevice: string }> {
+    return this.requestJson('POST', '/v1/cloud/groups', { invite, label });
+  }
+
+  // ---- Cloud Sync ----
+
+  async listCloudSnapshots(serverId?: string): Promise<{
+    entitled: boolean;
+    usedBytes: number;
+    quotaBytes: number;
+    snapshots: CloudSnapshotView[];
+  }> {
+    const qs = serverId ? `?serverId=${encodeURIComponent(serverId)}` : '';
+    return this.requestJson('GET', `/v1/cloud-sync/snapshots${qs}`);
+  }
+
+  async uploadCloudSnapshot(
+    meta: { serverId: string; serverName: string; game: 'minecraft' | 'rust'; snapshotId: string; encrypted: boolean; note?: string | null },
+    payload: Buffer,
+  ): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number }> {
+    const baseUrl = await this.resolveBaseUrl();
+    const token = await this.authToken();
+    const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/octet-stream',
+        'x-seedhost-server-id': meta.serverId,
+        'x-seedhost-server-name': encodeURIComponent(meta.serverName),
+        'x-seedhost-game': meta.game,
+        'x-seedhost-snapshot-id': meta.snapshotId,
+        'x-seedhost-encrypted': meta.encrypted ? '1' : '0',
+        ...(meta.note ? { 'x-seedhost-note': encodeURIComponent(meta.note) } : {}),
+      },
+      body: new Uint8Array(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok) {
+      throw new PremiumApiError(String(data?.error ?? `Cloud Sync upload failed (HTTP ${res.status})`), res.status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
+    }
+    return data as { snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number };
+  }
+
+  async downloadCloudSnapshot(cloudSnapshotId: string): Promise<{ bytes: Buffer; sha256: string; encrypted: boolean; game: 'minecraft' | 'rust' }> {
+    const baseUrl = await this.resolveBaseUrl();
+    const token = await this.authToken();
+    const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}/download`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+      throw new PremiumApiError(String(data?.error ?? `Cloud Sync download failed (HTTP ${res.status})`), res.status);
+    }
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const sha256 = String(res.headers.get('x-seedhost-sha256') ?? '');
+    const actual = createHash('sha256').update(bytes).digest('hex');
+    if (sha256 && actual !== sha256) {
+      throw new Error('Downloaded Cloud Sync snapshot failed SHA-256 verification');
+    }
+    return {
+      bytes,
+      sha256: actual,
+      encrypted: res.headers.get('x-seedhost-encrypted') !== '0',
+      game: res.headers.get('x-seedhost-game') === 'rust' ? 'rust' : 'minecraft',
+    };
+  }
+
+  async deleteCloudSnapshot(cloudSnapshotId: string): Promise<{ deleted: true; usedBytes: number }> {
+    return this.requestJson('DELETE', `/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}`);
+  }
+}
+
+export { EMPTY_SELECTION };
