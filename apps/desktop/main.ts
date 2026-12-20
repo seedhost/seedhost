@@ -81,6 +81,8 @@ function resolvePickedLocation(token: string): string {
 }
 let window:BrowserWindow;let tray:Tray;let backend:SeedHostApplication;let helpers:GroupHelpers;let publicAddress:PerServerPublicAddresses;let keepOnline:KeepOnlineService|undefined;
 let premiumClient:PremiumClient;let agentHelper:AgenticHelper;
+/** Signs Premium in as the SeedHost account this PC uses (or out, when the account signs out). Null, or why it could not. */
+let linkPremium:()=>Promise<string|null>=async()=>null;
 /** Requests to keep a group online (banner, badges, notification): the last list read, and a fresh read. */
 let keepOnlineRequests:Awaited<ReturnType<KeepOnlineService['requests']>>=[];let keepOnlineRequestsAt=0;let refreshKeepOnlineRequests:(()=>Promise<typeof keepOnlineRequests>)|undefined;let quitAllowed=false;let quitting=false;
 let appNotice:string|null=null;let appNoticeAction:{notice:string;page:'playit-agents'}|null=null;const incomingHandoff=new InlineHandoffConsent();
@@ -568,6 +570,23 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       setPeerRouteFallback(accountConfig?directoryRouteFallback(accountConfig):undefined);
       const vault={encrypt:(v:string)=>safeStorage.encryptString(v),decrypt:(v:Buffer)=>safeStorage.decryptString(v)};
       premiumClient=new PremiumClient(root,{vault});
+      // Premium follows the SeedHost account: no second sign-in. A one-time ticket from the account directory proves
+      // the account to Premium, so the password never leaves the account sign-in. Concurrent callers share one attempt.
+      let premiumLinking:Promise<string|null>|undefined;
+      linkPremium=()=>premiumLinking??=(async()=>{
+        try{
+          const account=await accounts.status().catch(()=>null);
+          const premium=await premiumClient.getSessionInfo();
+          if(account?.signedIn&&account.online&&account.username){
+            if(!premium.signedIn||premium.username!==account.username)await premiumClient.signInWithTicket(await accounts.serviceTicket('premium'));
+          }else if(account?.configured&&!account.signedIn&&premium.signedIn){
+            await premiumClient.signOut();
+          }
+          return null;
+        }catch(error){
+          return (error as Error)?.message||'Could not connect your SeedHost account to Premium';
+        }finally{premiumLinking=undefined;}
+      })();
       agentHelper=new AgenticHelper(backend,premiumClient);
       helpers=new GroupHelpers(path.join(root,'always-on'),{
         loadIdentity:helperRoot=>loadIdentity(helperRoot,vault),
@@ -870,9 +889,9 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'accountProfiles':return accounts.profiles(p.usernames,{fresh:p.fresh});
         case 'accountProfileSave':return accounts.saveProfileLook({color:p.color,bio:p.bio});
         case 'accountProfilePhoto':return accounts.setProfilePhoto(p.data);
-        case 'accountRegister':return accounts.authenticate('register',p as any);
-        case 'accountLogin':return accounts.authenticate('login',p as any);
-        case 'accountLogout':return accounts.logout();
+        case 'accountRegister':{const r=await accounts.authenticate('register',p as any);void linkPremium();return r;}
+        case 'accountLogin':{const r=await accounts.authenticate('login',p as any);void linkPremium();return r;}
+        case 'accountLogout':{const r=await accounts.logout();await linkPremium();return r;}
         case 'accountSend':return accounts.send(p.username,{fingerprint:p.fingerprint,serverId:p.serverId});
         // A failed acceptance comes back as data (one plain reason plus details to copy), not as a bare error string.
         case 'accountAccept':return accounts.accept(p.id).catch((error:unknown)=>{const failure=(error as {acceptFailure?:unknown})?.acceptFailure;if(failure)return {joined:false,failure};throw error;});
@@ -1732,11 +1751,14 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'rustPublicAddressDisable':return publicAddress.disableRust(p.id as string);
 
         // ---- SeedHost Premium, Cloud Sync & DeepSeek Agentic Helper IPC handlers ----
-        case 'premiumStatus':return premiumClient.getSubscriptionOrSignedOut();
-        case 'premiumSignIn':return premiumClient.signIn(p.username as string,p.password as string,p.serviceUrl as string|undefined);
-        case 'premiumSignOut':await premiumClient.signOut();return {signedOut:true};
+        case 'premiumStatus':{
+          const linkError=await linkPremium();
+          const account=await accounts.status().catch(()=>null);
+          return {...await premiumClient.getSubscriptionOrSignedOut(),linkError,account:{signedIn:Boolean(account?.signedIn),username:account?.username??null}};
+        }
         case 'cloudGroupStatus':{
           // What the owner's "Keep in SeedHost Cloud" card shows. Signed out or no Cloud Sync is a normal answer, not an error.
+          await linkPremium();
           const session=await premiumClient.getSessionInfo();
           if(!session.signedIn)return {signedIn:false,entitled:false,group:null};
           try{

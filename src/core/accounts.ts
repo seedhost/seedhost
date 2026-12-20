@@ -60,8 +60,15 @@ const READ_ONLY_OPS = new Set([
 ]);
 
 /** No world files, relay authority or game traffic ever pass through this directory. */
+/** Who may redeem a service ticket. Premium is the only SeedHost service that signs users in through the directory. */
+const TICKET_AUDIENCES = new Set(['premium']);
+const TICKET_TTL_MS = 60_000;
+const MAX_TICKETS = 10_000;
+
 export class AccountService {
   private db?: DatabaseSync;
+  /** Single-use service tickets by digest. In memory only: a restart just makes the app ask for a new one. */
+  private readonly tickets = new Map<string, { username: string; audience: string; expires: number }>();
   private statements = new Map<string, StatementSync>();
   private listener?: Awaited<ReturnType<typeof listenPeer>>;
   private readonly rateMaps: Record<RateCategory, Map<string, RateEntry>> = {
@@ -389,7 +396,27 @@ export class AccountService {
       this.stmt('INSERT INTO sessions(digest,username,fingerprint,expires) VALUES(?,?,?,?)').run(digest(token),username,fp,expiresAt);
       return {username,token,expiresAt};
     }
+    if(op==='redeem-service-ticket') {
+      // Called by a SeedHost service (Premium), not by the app: proves which account a ticket was minted for. Single use.
+      if(Object.keys(p).sort().join(',')!=='audience,ticket')throw new Error('Invalid account request');
+      const key=typeof p.ticket==='string'&&/^[a-f0-9]{64}$/.test(p.ticket)?digest(p.ticket):'';
+      const ticket=key?this.tickets.get(key):undefined;
+      if(key)this.tickets.delete(key);
+      if(!ticket||ticket.audience!==p.audience||ticket.expires<=Date.now()||!this.stmt('SELECT 1 FROM accounts WHERE username=?').get(ticket.username))throw new Error('Ticket is invalid or expired');
+      return {username:ticket.username};
+    }
     const username=this.session(p.token,fp);
+    if(op==='service-ticket') {
+      // Lets the signed-in app open a SeedHost service as this account without sending the password anywhere else.
+      if(Object.keys(p).sort().join(',')!=='audience,token'||typeof p.audience!=='string'||!TICKET_AUDIENCES.has(p.audience))throw new Error('Invalid account request');
+      this.limit('account','ticket:'+username,30);
+      const now=Date.now();
+      for(const [k,v] of this.tickets)if(v.expires<=now)this.tickets.delete(k);
+      if(this.tickets.size>=MAX_TICKETS)throw new Error('Service is busy; try again shortly');
+      const ticket=randomBytes(32).toString('hex'), expiresAt=now+TICKET_TTL_MS;
+      this.tickets.set(digest(ticket),{username,audience:p.audience,expires:expiresAt});
+      return {ticket,expiresAt};
+    }
     if(['friend-send','friend-accept','friend-decline','friend-remove'].includes(op))this.limit('account','social:'+username,30);
     if(op==='friend-list') {
       if(Object.keys(p).join(',')!=='token')throw new Error('Invalid account request');

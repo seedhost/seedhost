@@ -681,22 +681,12 @@
             <div id="premium-auth-signed-out">
               <div class="premium-drawer-head">
                 <div>
-                  <h3>Sign in to your SeedHost Premium account</h3>
-                  <p class="field-help">Connect your account to subscribe or restore your active add-ons on this PC.</p>
+                  <h3>Sign in to SeedHost to subscribe</h3>
+                  <p class="field-help">Premium uses your SeedHost account, so there is nothing new to sign up for. Your add-ons follow your account to any PC.</p>
                 </div>
-                <button id="premium-account-close-btn" type="button" class="icon-button" aria-label="Close sign in"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+                <button id="premium-account-close-btn" type="button" class="icon-button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
               </div>
-              <form id="premium-signin-form" class="premium-auth-grid">
-                <div class="rust-field"><label for="premium-username">SeedHost username</label><input id="premium-username" type="text" required autocomplete="username" placeholder="Your username"></div>
-                <div class="rust-field"><label for="premium-password">Password</label><input id="premium-password" type="password" required autocomplete="current-password" placeholder="Your password"></div>
-                <button type="submit" class="button button-primary">Sign in</button>
-              </form>
-              <details class="rust-sub-details">
-                <summary>Custom Premium server address (advanced)</summary>
-                <div class="rust-details-body">
-                  <div class="rust-field"><label for="premium-service-url">Service URL</label><input id="premium-service-url" type="url" placeholder="https://premium.seedhost.org"></div>
-                </div>
-              </details>
+              <button id="premium-account-signin-btn" type="button" class="button button-primary">Sign in to SeedHost</button>
               <p id="premium-auth-feedback" class="field-help" role="status"></p>
             </div>
 
@@ -709,7 +699,6 @@
                 <div class="playit-actions">
                   <button id="premium-refresh-btn" type="button" class="button button-small">Refresh</button>
                   <button id="premium-portal-btn" type="button" class="button button-small">Manage Billing</button>
-                  <button id="premium-signout-btn" type="button" class="button button-small">Sign out</button>
                 </div>
               </div>
             </div>

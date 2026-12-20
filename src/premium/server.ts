@@ -286,6 +286,24 @@ export class PremiumService {
     throw new HttpError(503, 'Account authentication directory is not configured on this Premium server');
   }
 
+  /** Asks the account directory which account a single-use ticket belongs to. Null for a bad, used or expired ticket. */
+  private async redeemAccountTicket(ticket: string): Promise<string | null> {
+    if (!/^[a-f0-9]{64}$/.test(ticket)) return null;
+    if (!this.options.accountEndpoint || !this.authIdentity) {
+      throw new HttpError(503, 'Account authentication directory is not configured on this Premium server');
+    }
+    const client = new AccountClient(this.authIdentity, this.options.accountEndpoint);
+    try {
+      const reply = await client.call('redeem-service-ticket', { ticket, audience: 'premium' });
+      const username = String(reply?.username ?? '');
+      return /^[a-z0-9_]{3,24}$/.test(username) ? username : null;
+    } catch {
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
   private requireAuth(req: IncomingMessage): string {
     const auth = req.headers.authorization;
     if (!auth || !auth.startsWith('Bearer ')) {
@@ -512,12 +530,23 @@ export class PremiumService {
     }
     if (method === 'POST' && pathname === '/v1/auth/session') {
       const body = await readJsonBody(req);
-      const username = String(body.username ?? '').trim().toLowerCase();
-      const password = String(body.password ?? '');
-      const ok = await this.verifyCredentials(username, password);
-      if (!ok) {
-        sendJson(res, 401, { error: 'Invalid SeedHost username or password' });
-        return;
+      let username: string;
+      if (typeof body.ticket === 'string') {
+        // The app is already signed in to its SeedHost account: it sends a one-time ticket instead of the password.
+        const redeemed = await this.redeemAccountTicket(body.ticket);
+        if (!redeemed) {
+          sendJson(res, 401, { error: 'Your SeedHost sign-in could not be confirmed. Sign in to SeedHost again.' });
+          return;
+        }
+        username = redeemed;
+      } else {
+        username = String(body.username ?? '').trim().toLowerCase();
+        const password = String(body.password ?? '');
+        const ok = await this.verifyCredentials(username, password);
+        if (!ok) {
+          sendJson(res, 401, { error: 'Invalid SeedHost username or password' });
+          return;
+        }
       }
       const session = this.store.createSession(username);
       sendJson(res, 200, {

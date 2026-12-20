@@ -1177,6 +1177,8 @@
     $('profile-dialog').close();openAccount('login');
   });
   for(const id of ['account-open','hosting-open-account'])$(id).addEventListener('click',()=>openAccount('login'));
+  // Premium has no sign-in of its own: it opens this one.
+  window.addEventListener('seedhost-open-account',()=>{if(status?.configured&&!status.signedIn)openAccount('login');});
   for(const id of ['account-close','account-offline'])$(id).addEventListener('click',()=>{
     if(working)return;
     $('account-password').value='';$('account-dialog').close();
