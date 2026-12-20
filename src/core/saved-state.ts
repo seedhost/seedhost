@@ -16,10 +16,14 @@ export interface LaunchProfile {
   /** Seconds to wait for a clean `stop`, which includes saving every loaded chunk. */
   stopTimeoutSeconds: number;
 }
+export type ServerGame = 'minecraft' | 'rust';
+
 export interface SavedServer {
   /** Stable identity for this entry in the server library. */
   id: string;
   name: string;
+  /** Game engine hosted by this entry; omitted defaults to 'minecraft' for backwards compatibility. */
+  game?: ServerGame;
   serverDir: string;
   storeDir: string;
   snapshotId: string;
@@ -139,7 +143,11 @@ function validateSavedServer(value: unknown, index: number, withGroup: boolean):
   if (saved.installPending !== undefined && saved.installPending !== null && typeof saved.installPending !== 'boolean') {
     invalid(`server ${index + 1} install marker`);
   }
-  return { id: saved.id, name: saved.name, serverDir: saved.serverDir as string, storeDir: saved.storeDir as string,
+  if (saved.game !== undefined && saved.game !== 'minecraft' && saved.game !== 'rust') {
+    invalid(`server ${index + 1} game type`);
+  }
+  const game = saved.game === 'rust' ? 'rust' as const : undefined;
+  return { id: saved.id, name: saved.name, ...(game ? { game } : {}), serverDir: saved.serverDir as string, storeDir: saved.storeDir as string,
     snapshotId: saved.snapshotId, profile, ledgerFile: saved.ledgerFile as string, group,
     ...(saved.installPending === true ? { installPending: true } : {}) };
 }

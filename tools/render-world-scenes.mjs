@@ -33,6 +33,7 @@ const scenes = {
   marsh:     [2.62, 152, 0x333775, 0xb5a1c1, 0x2c5159],
   highlands: [9.62, 152, 0x6d9ffe, 0xb6d5ff, 0x2d5db2],
   sunset:    [3.62, 169, 0x7b70a6, 0xff9743, 0x414676],
+  rust:      [4.62, 168, 0x5c5180, 0xf29448, 0x2c4a70],
 };
 const peaks = [[-75, 110, 33, 51], [-26, 116, 26, 40], [13, 96, 22, 32],
   [34, 112, 36, 45], [58, 118, 31, 41], [92, 111, 29, 39]];
@@ -137,6 +138,14 @@ function terrain(name, u, d) {
     const headland = min(10 + hills, (abs(u + 12) - 25) * .34 - abs(d - 94) * .4);
     return max(shore + detail * .47, headland, 6 - hypot(u - 4, d - 124) * .44 + detail);
   }
+  if (name === 'rust') {
+    // Rugged coastal bay with a raised right headland for the voxel Dome and a left bluff for the outpost tower.
+    const rightBluff = 10 - max(0, hypot((u - 21) * .85, d - 54) - 9) * .58;
+    const leftBluff = 8 - max(0, hypot((u + 23) * .9, d - 44) - 7) * .62;
+    const farRange = 17 - abs(d - 122) * .34 + hills * 1.15 + 3 * sin(u / 11);
+    const shore = max(3.5 - hypot(u - 15, d - 24) * .26, 3.2 - hypot(u + 16, d - 22) * .29);
+    return max(shore + detail * .42, rightBluff + detail * .35, leftBluff + detail * .45, farRange);
+  }
   let h = max(4 - hypot(u - 20, d - 27) * .37, 3 - hypot(u + 22, d - 21) * .33) + detail * .5;
   for (const [x, z, y, r] of islands) {
     h = max(h, y * (1 - (hypot(u - x, d - z) / r) ** 2) + hills);
@@ -203,6 +212,7 @@ function elevation(name, u, d) {
     case 'marsh': h = 1.1 - d * .25 + abs(u - 1) * .4; break;
     case 'highlands': h = 8 + sin(d / 3 + u / 6) + u * .13; break;
     case 'sunset': h = min(5, 2.2 - .17 * d + .38 * u); break;
+    case 'rust': h = min(6, 2.6 - .24 * d + abs(u + 1) * .34); break;
   }
   const t = clamp((d - 4) / 5), far = clamp((d - 17) / 17);
   const foreground = near + (h + rough - near) * t;
@@ -234,6 +244,9 @@ function build(name) {
         color = h > 23 + noise(u / 4, d / 11) * 6 && j >= y - 2 ? snow : 0x72737a;
       } else if ((name === 'lagoon' && h <= 2) || (h === 1 && name !== 'marsh' && name !== 'fjord')) {
         color = sand;
+      } else if (name === 'rust') {
+        const rocky = h > 6 && noise((u + d * .25) / 5, d / 9) > -.05;
+        color = h === 1 ? sand : top ? (rocky ? 0x7b7570 : olive) : (j < y - 2 || rocky ? 0x6d6966 : dirt);
       } else {
         const green = name === 'sunset' ? olive : ['marsh', 'fjord', 'highlands'].includes(name) ? turf : grass;
         color = top ? green : h > 14 && j < y - 2 ? 0x848487 : dirt;
@@ -255,6 +268,87 @@ function build(name) {
     if (name === 'marsh' && p < .016) trees.push(['willow', x, y, z, 5 + floor(a * 2)]);
     if (name === 'highlands' && h < 12 && p < .012 * wood) trees.push(['oak', x, y, z, 4 + floor(a * 3)]);
     if (name === 'sunset' && h > 1 && p < .008) trees.push(['acacia', x, y, z, 5 + floor(a * 3)]);
+    if (name === 'rust' && h > 2 && h < 12 && p < .018 && hypot(u - 21, d - 54) > 13 && hypot(u + 22, d - 44) > 10) {
+      trees.push(['pine', x, y, z, 5 + floor(a * 5)]);
+    }
+  }
+  if (name === 'rust') {
+    const place = (x, y, z, color) => {
+      if (y >= sea && y < 70) volume[id(Math.round(x), Math.round(y), Math.round(z))] = color;
+    };
+    const toWorld = (u, d) => [Math.round(u * C + d * S), Math.round(d * C - u * S)];
+    const rustMetal = 0xb8582d, rustDark = 0x7d3b22, steel = 0x454952, concrete = 0x8d8e8a,
+      plank = 0x9c7344, crate = 0xb68a4c, glow = 0xffcf58, ember = 0xff7b29, beacon = 0xf24438;
+
+    // 1. Voxel Rust Dome monument on right coastal headland (u=20, d=52)
+    const [dx, dz] = toWorld(20, 52);
+    const baseY = sea + 10;
+    const R = 8;
+    // Concrete foundation pad anchored into the bluff
+    for (let ox = -R - 1; ox <= R + 1; ox++) for (let oz = -R - 1; oz <= R + 1; oz++) {
+      if (hypot(ox, oz) > R + 1.4) continue;
+      for (let j = sea + 4; j <= baseY; j++) place(dx + ox, j, dz + oz, j === baseY ? concrete : 0x6f716e);
+    }
+    // Hollow-feeling geodesic rusted steel dome shell + vertical ribs + top crown
+    for (let oy = 1; oy <= R; oy++) {
+      for (let ox = -R; ox <= R; ox++) for (let oz = -R; oz <= R; oz++) {
+        const r = hypot(ox, oy, oz);
+        if (r > R + .35 || r < R - 1.15) continue;
+        const rib = abs(ox) <= 1 || abs(oz) <= 1 || oy === 4;
+        const block = rib ? steel : ((ox + oy + oz) & 1) ? rustMetal : rustDark;
+        place(dx + ox, baseY + oy, dz + oz, block);
+      }
+    }
+    // Top oil-dome hatch & sloped exterior steel walkway ramp
+    for (let ox = -2; ox <= 2; ox++) for (let oz = -2; oz <= 2; oz++) place(dx + ox, baseY + R + 1, dz + oz, steel);
+    for (let step = 0; step < 11; step++) {
+      const rx = dx - R - 1 - Math.round(step * .55);
+      const rz = dz - 1 + Math.round(step * .35);
+      const ry = baseY + 6 - Math.floor(step * .65);
+      place(rx, ry, rz, steel);
+      place(rx, ry, rz + 1, rustDark);
+    }
+
+    // 2. Voxel Rust wooden outpost watchtower + glowing furnace window on left ridge (u=-19, d=42)
+    const [tx, tz] = toWorld(-19, 42);
+    const tBase = sea + 8;
+    for (let ox = -3; ox <= 3; ox++) for (let oz = -3; oz <= 3; oz++) {
+      for (let j = sea + 3; j <= tBase; j++) place(tx + ox, j, tz + oz, concrete);
+    }
+    // Timber 2x2 starter hut with sheet-metal roof + warm furnace glow slit
+    for (let oy = 1; oy <= 5; oy++) {
+      for (let ox = -3; ox <= 3; ox++) for (let oz = -3; oz <= 3; oz++) {
+        const wall = abs(ox) === 3 || abs(oz) === 3;
+        if (!wall && oy < 5) continue;
+        let b = oy === 5 ? rustMetal : (abs(ox) === 3 && abs(oz) === 3 ? pineLog : plank);
+        if (oy >= 2 && oy <= 3 && abs(ox) <= 1 && (oz === -3 || oz === 3 || ox === 3)) b = glow;
+        place(tx + ox, tBase + oy, tz + oz, b);
+      }
+    }
+    // Tall voxel radio antenna mast rising beside the outpost with red beacon block cleanly in frame
+    for (let oy = 1; oy <= 9; oy++) {
+      place(tx - 4, tBase + oy, tz + 1, steel);
+      if (oy === 5 || oy === 8) {
+        place(tx - 5, tBase + oy, tz + 1, steel);
+        place(tx - 3, tBase + oy, tz + 1, steel);
+      }
+    }
+    place(tx - 4, tBase + 10, tz + 1, beacon);
+
+    // 3. Foreground coastal campfire & wooden supply crates on near right beach (u=8, d=18)
+    const [fx, fz] = toWorld(8, 18);
+    let fy = sea;
+    while (volume[id(fx, fy, fz)]) fy++;
+    if (fy > sea) {
+      place(fx, fy, fz, ember);
+      place(fx, fy + 1, fz, glow);
+      place(fx - 1, fy, fz, 0x6f716e);
+      place(fx + 1, fy, fz, 0x6f716e);
+      place(fx, fy, fz - 1, 0x6f716e);
+      place(fx + 3, fy, fz + 1, crate);
+      place(fx + 4, fy, fz + 1, crate);
+      place(fx + 3, fy + 1, fz + 1, rustMetal);
+    }
   }
   if (name === 'canyon') {
     // Span the river with a wind-cut arch. Its feet widen into the rock shelves.
@@ -282,6 +376,7 @@ function build(name) {
     marsh: ['willow', [-7, 10, 5], [-8, 20, 5], [11, 15, 6], [9, 22, 5]],
     highlands: ['oak', [9, 19, 4]],
     sunset: ['acacia', [8, 18, 6], [15, 21, 5], [-18, 30, 6]],
+    rust: ['pine', [-14, 18, 7], [-18, 25, 8], [21, 24, 7], [25, 31, 6]],
   };
   const [kind, ...positions] = landmarks[name];
   for (const [u, d, height] of positions) {
@@ -309,8 +404,8 @@ function build(name) {
 function render(name) {
   const [eye, horizon, sky, mist, water] = scenes[name];
   const haze = rgb(mist), zenith = rgb(sky), lake = rgb(water);
-  const sunset = name === 'sunset', dusk = name === 'marsh';
-  const light = sunset ? [1, .69, .57] : dusk ? [.61, .77, 1.07] : [1, 1, 1];
+  const sunset = name === 'sunset' || name === 'rust', dusk = name === 'marsh';
+  const light = name === 'rust' ? [1.02, .78, .66] : sunset ? [1, .69, .57] : dusk ? [.61, .77, 1.07] : [1, 1, 1];
   const offset = Object.keys(scenes).indexOf(name) * 37;
   function skyColor(u, v) {
     const x = u * focal, y = v * focal;
@@ -410,6 +505,11 @@ function render(name) {
         if (color === cactus) texture *= i % 3 === 0 ? .65 : 1.14;
         if (t > 25) texture = .47 + .53 * texture;
         if (color === snow || color === sand || color === redSand) texture = .68 + texture * .32;
+        // Emissive warm blocks (campfire embers, furnace lanterns, radio beacon) glow brightly without dark shading.
+        if (name === 'rust' && (color === 0xffcf58 || color === 0xff7b29 || color === 0xf24438)) {
+          const fog = floor(clamp((t - 27) / 145) ** 2.4 * 24) / 24;
+          return mix(rgb(color), haze, fog * .45);
+        }
         const side = ny > 0 ? 1 : ny < 0 ? .49 : nx ? .68 : .86;
         const shadow = cover[id(x + nx, 0, z + nz)] > y ? .64 : 1;
         const contact = !ny && volume[id(x + nx, y - 1, z + nz)] && Y - y < .25 ? .78 : 1;
@@ -463,7 +563,9 @@ function png(pixels) {
     chunk('IDAT', deflateSync(rows, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
-for (const name of Object.keys(scenes)) {
+const requested = process.argv.slice(2);
+const targets = requested.length ? requested.filter((k) => k in scenes) : Object.keys(scenes);
+for (const name of targets) {
   build(name);
   const data = png(render(name));
   writeFileSync(new URL(`../apps/desktop/${name}.png`, import.meta.url), data);

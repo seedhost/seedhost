@@ -3,6 +3,8 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { readdir } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 import { isJvmHousekeepingLine } from './crash-reports.js';
+import { sanitizeRustLogLine } from './rust-config.js';
+import { RustWebRconClient, type RustRconSocketLike } from './rust-rcon.js';
 
 const MAX_LINE_BYTES = 32 * 1024;
 
@@ -118,22 +120,37 @@ async function killProcessTree(pid: number): Promise<void> {
 
 export type ServerProcessState = 'offline' | 'starting' | 'running' | 'stopping' | 'failed';
 
+export interface RustRconLaunchConfig {
+  port: number;
+  password: string;
+  pollMs?: number;
+  socketFactory?: (url: string) => RustRconSocketLike;
+}
+
 export interface ServerProcessProfile {
   executable: string;
   args: string[];
   cwd: string;
   readyPattern?: string;
+  readyPatterns?: string[];
   startTimeoutMs?: number;
   stopTimeoutMs?: number;
+  /** When configured, console commands and graceful stop use Rust WebRCON instead of stdin. */
+  rustRcon?: RustRconLaunchConfig;
 }
 
 interface LaunchContext {
   child?: ChildProcessWithoutNullStreams;
   closed: Promise<void>;
   stopSent?: boolean;
+  /** Rust confirmed its final save after our quit ("Saving complete" then "Server Shutting Down (quit)"). */
+  rustQuitSaved?: boolean;
+  rustSaveSeen?: boolean;
   shutdownError?: string;
   forceRequested: boolean;
   consoleError?: Error;
+  rcon?: RustWebRconClient;
+  rconPollTimer?: ReturnType<typeof setInterval>;
 }
 
 async function waitForClose(closed: Promise<void>, timeoutMs: number, timeoutMessage: () => string): Promise<void> {
@@ -177,6 +194,10 @@ export class ServerProcess extends EventEmitter {
     return child && child.exitCode === null && child.signalCode === null ? child.pid : undefined;
   }
 
+  get rcon(): RustWebRconClient | undefined {
+    return this.launch?.rcon;
+  }
+
   /** Resolves once the current launch's process has exited and its output has closed (at once when nothing ran). */
   whenClosed(): Promise<void> {
     return this.launch?.closed ?? Promise.resolve();
@@ -196,7 +217,26 @@ export class ServerProcess extends EventEmitter {
       throw new Error('Console command is too long (maximum 1024 UTF-8 bytes)');
     }
     const child = this.child;
-    if (this.currentState !== 'running' || !child || !child.stdin.writable) {
+    if (this.currentState !== 'running' || !child) {
+      throw new Error('Server is not running with a writable console');
+    }
+    if (this.profile.rustRcon) {
+      const rcon = this.launch?.rcon;
+      if (!rcon?.isConnected) {
+        throw new Error('Rust WebRCON console is not connected yet');
+      }
+      void rcon.command(command).then((reply) => {
+        if (reply && reply.trim()) {
+          for (const outLine of reply.split(/\r?\n/)) {
+            if (outLine.trim()) this.emit('line', sanitizeRustLogLine(outLine, this.profile.rustRcon?.password));
+          }
+        }
+      }).catch((err: Error) => {
+        this.emit('line', `[RCON error] ${err.message}`);
+      });
+      return;
+    }
+    if (!child.stdin.writable) {
       throw new Error('Server is not running with a writable console');
     }
     child.stdin.write(`${command}\n`);
@@ -209,7 +249,15 @@ export class ServerProcess extends EventEmitter {
     this.setState('stopping', launch);
     if (!launch.stopSent && !launch.forceRequested) {
       launch.stopSent = true;
-      child.stdin.write('stop\n');
+      if (this.profile.rustRcon) {
+        if (launch.rcon?.isConnected) {
+          await launch.rcon.quit().catch(() => undefined);
+        } else {
+          try { child.kill('SIGINT'); } catch { /* fallback below */ }
+        }
+      } else {
+        child.stdin.write('stop\n');
+      }
     }
     await waitForClose(launch.closed, this.profile.stopTimeoutMs ?? 30_000, () =>
       `${launch.shutdownError ? 'Minecraft reported an error during shutdown. ' : ''}Graceful stop timed out; child is still owned. Explicit force-stop risks data loss.`);
@@ -219,7 +267,9 @@ export class ServerProcess extends EventEmitter {
         cause: launch.consoleError,
       });
     }
-    if (child.exitCode !== 0 || child.signalCode !== null) {
+    const rustCleanQuit = Boolean(this.profile.rustRcon && launch.rustQuitSaved && child.signalCode === null);
+    if (rustCleanQuit && this.currentState === 'failed') this.setState('offline', launch);
+    if ((child.exitCode !== 0 && !rustCleanQuit) || child.signalCode !== null) {
       this.setState('failed', launch);
       throw new Error(`Server exited abnormally during graceful stop (code ${child.exitCode}, signal ${child.signalCode}); save completion is unconfirmed.`);
     }
@@ -300,13 +350,38 @@ export class ServerProcess extends EventEmitter {
         if (startupLines.length > 16) startupLines.shift();
         if (/FAILED TO BIND TO PORT|Address already in use|EADDRINUSE/i.test(line)) bindReason = bounded;
       };
-      const captureLine = (line: string): void => {
+      const rconPassword = this.profile.rustRcon?.password;
+      const readyMatchers = this.profile.readyPatterns?.length
+        ? this.profile.readyPatterns
+        : [this.profile.readyPattern ?? 'Done ('];
+      const captureLine = (rawLine: string): void => {
+        const line = rconPassword ? sanitizeRustLogLine(rawLine, rconPassword) : rawLine;
         captureStartupLine(line);
+        // A real RustDedicated.exe exits with code -1 on Windows after a clean quit; only its log proves the save.
+        if (this.profile.rustRcon && launch.stopSent) {
+          if (/^Saving complete\s*$/.test(line.trim())) launch.rustSaveSeen = true;
+          if (launch.rustSaveSeen && /\[Raknet\] Server Shutting Down \(quit\)/.test(line)) launch.rustQuitSaved = true;
+        }
         // Minecraft may log a failed shutdown but still exit with status zero.
         if (launch.stopSent && /(?:^|:\s*)Exception stopping the server[.!]?\s*$/.test(line)) {
           launch.shutdownError = 'Minecraft reported “Exception stopping the server”';
         }
         this.emit('line', line);
+      };
+      const markReady = (): void => {
+        if (this.launch !== launch || ready || startupError || this.currentState !== 'starting') return;
+        ready = true;
+        clearTimeout(readinessTimer);
+        this.setState('running', launch);
+        resolve();
+      };
+      const stopRcon = (): void => {
+        if (launch.rconPollTimer) {
+          clearInterval(launch.rconPollTimer);
+          launch.rconPollTimer = undefined;
+        }
+        launch.rcon?.close();
+        launch.rcon = undefined;
       };
       let readinessTimer: ReturnType<typeof setTimeout> | undefined;
       let closeGuardTimer: ReturnType<typeof setTimeout> | undefined;
@@ -351,6 +426,7 @@ export class ServerProcess extends EventEmitter {
       child.once('close', () => {
         clearTimeout(readinessTimer);
         clearTimeout(closeGuardTimer);
+        stopRcon();
         if (!ready) failStartup(new Error('Server exited before stdout readiness'), false);
         if (this.launch === launch) {
           launch.child = undefined;
@@ -380,7 +456,7 @@ export class ServerProcess extends EventEmitter {
       child.once('exit', (code, signal) => {
         if (this.launch !== launch) return;
         if (!ready) failStartup(new Error(`Server exited before stdout readiness (code ${code}, signal ${signal})`), false);
-        else if (!launch.forceRequested && (code !== 0 || signal !== null)) this.setState('failed', launch);
+        else if (!launch.forceRequested && (code !== 0 || signal !== null) && !(this.profile.rustRcon && launch.rustQuitSaved && signal === null)) this.setState('failed', launch);
       });
       // Publish 'starting' only after the child and its lifecycle handlers exist, so a synchronous
       // listener can deliver stop/force-stop to the real child instead of racing an empty context.
@@ -391,16 +467,45 @@ export class ServerProcess extends EventEmitter {
       attachBoundedLineReader(child.stdout, (line: string) => {
         if (this.launch !== launch) return;
         captureLine(line);
-        if (this.launch === launch && !ready && !startupError && this.currentState === 'starting' && line.includes(this.profile.readyPattern ?? 'Done (')) {
-          ready = true;
-          clearTimeout(readinessTimer);
-          this.setState('running', launch);
-          resolve();
+        if (readyMatchers.some((pattern) => line.includes(pattern))) {
+          markReady();
         }
       });
       attachBoundedLineReader(child.stderr, (line: string) => {
         if (this.launch === launch) captureLine(line);
       });
+      if (this.profile.rustRcon) {
+        const rconCfg = this.profile.rustRcon;
+        const rconClient = new RustWebRconClient({
+          port: rconCfg.port,
+          password: rconCfg.password,
+          connectTimeoutMs: 2_000,
+          socketFactory: rconCfg.socketFactory,
+        });
+        launch.rcon = rconClient;
+        rconClient.on('log', (entry: { type: string; message: string }) => {
+          if (this.launch !== launch) return;
+          for (const ln of String(entry.message ?? '').split(/\r?\n/)) {
+            if (!ln) continue;
+            captureLine(ln);
+            if (readyMatchers.some((pattern) => ln.includes(pattern))) markReady();
+          }
+        });
+        rconClient.on('error', () => undefined);
+        let connecting = false;
+        const tryConnectRcon = () => {
+          if (this.launch !== launch || connecting || rconClient.isConnected || this.currentState === 'offline' || this.currentState === 'failed') return;
+          connecting = true;
+          void rconClient.connect().then(async () => {
+            if (!ready && this.launch === launch && this.currentState === 'starting') {
+              await rconClient.status().then(() => markReady()).catch(() => undefined);
+            }
+          }).catch(() => undefined).finally(() => { connecting = false; });
+        };
+        tryConnectRcon();
+        launch.rconPollTimer = setInterval(tryConnectRcon, rconCfg.pollMs ?? 1_500);
+        launch.rconPollTimer.unref?.();
+      }
     });
   }
 }

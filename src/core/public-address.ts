@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { IdentityVault } from './identity-store.js';
 import { PlayitApiRefusal, safeDirectEndpoint, type DirectEndpoint } from './playit-network.js';
 import { ensureBedrockTunnel, removeBedrockTunnels } from './bedrock-tunnel.js';
+import { ensureRustTunnel, removeRustTunnels, rustConnectCommand } from './rust-tunnel.js';
 import { checkPlayitAddress, type HealthTarget } from './address-health.js';
 
 /**
@@ -1655,6 +1656,71 @@ export class PerServerPublicAddresses {
     this.bedrock.delete(serverId); this.bedrockTargets.delete(serverId);
     return this.bedrockStatus(serverId);
   }
+  // ---- Rust: a UDP tunnel per Rust server on the same approved playit agent. ----
+  private readonly rust = new Map<string, RustPublicStatus>();
+  private readonly rustPending = new Map<string, Promise<RustPublicStatus>>();
+  private rustFile(serverId: string): string { return path.join(this.root, 'public-rust', createHash('sha256').update(serverId).digest('hex') + '.json'); }
+  rustStatus(serverId: string): RustPublicStatus {
+    return { ...(this.rust.get(serverId) ?? { state: 'off', address: null, port: null, connectCommand: null, detail: 'Turn on the public address to get a Rust client.connect address via playit.gg.' }) };
+  }
+  async enableRust(server: PublicServer, localPort: number): Promise<RustPublicStatus> {
+    if (this.closed) throw new Error('Public address manager is closed');
+    const existing = this.rustPending.get(server.id);
+    if (existing) return existing;
+    const run = (async (): Promise<RustPublicStatus> => {
+      if (!await this.owner.hasSaved()) {
+        // Trigger playit agent approval via owner if not yet approved.
+        await this.owner.enable();
+      }
+      if (!await this.owner.hasSaved()) {
+        const st: RustPublicStatus = { state: 'pending', address: null, port: null, connectCommand: null, detail: 'Approve playit.gg in your browser to reserve a Rust UDP address.' };
+        this.rust.set(server.id, st);
+        return { ...st };
+      }
+      this.rust.set(server.id, { state: 'creating', address: null, port: null, connectCommand: null, detail: 'Reserving Rust UDP address on playit.gg…' });
+      try {
+        const { key, agentId } = await this.agentIdentity();
+        const name = `Seed Hosting Rust ${server.id}`;
+        await mkdir(path.dirname(this.rustFile(server.id)), { recursive: true });
+        const file = this.rustFile(server.id), temporary = `${file}.${randomUUID()}.tmp`;
+        try {
+          const handle = await open(temporary, 'wx', 0o600);
+          try { await handle.writeFile(JSON.stringify({ version: 1, serverId: server.id, agentId, name })); await handle.sync(); } finally { await handle.close(); }
+          await rename(temporary, file);
+        } finally { await rm(temporary, { force: true }).catch(() => undefined); }
+        const { endpoint } = await ensureRustTunnel(this.deps.api, key, {
+          agentId,
+          name,
+          localPort,
+          pollMs: this.deps.pollMs,
+          createVisibleMs: this.deps.createVisibleMs,
+        });
+        const status: RustPublicStatus = endpoint
+          ? { state: 'ready', address: endpoint.address, port: endpoint.port, connectCommand: rustConnectCommand(endpoint), detail: 'Players can join from Rust F1 console using the connect command below.' }
+          : { state: 'pending', address: null, port: null, connectCommand: null, detail: 'playit is assigning the Rust UDP address (usually under a minute)…' };
+        this.rust.set(server.id, status);
+        return { ...status };
+      } catch (error) {
+        const status: RustPublicStatus = { state: 'error', address: null, port: null, connectCommand: null, detail: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) };
+        this.rust.set(server.id, status);
+        return { ...status };
+      }
+    })();
+    this.rustPending.set(server.id, run);
+    try { return await run; }
+    finally { if (this.rustPending.get(server.id) === run) this.rustPending.delete(server.id); }
+  }
+  async disableRust(serverId: string): Promise<RustPublicStatus> {
+    const saved = await readFile(this.rustFile(serverId), 'utf8').then(JSON.parse).catch(() => null);
+    if (saved?.serverId === serverId && uuid(saved.agentId) && typeof saved.name === 'string') {
+      if (!await this.owner.hasSaved()) throw new Error('This PC’s playit agent is no longer approved, so the Rust tunnel could not be removed. Delete it in your playit account.');
+      const key = await this.agentKey();
+      await removeRustTunnels(this.deps.api, key, { agentId: saved.agentId, name: saved.name, pollMs: this.deps.pollMs });
+    }
+    await rm(this.rustFile(serverId), { force: true });
+    this.rust.delete(serverId);
+    return this.rustStatus(serverId);
+  }
   private async writeBedrockFile(serverId: string, value: unknown): Promise<void> {
     const file = this.bedrockFile(serverId), temporary = `${file}.${randomUUID()}.tmp`;
     try {
@@ -1672,3 +1738,4 @@ export class PerServerPublicAddresses {
 }
 
 export interface BedrockStatus { state: 'off' | 'creating' | 'pending' | 'ready' | 'error'; address: string | null; port: number | null; detail: string }
+export interface RustPublicStatus { state: 'off' | 'creating' | 'pending' | 'ready' | 'error'; address: string | null; port: number | null; connectCommand: string | null; detail: string }
