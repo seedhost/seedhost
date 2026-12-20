@@ -161,7 +161,8 @@ test('turning it off moves the group back to the owner\'s PC with the whole worl
   assert.ok(castle);
   await eventually(async () => (await cloud.groups()).length === 0, 'SeedHost Cloud let go of the group');
   assert.equal(cloud.resolve('moss-island'), null, 'the address stops');
-  assert.deepEqual(await r2.keys(`groups/${group}/`), [], 'the R2 copy is deleted once the owner has the group');
+  // The group leaves the list as soon as the move commits; its record stays until the R2 delete finishes.
+  await eventually(async () => (await r2.keys(`groups/${group}/`)).length === 0, 'the R2 copy is deleted once the owner has the group');
 });
 
 test('when Cloud Sync ends, parks are declined with a plain reason and the world stays with whoever played', async (t) => {
