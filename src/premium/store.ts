@@ -1,0 +1,460 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  EMPTY_SELECTION,
+  entitlementsForSelection,
+  validateModularSelection,
+  type ModularSelection,
+  type PremiumEntitlements,
+} from './plans.js';
+
+export type SubscriptionStatus = 'none' | 'active' | 'trialing' | 'past_due' | 'canceled';
+
+export interface PremiumUserRecord {
+  username: string;
+  stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
+  status: SubscriptionStatus;
+  selection: ModularSelection;
+  cancelAtPeriodEnd: boolean;
+  currentPeriodEnd: number | null;
+  updatedAt: number;
+}
+
+export interface AiUsageRecord {
+  username: string;
+  periodYm: string;
+  messageCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Cumulative DeepSeek API spend for this billing month in integer micro-dollars (1 USD = 1,000,000). */
+  spendMicroUsd: number;
+  updatedAt: number;
+}
+
+export interface CloudSnapshotRecord {
+  id: string;
+  username: string;
+  serverId: string;
+  serverName: string;
+  game: 'minecraft' | 'rust';
+  snapshotId: string;
+  objectKey: string;
+  sizeBytes: number;
+  sha256: string;
+  encrypted: boolean;
+  note: string | null;
+  createdAt: number;
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+export function currentPeriodYm(now = Date.now()): string {
+  const d = new Date(now);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+export class PremiumStore {
+  private db!: DatabaseSync;
+
+  constructor(private readonly root: string) {}
+
+  async open(): Promise<void> {
+    await mkdir(this.root, { recursive: true });
+    const dbPath = path.join(this.root, 'premium.sqlite');
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS premium_users (
+        username TEXT PRIMARY KEY,
+        stripe_customer_id TEXT,
+        stripe_subscription_id TEXT,
+        status TEXT NOT NULL DEFAULT 'none',
+        selection_json TEXT NOT NULL,
+        cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+        current_period_end INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ai_usage (
+        username TEXT NOT NULL,
+        period_ym TEXT NOT NULL,
+        message_count INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        spend_micro_usd INTEGER NOT NULL DEFAULT 0,
+        reserved_micro_usd INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (username, period_ym)
+      );
+      CREATE TABLE IF NOT EXISTS cloud_snapshots (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        server_id TEXT NOT NULL,
+        server_name TEXT NOT NULL,
+        game TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL,
+        object_key TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        encrypted INTEGER NOT NULL DEFAULT 1,
+        note TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cloud_snapshots_user ON cloud_snapshots(username, created_at DESC);
+      CREATE TABLE IF NOT EXISTS checkout_attempts (
+        username TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL UNIQUE,
+        selection_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        session_id TEXT UNIQUE
+      );
+      CREATE TABLE IF NOT EXISTS stripe_disputes (
+        dispute_id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS stripe_events (
+        event_id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        processed_at INTEGER NOT NULL
+      );
+    `);
+
+    // Backwards-compatible migrations for existing SQLite databases
+    const aiCols = this.db.prepare('PRAGMA table_info(ai_usage)').all() as Array<{ name: string }>;
+    if (!aiCols.some((c) => c.name === 'spend_micro_usd')) {
+      this.db.exec('ALTER TABLE ai_usage ADD COLUMN spend_micro_usd INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!aiCols.some((c) => c.name === 'reserved_micro_usd')) {
+      this.db.exec('ALTER TABLE ai_usage ADD COLUMN reserved_micro_usd INTEGER NOT NULL DEFAULT 0;');
+    }
+    const userCols = this.db.prepare('PRAGMA table_info(premium_users)').all() as Array<{ name: string }>;
+    const disputeCols = this.db.prepare('PRAGMA table_info(stripe_disputes)').all() as Array<{ name: string }>;
+    if (!disputeCols.some((c) => c.name === 'customer_id')) {
+      // Only test builds ever wrote the username-keyed table; Stripe re-sends nothing, so start it fresh.
+      this.db.exec('DROP TABLE stripe_disputes; CREATE TABLE stripe_disputes (dispute_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, status TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    }
+    if (!userCols.some((c) => c.name === 'cancel_at_period_end')) {
+      this.db.exec('ALTER TABLE premium_users ADD COLUMN cancel_at_period_end INTEGER NOT NULL DEFAULT 0;');
+    }
+  }
+
+  close(): void {
+    this.db?.close();
+  }
+
+  // A durable attempt key also covers a lost response or service restart between Stripe and SQLite.
+  checkoutAttempt(username: string, selection: ModularSelection) {
+    this.db.prepare(`INSERT OR IGNORE INTO checkout_attempts (username, attempt_id, selection_json, created_at)
+      VALUES (?, ?, ?, ?)`).run(username, randomUUID(), JSON.stringify(selection), Date.now());
+    return this.db.prepare('SELECT * FROM checkout_attempts WHERE username = ?').get(username) as {
+      attempt_id: string; selection_json: string; created_at: number; session_id: string | null;
+    };
+  }
+
+  linkCheckout(attempt: string, sessionId: string): void {
+    this.db.prepare('UPDATE checkout_attempts SET session_id = ? WHERE attempt_id = ?').run(sessionId, attempt);
+  }
+
+  finishCheckout(sessionId: string): void {
+    this.db.prepare('DELETE FROM checkout_attempts WHERE session_id = ?').run(sessionId);
+  }
+
+  // ---- Stripe Webhook Idempotency ----
+
+  // Keep all network I/O outside this synchronous transaction. A failed update must be retryable.
+  applyStripeEvent(eventId: string, eventType: string, apply: () => void): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const fresh = !eventId || Boolean(this.db.prepare(
+        'INSERT OR IGNORE INTO stripe_events (event_id, event_type, processed_at) VALUES (?, ?, ?)',
+      ).run(eventId, eventType, Date.now()).changes);
+      if (fresh) apply();
+      this.db.exec('COMMIT');
+      return fresh;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  // ---- Sessions ----
+
+  createSession(username: string, ttlMs = 30 * 24 * 60 * 60 * 1000): { token: string; expiresAt: number } {
+    const token = `shprem_${randomBytes(32).toString('hex')}`;
+    const now = Date.now();
+    const expiresAt = now + ttlMs;
+    this.db.prepare('INSERT INTO sessions (token_hash, username, expires_at, created_at) VALUES (?, ?, ?, ?)')
+      .run(sha256Hex(token), username.toLowerCase(), expiresAt, now);
+    return { token, expiresAt };
+  }
+
+  resolveSession(token: string, now = Date.now()): string | null {
+    if (!token || token.length > 256) return null;
+    const row = this.db.prepare('SELECT username, expires_at FROM sessions WHERE token_hash = ?').get(sha256Hex(token)) as
+      | { username: string; expires_at: number }
+      | undefined;
+    if (!row) return null;
+    if (row.expires_at <= now) {
+      this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256Hex(token));
+      return null;
+    }
+    return row.username;
+  }
+
+  revokeSession(token: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256Hex(token));
+  }
+
+  // ---- Subscriptions & Entitlements ----
+
+  getUser(username: string): PremiumUserRecord {
+    const clean = username.toLowerCase();
+    const row = this.db.prepare('SELECT * FROM premium_users WHERE username = ?').get(clean) as Record<string, unknown> | undefined;
+    if (!row) {
+      return {
+        username: clean,
+        stripeCustomerId: null,
+        stripeSubscriptionId: null,
+        status: 'none',
+        selection: { ...EMPTY_SELECTION },
+        cancelAtPeriodEnd: false,
+        currentPeriodEnd: null,
+        updatedAt: 0,
+      };
+    }
+    let selection = { ...EMPTY_SELECTION };
+    try { selection = validateModularSelection(JSON.parse(String(row.selection_json))); } catch { /* fallback empty */ }
+    return {
+      username: clean,
+      stripeCustomerId: (row.stripe_customer_id as string | null) ?? null,
+      stripeSubscriptionId: (row.stripe_subscription_id as string | null) ?? null,
+      status: (row.status as SubscriptionStatus) ?? 'none',
+      selection,
+      cancelAtPeriodEnd: Number(row.cancel_at_period_end ?? 0) === 1,
+      currentPeriodEnd: typeof row.current_period_end === 'number' ? row.current_period_end : null,
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  }
+
+  findUsernameByStripeCustomer(customerId: string): string | null {
+    const row = this.db.prepare('SELECT username FROM premium_users WHERE stripe_customer_id = ?').get(customerId) as { username: string } | undefined;
+    return row?.username ?? null;
+  }
+
+  findUsernameByStripeSubscription(subscriptionId: string): string | null {
+    const row = this.db.prepare('SELECT username FROM premium_users WHERE stripe_subscription_id = ?').get(subscriptionId) as { username: string } | undefined;
+    return row?.username ?? null;
+  }
+
+  upsertUserSubscription(input: {
+    username: string;
+    stripeCustomerId?: string | null;
+    stripeSubscriptionId?: string | null;
+    status: SubscriptionStatus;
+    selection: ModularSelection;
+    cancelAtPeriodEnd?: boolean;
+    currentPeriodEnd?: number | null;
+  }): PremiumUserRecord {
+    const clean = input.username.toLowerCase();
+    const prev = this.getUser(clean);
+    const valid = validateModularSelection(input.selection);
+    const now = Date.now();
+    const customerId = input.stripeCustomerId !== undefined ? input.stripeCustomerId : prev.stripeCustomerId;
+    const subId = input.stripeSubscriptionId !== undefined ? input.stripeSubscriptionId : prev.stripeSubscriptionId;
+    const cancelAtPeriodEnd = input.cancelAtPeriodEnd !== undefined ? input.cancelAtPeriodEnd : prev.cancelAtPeriodEnd;
+    const periodEnd = input.currentPeriodEnd !== undefined ? input.currentPeriodEnd : prev.currentPeriodEnd;
+    this.db.prepare(`
+      INSERT INTO premium_users (username, stripe_customer_id, stripe_subscription_id, status, selection_json, cancel_at_period_end, current_period_end, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(username) DO UPDATE SET
+        stripe_customer_id = excluded.stripe_customer_id,
+        stripe_subscription_id = excluded.stripe_subscription_id,
+        status = excluded.status,
+        selection_json = excluded.selection_json,
+        cancel_at_period_end = excluded.cancel_at_period_end,
+        current_period_end = excluded.current_period_end,
+        updated_at = excluded.updated_at
+    `).run(clean, customerId, subId, input.status, JSON.stringify(valid), cancelAtPeriodEnd ? 1 : 0, periodEnd, now);
+    return this.getUser(clean);
+  }
+
+  /** Record what Stripe currently says about a dispute. Keyed by Stripe customer: a dispute can arrive before the
+   * checkout webhook links that customer to a SeedHost account. */
+  setDispute(disputeId: string, customerId: string, status: string): void {
+    this.db.prepare(`INSERT INTO stripe_disputes (dispute_id, customer_id, status, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(dispute_id) DO UPDATE SET customer_id = excluded.customer_id, status = excluded.status, updated_at = excluded.updated_at`)
+      .run(disputeId, customerId, status, Date.now());
+  }
+
+  /** An unsettled dispute pauses Premium (owner's policy); saved worlds and backups are never touched. */
+  openDispute(username: string): { disputeId: string; status: string } | null {
+    const customer = this.getUser(username).stripeCustomerId;
+    if (!customer) return null;
+    const row = this.db.prepare(`SELECT dispute_id, status FROM stripe_disputes WHERE customer_id = ?
+      AND status NOT IN ('won', 'lost', 'warning_closed', 'prevented') ORDER BY updated_at DESC LIMIT 1`).get(customer) as { dispute_id: string; status: string } | undefined;
+    return row ? { disputeId: row.dispute_id, status: row.status } : null;
+  }
+
+  getEntitlements(username: string): PremiumEntitlements {
+    const user = this.getUser(username);
+    if (this.openDispute(user.username)) return entitlementsForSelection(user.selection, false);
+    // Access remains active throughout the paid period even when cancelAtPeriodEnd=true
+    const ended = user.cancelAtPeriodEnd && user.currentPeriodEnd !== null && user.currentPeriodEnd <= Date.now();
+    const isActive = !ended && (user.status === 'active' || user.status === 'trialing');
+    return entitlementsForSelection(user.selection, isActive);
+  }
+
+  // ---- AI Spend & Usage Tracking ($1.50 Standard / $3.00 Pro hard caps) ----
+
+  getAiUsage(username: string, periodYm = currentPeriodYm()): AiUsageRecord {
+    const clean = username.toLowerCase();
+    const row = this.db.prepare('SELECT * FROM ai_usage WHERE username = ? AND period_ym = ?').get(clean, periodYm) as Record<string, unknown> | undefined;
+    if (!row) {
+      return { username: clean, periodYm, messageCount: 0, inputTokens: 0, outputTokens: 0, spendMicroUsd: 0, updatedAt: 0 };
+    }
+    return {
+      username: clean,
+      periodYm,
+      messageCount: Number(row.message_count ?? 0),
+      inputTokens: Number(row.input_tokens ?? 0),
+      outputTokens: Number(row.output_tokens ?? 0),
+      spendMicroUsd: Number(row.spend_micro_usd ?? 0),
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  }
+
+  /** Reserve before network I/O. The conditional UPSERT prevents two requests spending the same funds. */
+  reserveAiBudget(username: string, period: string, amount: number, ceiling: number): boolean {
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > ceiling) return false;
+    const result = this.db.prepare(`
+      INSERT INTO ai_usage (username, period_ym, reserved_micro_usd, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(username, period_ym) DO UPDATE SET reserved_micro_usd = reserved_micro_usd + excluded.reserved_micro_usd
+      WHERE spend_micro_usd + reserved_micro_usd + excluded.reserved_micro_usd <= ?
+    `).run(username.toLowerCase(), period, amount, Date.now(), ceiling);
+    return result.changes === 1;
+  }
+
+  recordAiUsage(
+    username: string,
+    delta: { messages?: number; inputTokens?: number; outputTokens?: number; spendMicroUsd?: number },
+    periodYm = currentPeriodYm(),
+    releaseMicroUsd = 0,
+  ): AiUsageRecord {
+    const clean = username.toLowerCase();
+    const now = Date.now();
+    this.db.prepare(`
+      INSERT INTO ai_usage (username, period_ym, message_count, input_tokens, output_tokens, spend_micro_usd, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(username, period_ym) DO UPDATE SET
+        message_count = message_count + excluded.message_count,
+        input_tokens = input_tokens + excluded.input_tokens,
+        output_tokens = output_tokens + excluded.output_tokens,
+        spend_micro_usd = spend_micro_usd + excluded.spend_micro_usd,
+        reserved_micro_usd = MAX(0, reserved_micro_usd - ?),
+        updated_at = excluded.updated_at
+    `).run(
+      clean,
+      periodYm,
+      delta.messages ?? 0,
+      delta.inputTokens ?? 0,
+      delta.outputTokens ?? 0,
+      Math.max(0, Math.round(delta.spendMicroUsd ?? 0)),
+      now,
+      releaseMicroUsd,
+    );
+    return this.getAiUsage(clean, periodYm);
+  }
+
+  // ---- Cloud Sync Snapshots ----
+
+  getCloudSyncUsageBytes(username: string): number {
+    const row = this.db.prepare('SELECT COALESCE(SUM(size_bytes), 0) AS total FROM cloud_snapshots WHERE username = ?').get(username.toLowerCase()) as { total: number };
+    return Number(row?.total ?? 0);
+  }
+
+  listCloudSnapshots(username: string, serverId?: string): CloudSnapshotRecord[] {
+    const clean = username.toLowerCase();
+    const rows = (serverId
+      ? this.db.prepare('SELECT * FROM cloud_snapshots WHERE username = ? AND server_id = ? ORDER BY created_at DESC LIMIT 200').all(clean, serverId)
+      : this.db.prepare('SELECT * FROM cloud_snapshots WHERE username = ? ORDER BY created_at DESC LIMIT 200').all(clean)) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      username: String(row.username),
+      serverId: String(row.server_id),
+      serverName: String(row.server_name),
+      game: row.game === 'rust' ? 'rust' : 'minecraft',
+      snapshotId: String(row.snapshot_id),
+      objectKey: String(row.object_key),
+      sizeBytes: Number(row.size_bytes),
+      sha256: String(row.sha256),
+      encrypted: Number(row.encrypted) === 1,
+      note: (row.note as string | null) ?? null,
+      createdAt: Number(row.created_at),
+    }));
+  }
+
+  getCloudSnapshot(username: string, id: string): CloudSnapshotRecord | null {
+    const row = this.db.prepare('SELECT * FROM cloud_snapshots WHERE username = ? AND id = ?').get(username.toLowerCase(), id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      username: String(row.username),
+      serverId: String(row.server_id),
+      serverName: String(row.server_name),
+      game: row.game === 'rust' ? 'rust' : 'minecraft',
+      snapshotId: String(row.snapshot_id),
+      objectKey: String(row.object_key),
+      sizeBytes: Number(row.size_bytes),
+      sha256: String(row.sha256),
+      encrypted: Number(row.encrypted) === 1,
+      note: (row.note as string | null) ?? null,
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  insertCloudSnapshot(input: Omit<CloudSnapshotRecord, 'id' | 'createdAt'>): CloudSnapshotRecord {
+    const id = randomUUID().replace(/-/g, '');
+    const now = Date.now();
+    this.db.prepare(`
+      INSERT INTO cloud_snapshots (id, username, server_id, server_name, game, snapshot_id, object_key, size_bytes, sha256, encrypted, note, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      input.username.toLowerCase(),
+      input.serverId,
+      input.serverName,
+      input.game,
+      input.snapshotId,
+      input.objectKey,
+      input.sizeBytes,
+      input.sha256,
+      input.encrypted ? 1 : 0,
+      input.note,
+      now,
+    );
+    return this.getCloudSnapshot(input.username, id)!;
+  }
+
+  hasOtherSnapshotCopy(objectKey: string, id: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM cloud_snapshots WHERE object_key = ? AND id != ? LIMIT 1').get(objectKey, id));
+  }
+
+  deleteCloudSnapshot(username: string, id: string): CloudSnapshotRecord | null {
+    const existing = this.getCloudSnapshot(username, id);
+    if (!existing) return null;
+    this.db.prepare('DELETE FROM cloud_snapshots WHERE username = ? AND id = ?').run(username.toLowerCase(), id);
+    return existing;
+  }
+}

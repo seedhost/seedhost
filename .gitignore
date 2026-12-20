@@ -6,3 +6,8 @@ release/
 tasks/
 # Per-install, non-secret pinned local account-directory endpoint (not a public default).
 apps/desktop/account-service.json
+# Local secrets & Stripe test env files must never be committed.
+.env
+*.env
+*.env.*
+!.env.example

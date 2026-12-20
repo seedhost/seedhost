@@ -1,0 +1,1018 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { open, rm } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
+import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { AccountClient, type AccountEndpoint } from '../core/accounts.js';
+import { createIdentity, type PeerIdentity } from '../core/peer-transport.js';
+import {
+  EMPTY_SELECTION,
+  getPremiumCatalog,
+  quoteModularSelection,
+  validateModularSelection,
+} from './plans.js';
+import { currentPeriodYm, PremiumStore, type AiUsageRecord } from './store.js';
+import { LocalDiskObjectStore, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
+import type { CloudHome } from '../cloud/cloud-home.js';
+import {
+  createStripeModularCheckout,
+  createStripePortalSession,
+  expireStripeCheckout,
+  extractSelectionFromStripeMetadata,
+  extractSelectionFromStripeSubscription,
+  normalizeStripeStatus,
+  stripePeriodEnd,
+  cancelStripeSubscriptionNow,
+  retrieveStripeCharge,
+  retrieveStripeDispute,
+  retrieveStripeCheckoutSession,
+  retrieveStripeSubscription,
+  setStripeCancelAtPeriodEnd,
+  updateStripeModularSubscription,
+  verifyStripeWebhookSignature,
+  type StripeConfig,
+} from './stripe.js';
+import {
+  completeDeepSeekChat,
+  reserveDeepSeekRequest,
+  DeepSeekRejected,
+  type AgentChatMessage,
+  type AgentToolSpec,
+  type DeepSeekProxyConfig,
+} from './deepseek.js';
+
+export interface PremiumServiceOptions {
+  root: string;
+  host?: string;
+  port?: number;
+  publicBaseUrl?: string;
+  autoOpenDesktop?: boolean;
+  tls?: { cert: string; key: string };
+  devMock?: boolean;
+  /** Optional SeedHost account directory endpoint to authenticate real SeedHost usernames/passwords. */
+  accountEndpoint?: AccountEndpoint;
+  /** Optional custom credential verifier (for unit tests or custom identity providers). */
+  verifyAccountCredentials?: (username: string, password: string) => Promise<boolean>;
+  stripe?: StripeConfig;
+  s3?: S3CompatConfig;
+  deepseek?: DeepSeekProxyConfig;
+  /** Max single cloud snapshot upload size in bytes (default 2 GiB). */
+  maxSnapshotBytes?: number;
+  /** SeedHost Cloud group homes (docs/cloud-groups.md). Absent: the feature is off on this server. */
+  cloud?: CloudHome;
+}
+
+class HttpError extends Error {
+  constructor(readonly statusCode: number, message: string, readonly extra?: Record<string, unknown>) {
+    super(message);
+  }
+}
+
+async function readBodyBuffer(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new HttpError(413, `Request payload exceeds limit (${maxBytes} bytes)`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 1024 * 1024): Promise<Record<string, any>> {
+  const buf = await readBodyBuffer(req, maxBytes);
+  if (!buf.length) return {};
+  try {
+    const parsed = JSON.parse(buf.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Expected JSON object');
+    }
+    return parsed as Record<string, any>;
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
+}
+
+function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
+  const payload = Buffer.from(JSON.stringify(body), 'utf8');
+  res.writeHead(statusCode, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': payload.length,
+    'cache-control': 'no-store',
+  });
+  res.end(payload);
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
+}
+
+function sendHtml(res: ServerResponse, statusCode: number, title: string, heading: string, detail: string, deepLinkUrl: string, autoOpen = true): void {
+  const safeDeepLink = escapeHtml(deepLinkUrl);
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(title)} — SeedHost Premium</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #0b0d0c; color: #f4f7f6; font-family: "Segoe UI", Inter, system-ui, sans-serif; }
+    .card { max-width: 460px; width: 100%; padding: 28px; border-radius: 16px; background: #171c1f; border: 1px solid rgba(220, 255, 240, 0.14); box-shadow: 0 20px 60px rgba(0,0,0,0.6); }
+    .eyebrow { margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #67e8ac; }
+    h1 { margin: 0 0 10px; font-size: 24px; line-height: 1.25; }
+    p { margin: 0 0 20px; font-size: 14.5px; line-height: 1.55; color: #bac5c7; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 11px 18px; border-radius: 10px; background: #67e8ac; color: #031e0e; font-weight: 700; font-size: 14px; text-decoration: none; }
+    .btn:hover { filter: brightness(1.06); }
+    .fine { margin: 16px 0 0; font-size: 12.5px; color: #8c9a9f; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <p class="eyebrow">SeedHost Premium</p>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(detail)}</p>
+    ${autoOpen ? `<a class="btn" href="${safeDeepLink}">Return to Seed Hosting</a>` : '<p>Return to your isolated Seed Hosting test window.</p>'}
+    <p class="fine">You can safely close this tab — the Seed Hosting desktop app updates your plan automatically.</p>
+  </main>
+  ${autoOpen ? `<script>setTimeout(function(){ window.location.href = ${JSON.stringify(deepLinkUrl)}; }, 400);</script>` : ''}
+</body>
+</html>`;
+  const payload = Buffer.from(html, 'utf8');
+  res.writeHead(statusCode, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': payload.length,
+    'cache-control': 'no-store',
+  });
+  res.end(payload);
+}
+
+function formatAiQuota(periodYm: string, usage: AiUsageRecord, budgetMicroUsd: number) {
+  const budgetPercentUsed = budgetMicroUsd > 0
+    ? Math.min(100, Math.round((usage.spendMicroUsd / budgetMicroUsd) * 1000) / 10)
+    : 0;
+  return {
+    periodYm,
+    messagesUsed: usage.messageCount,
+    tokensUsed: usage.inputTokens + usage.outputTokens,
+    spendMicroUsd: usage.spendMicroUsd,
+    budgetMicroUsd,
+    budgetPercentUsed,
+  };
+}
+
+/**
+ * Companion SeedHost Premium HTTP(S) service:
+ * - Authenticates SeedHost accounts and issues bearer tokens
+ * - Modular Stripe Checkout (with Automatic Tax), in-place subscription proration updates, cancel-at-period-end, resume, Customer Portal, and idempotent webhooks
+ * - DeepSeek V4.1 Flash server-side AI proxy with strict $1.50 (Standard) / $3.00 (Pro) monthly API spend ceilings
+ * - Encrypted Cloud Sync snapshot API backed by Cloudflare R2 / S3 or local disk
+ */
+export class PremiumService {
+  readonly store: PremiumStore;
+  readonly objectStore: CloudObjectStore;
+  private server: HttpServer | HttpsServer | null = null;
+  private listeningAddress: { host: string; port: number; baseUrl: string } | null = null;
+  private authIdentity: PeerIdentity | null = null;
+  private readonly maxSnapshotBytes: number;
+  private readonly uploads = new Set<string>();
+
+  constructor(private readonly options: PremiumServiceOptions) {
+    this.store = new PremiumStore(options.root);
+    this.objectStore = options.s3
+      ? new S3CompatObjectStore(options.s3)
+      : new LocalDiskObjectStore(path.join(options.root, 'objects'));
+    this.maxSnapshotBytes = options.maxSnapshotBytes ?? 2 * 1024 ** 3;
+    // Group worlds and solo backups share one Cloud Sync plan.
+    options.cloud?.useQuota(owner => {
+      const entitlements = this.store.getEntitlements(owner);
+      if (!entitlements.active || entitlements.cloudSyncTier === 'none') return 0;
+      return Math.max(0, entitlements.cloudSyncQuotaBytes - this.store.getCloudSyncUsageBytes(owner));
+    });
+  }
+
+  /** Solo backups plus group worlds kept in SeedHost Cloud. */
+  private cloudUsedBytes(username: string): number {
+    return this.store.getCloudSyncUsageBytes(username) + (this.options.cloud?.ownerBytes(username) ?? 0);
+  }
+
+  get address(): { host: string; port: number; baseUrl: string } | null {
+    return this.listeningAddress;
+  }
+
+  get baseUrl(): string | null {
+    return this.listeningAddress?.baseUrl ?? null;
+  }
+
+  async start(): Promise<{ host: string; port: number; baseUrl: string }> {
+    if (this.server && this.listeningAddress) return this.listeningAddress;
+    await this.store.open();
+    if (this.options.accountEndpoint) {
+      this.authIdentity = await createIdentity();
+    }
+
+    const handler = (req: IncomingMessage, res: ServerResponse) => {
+      void this.handleRequest(req, res).catch((err: unknown) => {
+        if (res.headersSent || res.destroyed) { res.destroy(); return; }
+        if (err instanceof HttpError) {
+          sendJson(res, err.statusCode, { error: err.message, ...(err.extra ?? {}) });
+        } else {
+          sendJson(res, 500, { error: (err as Error)?.message || 'Internal Premium service error' });
+        }
+      });
+    };
+
+    this.server = this.options.tls
+      ? createHttpsServer({ cert: this.options.tls.cert, key: this.options.tls.key }, handler)
+      : createHttpServer(handler);
+
+    const host = this.options.host ?? '127.0.0.1';
+    const port = this.options.port ?? 0;
+    await new Promise<void>((resolve, reject) => {
+      this.server!.once('error', reject);
+      this.server!.listen(port, host, () => resolve());
+    });
+    const info = this.server.address() as AddressInfo;
+    const proto = this.options.tls ? 'https' : 'http';
+    const resolvedHost = host === '0.0.0.0' ? '127.0.0.1' : host;
+    const baseUrl = (this.options.publicBaseUrl ?? `${proto}://${resolvedHost}:${info.port}`).replace(/\/$/, '');
+    this.listeningAddress = { host: resolvedHost, port: info.port, baseUrl };
+    return this.listeningAddress;
+  }
+
+  async close(): Promise<void> {
+    if (this.server) {
+      const srv = this.server;
+      this.server = null;
+      await new Promise<void>((resolve) => {
+        srv.closeAllConnections?.();
+        srv.close(() => resolve());
+      });
+    }
+    this.store.close();
+    this.listeningAddress = null;
+  }
+
+  private async verifyCredentials(username: string, password: string): Promise<boolean> {
+    const cleanUser = username.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(cleanUser) || password.length < 4 || password.length > 128) {
+      return false;
+    }
+    if (this.options.verifyAccountCredentials) {
+      return this.options.verifyAccountCredentials(cleanUser, password);
+    }
+    if (this.options.accountEndpoint && this.authIdentity) {
+      const client = new AccountClient(this.authIdentity, this.options.accountEndpoint);
+      try {
+        const login = await client.call('login', { username: cleanUser, password });
+        // Premium only needs the credential check. Do not leave a directory device slot
+        // occupied for 30 days each time the service restarts with a new peer identity.
+        await client.call('logout', { token: login.token });
+        return login.username === cleanUser;
+      } catch {
+        return false;
+      } finally {
+        client.close();
+      }
+    }
+    if (this.options.devMock) {
+      return true;
+    }
+    throw new HttpError(503, 'Account authentication directory is not configured on this Premium server');
+  }
+
+  private requireAuth(req: IncomingMessage): string {
+    const auth = req.headers.authorization;
+    if (!auth || !auth.startsWith('Bearer ')) {
+      throw new HttpError(401, 'Sign in to SeedHost Premium first');
+    }
+    const token = auth.slice('Bearer '.length).trim();
+    const username = this.store.resolveSession(token);
+    if (!username) {
+      throw new HttpError(401, 'SeedHost Premium session expired — please sign in again');
+    }
+    return username;
+  }
+
+  private subscriptionSnapshot(username: string) {
+    const user = this.store.getUser(username);
+    const entitlements = this.store.getEntitlements(username);
+    const period = currentPeriodYm();
+    const usage = this.store.getAiUsage(username, period);
+    const syncUsedBytes = this.store.getCloudSyncUsageBytes(username);
+    const quote = quoteModularSelection(user.selection);
+    return {
+      username: user.username,
+      status: user.status,
+      selection: user.selection,
+      monthlyCents: entitlements.active ? quote.totalCents : 0,
+      formattedMonthly: entitlements.active ? quote.formattedMonthly : '$0.00/mo',
+      cancelAtPeriodEnd: user.cancelAtPeriodEnd,
+      currentPeriodEnd: user.currentPeriodEnd,
+      ...this.pauseInfo(username),
+      hasStripeCustomer: Boolean(user.stripeCustomerId),
+      hasActiveSubscription: Boolean(user.stripeSubscriptionId && (user.status === 'active' || user.status === 'trialing')),
+      devMock: Boolean(this.options.devMock && !this.options.stripe?.secretKey),
+      entitlements,
+      aiUsage: formatAiQuota(period, usage, entitlements.agentBudgetMicroUsd),
+      cloudSync: {
+        usedBytes: syncUsedBytes,
+        quotaBytes: entitlements.cloudSyncQuotaBytes,
+        snapshotCount: this.store.listCloudSnapshots(username).length,
+      },
+    };
+  }
+
+  private pauseInfo(username: string): { paused: 'dispute' | null; pausedReason: string | null } {
+    return this.store.openDispute(username)
+      ? { paused: 'dispute', pausedReason: 'Premium is paused while a payment dispute with your bank is open. Your worlds and backups are kept. It turns back on if the dispute is settled in SeedHost\'s favour.' }
+      : { paused: null, pausedReason: null };
+  }
+
+  /** Owner's policy: a full refund or a lost dispute ends Premium now (worlds and backups are kept). */
+  private async endPremiumNow(username: string, stripe: StripeConfig): Promise<void> {
+    const user = this.store.getUser(username);
+    if (user.stripeSubscriptionId) {
+      const sub = await retrieveStripeSubscription(stripe, user.stripeSubscriptionId);
+      if (sub.status !== 'canceled') await cancelStripeSubscriptionNow(stripe, user.stripeSubscriptionId);
+    }
+    this.store.upsertUserSubscription({ username, stripeSubscriptionId: null, status: 'canceled', selection: EMPTY_SELECTION, cancelAtPeriodEnd: false });
+  }
+
+  /** Refunds and disputes: re-read the charge/dispute from Stripe, never trust the event snapshot. */
+  private async handlePaymentReversal(eventId: string, eventType: string, obj: Record<string, any>, stripe: StripeConfig): Promise<void> {
+    const chargeOf = async (chargeId: unknown) => {
+      if (typeof chargeId !== 'string' || !/^(ch|py)_[A-Za-z0-9]+$/.test(chargeId)) return null;
+      const charge = await retrieveStripeCharge(stripe, chargeId);
+      return typeof charge.customer === 'string' ? { charge, customer: charge.customer as string } : null;
+    };
+    if (eventType === 'charge.refunded') {
+      const found = await chargeOf(obj.id);
+      const username = found ? this.store.findUsernameByStripeCustomer(found.customer) : null;
+      // Partial refunds are goodwill credits; only a full refund ends Premium.
+      if (!found || !username || found.charge.refunded !== true) return;
+      await this.endPremiumNow(username, stripe);
+      this.store.applyStripeEvent(eventId, eventType, () => undefined);
+      return;
+    }
+    if (typeof obj.id !== 'string' || !/^(dp|du)_[A-Za-z0-9]+$/.test(obj.id)) return;
+    const dispute = await retrieveStripeDispute(stripe, obj.id);
+    const found = await chargeOf(typeof dispute.charge === 'string' ? dispute.charge : dispute.charge?.id);
+    if (!found) return;
+    const status = String(dispute.status ?? 'needs_response');
+    // Recorded by customer, so it applies even if this arrives before the checkout webhook links the account.
+    this.store.setDispute(String(dispute.id ?? obj.id), found.customer, status);
+    const username = this.store.findUsernameByStripeCustomer(found.customer);
+    if (status === 'lost' && username) await this.endPremiumNow(username, stripe);
+    this.store.applyStripeEvent(eventId, eventType, () => undefined);
+  }
+
+  /** Verify a Stripe Checkout Session by ID and immediately sync entitlements into SQLite. */
+  private async syncFromCheckoutSessionId(sessionId: string, expectedUsername?: string): Promise<string | null> {
+    if (!this.options.stripe?.secretKey || !/^cs_[a-zA-Z0-9_]+$/.test(sessionId)) return null;
+    const session = await retrieveStripeCheckoutSession(this.options.stripe, sessionId);
+    return this.applyCheckout(session, expectedUsername);
+  }
+
+  private applyCheckout(session: Record<string, any>, expectedUsername?: string): string | null {
+    const username = String(session.metadata?.seedhost_username ?? '').trim().toLowerCase();
+    if (!username || (session.mode && session.mode !== 'subscription')) return null;
+    if (expectedUsername && username !== expectedUsername.toLowerCase()) {
+      throw new HttpError(403, 'Checkout session belongs to another account');
+    }
+    // A completed form is not proof of payment for asynchronous methods.
+    if (session.status !== 'complete' || !['paid', 'no_payment_required'].includes(session.payment_status)) return null;
+    const sub = session.subscription;
+    if (!sub?.id || !['active', 'trialing'].includes(sub.status)) return null;
+    const current = this.store.getUser(username);
+    if (current.stripeSubscriptionId && current.stripeSubscriptionId !== sub.id) return null;
+    if (current.stripeCustomerId && current.stripeCustomerId !== session.customer) return null;
+    if (sub.customer && sub.customer !== session.customer) return null;
+    const selection = extractSelectionFromStripeSubscription(sub, this.options.stripe?.priceIds)
+      ?? extractSelectionFromStripeMetadata(session.metadata);
+    if (!selection) return null;
+    this.store.upsertUserSubscription({
+      username,
+      stripeCustomerId: session.customer,
+      stripeSubscriptionId: sub.id,
+      status: normalizeStripeStatus(sub.status),
+      selection,
+      cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+      currentPeriodEnd: stripePeriodEnd(sub) ?? current.currentPeriodEnd,
+    });
+    if (session.id) this.store.finishCheckout(session.id);
+    return username;
+  }
+
+  private readonly openingCheckout = new Set<string>();
+
+  private async startCheckout(username: string, selection: ReturnType<typeof validateModularSelection>, stripe: StripeConfig) {
+    if (this.openingCheckout.has(username)) throw new HttpError(409, 'Checkout is already opening. Please wait.');
+    this.openingCheckout.add(username);
+    try {
+      let attempt = this.store.checkoutAttempt(username, selection);
+      if (attempt.session_id) {
+        const previous = await retrieveStripeCheckoutSession(stripe, attempt.session_id);
+        if (previous.status === 'complete') {
+          if (this.applyCheckout(previous, username)) return null;
+          throw new HttpError(409, 'Waiting for Stripe to confirm the previous payment.');
+        }
+        if (previous.status === 'open') {
+          if (attempt.selection_json === JSON.stringify(selection) && previous.url) {
+            return { sessionId: attempt.session_id, url: String(previous.url) };
+          }
+          // Expiration fails if the other device has already paid. Never create a second subscription then.
+          await expireStripeCheckout(stripe, attempt.session_id);
+        } else if (previous.status !== 'expired') {
+          throw new HttpError(409, 'Could not confirm the state of your last Checkout.');
+        }
+        this.store.finishCheckout(attempt.session_id);
+        attempt = this.store.checkoutAttempt(username, selection);
+      }
+      // Stripe can discard idempotency keys after 24 hours; never replay an uncertain charge beyond that.
+      if (attempt.created_at <= Date.now() - 24 * 60 * 60 * 1000 || attempt.selection_json !== JSON.stringify(selection)) {
+        throw new HttpError(409, 'Retry the original plan or contact support to check an unresolved Checkout.');
+      }
+      const user = this.store.getUser(username);
+      if (user.stripeSubscriptionId) throw new HttpError(409, 'Refresh your existing subscription before continuing.');
+      const base = this.address!.baseUrl;
+      const checkout = await createStripeModularCheckout(stripe, {
+        username, customerId: user.stripeCustomerId, selection, idempotencyKey: attempt.attempt_id,
+        successUrl: `${base}/premium/success`, cancelUrl: `${base}/premium/cancel`,
+      });
+      this.store.linkCheckout(attempt.attempt_id, checkout.sessionId);
+      return checkout;
+    } finally {
+      this.openingCheckout.delete(username);
+    }
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const method = req.method ?? 'GET';
+    const url = new URL(req.url ?? '/', `http://${req.headers.host || '127.0.0.1'}`);
+    const pathname = url.pathname;
+
+    // Public endpoints & Stripe browser return pages
+    if (method === 'GET' && pathname === '/v1/health') {
+      sendJson(res, 200, {
+        ok: true,
+        service: 'seedhost-premium',
+        devMock: Boolean(this.options.devMock),
+        stripeConfigured: Boolean(this.options.stripe?.secretKey),
+      });
+      return;
+    }
+    if (method === 'GET' && pathname === '/v1/plans') {
+      sendJson(res, 200, getPremiumCatalog());
+      return;
+    }
+    if (method === 'GET' && pathname === '/premium/success') {
+      const sessionId = url.searchParams.get('session_id') ?? '';
+      const synced = await this.syncFromCheckoutSessionId(sessionId).catch(() => null);
+      sendHtml(
+        res,
+        200,
+        synced ? 'Subscription Active' : 'Payment not confirmed',
+        synced ? 'Your SeedHost Premium plan is active!' : 'Payment not confirmed yet',
+        synced ? 'Your selected add-ons are ready in the desktop app.' : 'Check your plan in Seed Hosting before trying again.',
+        synced ? `seedhost://premium/return?status=success&session_id=${encodeURIComponent(sessionId)}`
+          : 'seedhost://premium/return?status=portal',
+        this.options.autoOpenDesktop,
+      );
+      return;
+    }
+    if (method === 'GET' && pathname === '/premium/cancel') {
+      sendHtml(
+        res,
+        200,
+        'Checkout Canceled',
+        'Checkout canceled',
+        'No payment was made and nothing changed on your account. You can customize your plan anytime in Seed Hosting.',
+        'seedhost://premium/return?status=canceled',
+        this.options.autoOpenDesktop,
+      );
+      return;
+    }
+    if (method === 'GET' && (pathname === '/premium/billing-return' || pathname === '/premium')) {
+      sendHtml(
+        res,
+        200,
+        'Billing Updated',
+        'Billing settings saved',
+        'Your Stripe billing changes are synced back to Seed Hosting.',
+        'seedhost://premium/return?status=portal',
+        this.options.autoOpenDesktop,
+      );
+      return;
+    }
+    if (method === 'POST' && pathname === '/v1/auth/session') {
+      const body = await readJsonBody(req);
+      const username = String(body.username ?? '').trim().toLowerCase();
+      const password = String(body.password ?? '');
+      const ok = await this.verifyCredentials(username, password);
+      if (!ok) {
+        sendJson(res, 401, { error: 'Invalid SeedHost username or password' });
+        return;
+      }
+      const session = this.store.createSession(username);
+      sendJson(res, 200, {
+        token: session.token,
+        expiresAt: session.expiresAt,
+        subscription: this.subscriptionSnapshot(username),
+      });
+      return;
+    }
+    if (method === 'POST' && pathname === '/v1/webhooks/stripe') {
+      await this.handleStripeWebhook(req, res);
+      return;
+    }
+
+    // Authenticated user routes
+    const username = this.requireAuth(req);
+
+    if (method === 'GET' && pathname === '/v1/subscription') {
+      sendJson(res, 200, this.subscriptionSnapshot(username));
+      return;
+    }
+    if (method === 'POST' && pathname === '/v1/subscription/quote') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, quoteModularSelection(body.selection ?? body));
+      return;
+    }
+    if (method === 'POST' && pathname === '/v1/subscription/verify-checkout') {
+      const body = await readJsonBody(req);
+      const sessionId = String(body.sessionId ?? '').trim();
+      if (!sessionId) {
+        sendJson(res, 400, { error: 'Missing sessionId' });
+        return;
+      }
+      const syncedUser = await this.syncFromCheckoutSessionId(sessionId, username);
+      sendJson(res, 200, {
+        synced: Boolean(syncedUser),
+        subscription: this.subscriptionSnapshot(username),
+      });
+      return;
+    }
+    if (method === 'POST' && pathname === '/v1/subscription/resume') {
+      const user = this.store.getUser(username);
+      if (!user.cancelAtPeriodEnd || (user.status !== 'active' && user.status !== 'trialing')) {
+        sendJson(res, 400, { error: 'No cancellation is scheduled on this subscription.' });
+        return;
+      }
+      if (this.options.stripe?.secretKey && user.stripeSubscriptionId) {
+        const updated = await setStripeCancelAtPeriodEnd(this.options.stripe, {
+          subscriptionId: user.stripeSubscriptionId,
+          cancelAtPeriodEnd: false,
+          fallbackSelection: user.selection,
+        });
+        this.store.upsertUserSubscription({
+          username,
+          stripeCustomerId: updated.customerId ?? user.stripeCustomerId,
+          stripeSubscriptionId: updated.subscriptionId,
+          status: updated.status,
+          selection: updated.selection,
+          cancelAtPeriodEnd: updated.cancelAtPeriodEnd,
+          currentPeriodEnd: updated.currentPeriodEnd ?? user.currentPeriodEnd,
+        });
+        sendJson(res, 200, { mode: 'updated', subscription: this.subscriptionSnapshot(username) });
+        return;
+      }
+      if (this.options.devMock) {
+        this.store.upsertUserSubscription({
+          username,
+          status: user.status,
+          selection: user.selection,
+          cancelAtPeriodEnd: false,
+        });
+        sendJson(res, 200, { mode: 'instant', subscription: this.subscriptionSnapshot(username) });
+        return;
+      }
+      sendJson(res, 503, { error: 'Stripe billing is not configured on this Premium server' });
+      return;
+    }
+    if (method === 'POST' && pathname === '/v1/subscription/checkout') {
+      const body = await readJsonBody(req);
+      const selection = validateModularSelection(body.selection ?? body);
+      const quote = quoteModularSelection(selection);
+      const user = this.store.getUser(username);
+      const hasLiveSub = Boolean(user.stripeSubscriptionId && (user.status === 'active' || user.status === 'trialing'));
+
+      // 1. Real Stripe path
+      if (this.options.stripe?.secretKey) {
+        if (this.store.openDispute(username)) {
+          throw new HttpError(409, 'Plan changes are paused while a payment dispute is open.');
+        }
+        if (user.status === 'past_due') {
+          throw new HttpError(409, 'Update your payment method in Stripe to restore this subscription.');
+        }
+        // Active subscriber changing add-ons or scheduling cancel at period end -> update in-place with proration!
+        if (hasLiveSub) {
+          const updated = await updateStripeModularSubscription(this.options.stripe, {
+            username,
+            subscriptionId: user.stripeSubscriptionId!,
+            previousSelection: user.selection,
+            nextSelection: selection,
+          });
+          this.store.upsertUserSubscription({
+            username,
+            stripeCustomerId: updated.customerId ?? user.stripeCustomerId,
+            stripeSubscriptionId: updated.subscriptionId,
+            status: updated.status,
+            selection: updated.selection,
+            cancelAtPeriodEnd: updated.cancelAtPeriodEnd,
+            currentPeriodEnd: updated.currentPeriodEnd ?? user.currentPeriodEnd,
+          });
+          sendJson(res, 200, {
+            mode: 'updated',
+            canceledAtPeriodEnd: updated.cancelAtPeriodEnd,
+            quote,
+            subscription: this.subscriptionSnapshot(username),
+          });
+          return;
+        }
+
+        if (!quote.items.length) {
+          sendJson(res, 400, { error: 'Choose at least one SeedHost Premium add-on before starting checkout.' });
+          return;
+        }
+
+        const checkout = await this.startCheckout(username, selection, this.options.stripe);
+        if (!checkout) {
+          sendJson(res, 200, { mode: 'updated', subscription: this.subscriptionSnapshot(username) });
+          return;
+        }
+        sendJson(res, 200, { mode: 'stripe', sessionId: checkout.sessionId, checkoutUrl: checkout.url, quote });
+        return;
+      }
+
+      // 2. Local Demo Mode path
+      if (this.options.devMock) {
+        if (!quote.items.length) {
+          this.store.upsertUserSubscription({
+            username,
+            status: 'canceled',
+            selection: EMPTY_SELECTION,
+            cancelAtPeriodEnd: false,
+            stripeSubscriptionId: null,
+          });
+          sendJson(res, 200, { mode: 'instant', subscription: this.subscriptionSnapshot(username) });
+          return;
+        }
+        this.store.upsertUserSubscription({
+          username,
+          stripeCustomerId: user.stripeCustomerId ?? `cus_mock_${username}`,
+          stripeSubscriptionId: user.stripeSubscriptionId ?? `sub_mock_${username}`,
+          status: 'active',
+          selection,
+          cancelAtPeriodEnd: false,
+          currentPeriodEnd: Date.now() + 30 * 24 * 60 * 60 * 1000,
+        });
+        sendJson(res, 200, { mode: 'instant', quote, subscription: this.subscriptionSnapshot(username) });
+        return;
+      }
+
+      sendJson(res, 503, { error: 'Stripe billing is not configured on this Premium server' });
+      return;
+    }
+    if (method === 'POST' && pathname === '/v1/subscription/portal') {
+      const user = this.store.getUser(username);
+      if (this.options.stripe?.secretKey && user.stripeCustomerId) {
+        await readJsonBody(req);
+        const portal = await createStripePortalSession(this.options.stripe, {
+          customerId: user.stripeCustomerId,
+          returnUrl: `${this.address!.baseUrl}/premium/billing-return`,
+        });
+        sendJson(res, 200, { portalUrl: portal.url });
+        return;
+      }
+      if (this.options.devMock) {
+        sendJson(res, 200, { portalUrl: null, detail: 'Running in Demo Mode: customize or switch plans directly on this page.' });
+        return;
+      }
+      sendJson(res, 400, { error: 'No active Stripe billing profile found for this account' });
+      return;
+    }
+
+    // ---- DeepSeek V4.1 Flash Agentic Helper Proxy ($1.50 Standard / $3.00 Pro hard spend cap) ----
+    if (method === 'POST' && pathname === '/v1/agent/chat') {
+      const entitlements = this.store.getEntitlements(username);
+      if (!entitlements.active || entitlements.agentTier === 'none') {
+        sendJson(res, 402, {
+          error: 'Agentic Helper is not included in your current SeedHost Premium plan. Add Standard ($2.50/mo) or Pro ($5.00/mo) to unlock it.',
+          requiredAddon: 'agent',
+        });
+        return;
+      }
+      const period = currentPeriodYm();
+      const usage = this.store.getAiUsage(username, period);
+      const remainingMicroUsd = entitlements.agentBudgetMicroUsd - usage.spendMicroUsd;
+      if (remainingMicroUsd <= 0) {
+        sendJson(res, 429, {
+          error: entitlements.agentTier === 'agent_starter'
+            ? 'You reached 100% of your monthly Agentic Helper Standard allowance. Upgrade to Pro ($5.00/mo) for 2× monthly allowance, or wait for your next billing cycle.'
+            : 'You reached 100% of your monthly Agentic Helper Pro allowance. Your allowance resets at the start of the next billing cycle.',
+          quota: formatAiQuota(period, usage, entitlements.agentBudgetMicroUsd),
+        });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const messages = Array.isArray(body.messages) ? (body.messages as AgentChatMessage[]) : [];
+      if (!messages.length || messages.length > 60) {
+        sendJson(res, 400, { error: 'messages must contain 1–60 entries' });
+        return;
+      }
+      const tools = Array.isArray(body.tools) ? (body.tools as AgentToolSpec[]) : undefined;
+      const countTurn = body.countTurn !== false;
+      const requestedMaxTokens = typeof body.maxTokens === 'number' ? body.maxTokens : 1536;
+      if (messages.some(m => !m || (m.content !== null && typeof m.content !== 'string')) || tools?.some(t => t?.type !== 'function')) {
+        throw new HttpError(400, 'Agentic Helper accepts only text and function tools');
+      }
+      const { maxTokens: boundedMaxTokens, amount } = reserveDeepSeekRequest(remainingMicroUsd, requestedMaxTokens, messages, tools);
+      if (boundedMaxTokens < 64 || !this.store.reserveAiBudget(username, period, amount, entitlements.agentBudgetMicroUsd)) {
+        sendJson(res, 429, {
+          error: 'Not enough AI allowance for this request. Try a shorter message or wait for pending requests to finish.',
+          quota: formatAiQuota(period, usage, entitlements.agentBudgetMicroUsd),
+        });
+        return;
+      }
+
+      const completion = await completeDeepSeekChat(
+        {
+          ...this.options.deepseek,
+          devMock: this.options.deepseek?.devMock ?? this.options.devMock,
+        },
+        {
+          messages,
+          tools,
+          maxTokens: boundedMaxTokens,
+          temperature: typeof body.temperature === 'number' ? body.temperature : 0.2,
+        },
+      ).catch((error: unknown) => {
+        // Timeouts or a lost response may still be billable. Keep that hold until reconciled.
+        if (error instanceof DeepSeekRejected) this.store.recordAiUsage(username, {}, period, amount);
+        throw error;
+      });
+      const updatedUsage = this.store.recordAiUsage(username, {
+        messages: countTurn ? 1 : 0,
+        inputTokens: completion.usage.promptTokens,
+        outputTokens: completion.usage.completionTokens,
+        spendMicroUsd: completion.usage.costMicroUsd,
+      }, period, amount);
+
+      sendJson(res, 200, {
+        ...completion,
+        quota: formatAiQuota(period, updatedUsage, entitlements.agentBudgetMicroUsd),
+      });
+      return;
+    }
+
+    // ---- SeedHost Cloud keeps groups online (docs/cloud-groups.md) ----
+    const cloud = this.options.cloud;
+    if (pathname === '/v1/cloud/groups' || pathname === '/v1/cloud/address') {
+      if (!cloud) throw new HttpError(503, 'SeedHost Cloud is not available on this server yet.');
+      const entitlements = this.store.getEntitlements(username);
+      if (method === 'GET' && pathname === '/v1/cloud/address') {
+        const label = cloud.suggestLabel(url.searchParams.get('name') ?? '');
+        sendJson(res, 200, { label, address: `${label}.${cloud.suffix}` });
+        return;
+      }
+      if (method === 'GET') {
+        sendJson(res, 200, {
+          entitled: entitlements.active && entitlements.cloudSyncTier !== 'none',
+          cloudDevice: cloud.fingerprint,
+          quotaBytes: entitlements.cloudSyncQuotaBytes,
+          usedBytes: this.cloudUsedBytes(username),
+          groups: await cloud.ownerGroups(username),
+        });
+        return;
+      }
+      if (method === 'POST') {
+        if (!entitlements.active || entitlements.cloudSyncTier === 'none') {
+          throw new HttpError(402, 'Keeping a group online in SeedHost Cloud needs Cloud Sync. Add 15 GB ($2.50/mo) or 50 GB ($5.00/mo).', { requiredAddon: 'cloudSync' });
+        }
+        const body = await readJsonBody(req, 64 * 1024);
+        let group;
+        try { group = cloud.begin({ invite: String(body.invite ?? ''), label: String(body.label ?? ''), owner: username }); }
+        catch (error) {
+          const message = (error as Error).message;
+          throw new HttpError(/already/i.test(message) ? 409 : 400, /invite|invitation|JSON|Unexpected|base64/i.test(message) ? 'That group invitation is not valid. Create a new one and try again.' : message);
+        }
+        sendJson(res, 202, { cloudDevice: cloud.fingerprint, group });
+        return;
+      }
+      throw new HttpError(405, 'Method not allowed');
+    }
+
+    // ---- Cloud Sync Snapshots (15 GB / 50 GB Encrypted World Storage) ----
+    if (method === 'GET' && pathname === '/v1/cloud-sync/snapshots') {
+      const serverId = url.searchParams.get('serverId') || undefined;
+      const entitlements = this.store.getEntitlements(username);
+      sendJson(res, 200, {
+        entitled: entitlements.active && entitlements.cloudSyncTier !== 'none',
+        usedBytes: this.cloudUsedBytes(username),
+        quotaBytes: entitlements.cloudSyncQuotaBytes,
+        snapshots: this.store.listCloudSnapshots(username, serverId),
+      });
+      return;
+    }
+    if (method === 'POST' && pathname === '/v1/cloud-sync/snapshots') {
+      const entitlements = this.store.getEntitlements(username);
+      if (!entitlements.active || entitlements.cloudSyncTier === 'none') {
+        sendJson(res, 402, {
+          error: 'Cloud Sync is not included in your SeedHost Premium plan. Add 15 GB ($2.50/mo) or 50 GB ($5.00/mo) to upload encrypted backups.',
+          requiredAddon: 'cloudSync',
+        });
+        return;
+      }
+      const serverId = String(req.headers['x-seedhost-server-id'] ?? '').trim();
+      const serverName = decodeURIComponent(String(req.headers['x-seedhost-server-name'] ?? 'World')).slice(0, 100);
+      const game = req.headers['x-seedhost-game'] === 'rust' ? 'rust' as const : 'minecraft' as const;
+      const snapshotId = String(req.headers['x-seedhost-snapshot-id'] ?? '').trim();
+      const noteRaw = req.headers['x-seedhost-note'];
+      const note = typeof noteRaw === 'string' && noteRaw ? decodeURIComponent(noteRaw).slice(0, 200) : null;
+      const encrypted = req.headers['x-seedhost-encrypted'] !== '0';
+
+      if (!/^[a-f0-9]{32}$/.test(serverId) || !/^[a-f0-9]{64}$/.test(snapshotId)) {
+        sendJson(res, 400, { error: 'Missing or invalid serverId / snapshotId headers' });
+        return;
+      }
+      // Bound disk use on the shared host and serialize quota checks for each account.
+      if (this.uploads.has(username) || this.uploads.size >= 2) {
+        throw new HttpError(429, 'Another backup is uploading. Please try again shortly.');
+      }
+      const remaining = entitlements.cloudSyncQuotaBytes - this.cloudUsedBytes(username);
+      const max = Math.min(this.maxSnapshotBytes, remaining);
+      if (Number(req.headers['content-length']) > max) throw new HttpError(413, 'Cloud Sync storage quota or snapshot size limit exceeded.');
+      this.uploads.add(username);
+      const file = path.join(this.options.root, `incoming-${randomUUID()}`);
+      try {
+        const digest = createHash('sha256');
+        let sizeBytes = 0;
+        const output = await open(file, 'wx', 0o600);
+        try {
+          for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+            sizeBytes += chunk.length;
+            if (sizeBytes > max) {
+              req.resume();
+              throw new HttpError(413, 'Cloud Sync storage quota or snapshot size limit exceeded.');
+            }
+            digest.update(chunk);
+            await output.writeFile(chunk);
+          }
+          if (!sizeBytes) throw new HttpError(400, 'Snapshot payload cannot be empty');
+          await output.sync();
+        } finally { await output.close(); }
+        const sha256 = digest.digest('hex');
+        const objectKey = `users/${username}/worlds/${serverId}/${snapshotId}-${randomUUID()}.shsync`;
+        await this.objectStore.putFile(objectKey, file, sha256);
+        let record;
+        try {
+          record = this.store.insertCloudSnapshot({ username, serverId, serverName, game, snapshotId,
+            objectKey, sizeBytes, sha256, encrypted, note });
+        } catch (error) {
+          await this.objectStore.deleteObject(objectKey).catch(() => undefined);
+          throw error;
+        }
+        sendJson(res, 201, { snapshot: record, usedBytes: this.cloudUsedBytes(username),
+          quotaBytes: entitlements.cloudSyncQuotaBytes });
+      } finally {
+        this.uploads.delete(username);
+        await rm(file, { force: true });
+      }
+      return;
+    }
+    const snapDownloadMatch = /^\/v1\/cloud-sync\/snapshots\/([a-f0-9]{32})\/download$/.exec(pathname);
+    if (method === 'GET' && snapDownloadMatch) {
+      const record = this.store.getCloudSnapshot(username, snapDownloadMatch[1]!);
+      if (!record) {
+        sendJson(res, 404, { error: 'Cloud snapshot not found' });
+        return;
+      }
+      const stream = await this.objectStore.openStream(record.objectKey);
+      if (!stream) {
+        sendJson(res, 404, { error: 'Cloud snapshot archive is missing from object storage' });
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': record.sizeBytes,
+        'x-seedhost-sha256': record.sha256,
+        'x-seedhost-encrypted': record.encrypted ? '1' : '0',
+        'x-seedhost-game': record.game,
+      });
+      await pipeline(stream, res);
+      return;
+    }
+    const snapDeleteMatch = /^\/v1\/cloud-sync\/snapshots\/([a-f0-9]{32})$/.exec(pathname);
+    if (method === 'DELETE' && snapDeleteMatch) {
+      const deleted = this.store.getCloudSnapshot(username, snapDeleteMatch[1]!);
+      if (!deleted) {
+        sendJson(res, 404, { error: 'Cloud snapshot not found' });
+        return;
+      }
+      if (!this.store.hasOtherSnapshotCopy(deleted.objectKey, deleted.id)) {
+        await this.objectStore.deleteObject(deleted.objectKey);
+      }
+      this.store.deleteCloudSnapshot(username, deleted.id);
+      sendJson(res, 200, {
+        deleted: true,
+        usedBytes: this.store.getCloudSyncUsageBytes(username),
+      });
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Not found' });
+  }
+
+  private async handleStripeWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const secret = this.options.stripe?.webhookSecret;
+    if (!secret) {
+      sendJson(res, 503, { error: 'Stripe webhook secret is not configured' });
+      return;
+    }
+    const raw = await readBodyBuffer(req, 1024 * 1024);
+    const sig = req.headers['stripe-signature'];
+    if (!verifyStripeWebhookSignature(raw, typeof sig === 'string' ? sig : undefined, secret)) {
+      sendJson(res, 400, { error: 'Invalid Stripe webhook signature' });
+      return;
+    }
+    const event = JSON.parse(raw.toString('utf8')) as { id?: string; type?: string; data?: { object?: Record<string, any> } };
+    const eventId = typeof event.id === 'string' ? event.id : '';
+    const eventType = String(event.type ?? '');
+    let obj = event.data?.object ?? {};
+    if (eventType === 'charge.refunded' || eventType.startsWith('charge.dispute.')) {
+      if (this.options.stripe?.secretKey) await this.handlePaymentReversal(eventId, eventType, obj, this.options.stripe);
+      sendJson(res, 200, { received: true });
+      return;
+    }
+    const checkout = eventType === 'checkout.session.completed' || eventType === 'checkout.session.async_payment_succeeded';
+    if (checkout && obj.metadata?.seedhost_username && this.options.stripe?.secretKey && obj.payment_status !== 'unpaid') {
+      // Fetch current subscription items instead of replaying stale checkout metadata after a plan edit.
+      obj = await retrieveStripeCheckoutSession(this.options.stripe, obj.id);
+    }
+    const invoice = eventType === 'invoice.paid' || eventType === 'invoice.payment_failed';
+    const subscriptionEvent = ['customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted'].includes(eventType);
+    const ref = invoice ? (obj.parent?.subscription_details?.subscription ?? obj.subscription) : obj.id;
+    const subId: string | undefined = invoice || subscriptionEvent ? (typeof ref === 'string' ? ref : ref?.id) : undefined;
+    // Only paid Checkout links a subscription. Neither an unrelated invoice for the same customer
+    // nor a delayed deletion for a previous subscription can change the current plan.
+    const username = subId ? this.store.findUsernameByStripeSubscription(subId) : null;
+    let current = false;
+    if (username && subId && this.options.stripe?.secretKey) {
+      // Events arrive late, duplicated and out of order: apply what Stripe holds now, not the event snapshot.
+      const sub = await retrieveStripeSubscription(this.options.stripe, subId);
+      if (obj.customer && sub.customer !== obj.customer) {
+        sendJson(res, 200, { received: true });
+        return;
+      }
+      obj = sub;
+      current = true;
+    }
+    const fresh = this.store.applyStripeEvent(eventId, eventType, () => {
+      if (eventType === 'checkout.session.async_payment_failed' || eventType === 'checkout.session.expired') {
+        if (obj.id) this.store.finishCheckout(obj.id);
+        return;
+      }
+      if (checkout) {
+        this.applyCheckout(obj);
+        return;
+      }
+      if (!username || !subId) return;
+      const existing = this.store.getUser(username);
+      if (obj.customer && existing.stripeCustomerId !== obj.customer) return;
+      if (invoice && !current) {
+        const paid = eventType === 'invoice.paid';
+        const lineEnd = obj.lines?.data?.[0]?.period?.end;
+        this.store.upsertUserSubscription({
+          username,
+          status: paid ? 'active' : 'past_due',
+          selection: existing.selection,
+          currentPeriodEnd: paid && typeof lineEnd === 'number'
+            ? Math.max(existing.currentPeriodEnd ?? 0, lineEnd * 1000) : existing.currentPeriodEnd,
+        });
+        return;
+      }
+      const status = eventType === 'customer.subscription.deleted' && !current ? 'canceled' : normalizeStripeStatus(obj.status);
+      this.store.upsertUserSubscription({
+        username,
+        stripeSubscriptionId: status === 'canceled' ? null : subId,
+        status,
+        selection: status === 'canceled' ? EMPTY_SELECTION
+          : extractSelectionFromStripeSubscription(obj, this.options.stripe?.priceIds) ?? existing.selection,
+        cancelAtPeriodEnd: status !== 'canceled' && Boolean(obj.cancel_at_period_end),
+        currentPeriodEnd: stripePeriodEnd(obj) ?? existing.currentPeriodEnd,
+      });
+    });
+    if (!fresh) {
+      sendJson(res, 200, { received: true, duplicate: true });
+      return;
+    }
+
+    sendJson(res, 200, { received: true });
+  }
+}

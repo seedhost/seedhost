@@ -41,6 +41,8 @@
     "package:linux": "npm test && node tools/package-linux.mjs",
     "check:relay": "npm run build && node tools/desktop-relay-check.mjs",
     "relay": "npm run build && node dist/src/relay/cli.js",
+    "premium": "npm run build && node dist/src/premium/cli.js",
+    "setup:stripe": "node tools/setup-stripe-products.mjs",
     "check:mods": "npm run build && node tools/desktop-mods-check.mjs",
     "check:browser-friends": "npm run build && node tools/desktop-browser-friends-check.mjs",
     "check:mod-recovery": "npm run build && node tools/desktop-mod-recovery-check.mjs",

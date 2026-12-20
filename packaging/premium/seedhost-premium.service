@@ -1,0 +1,23 @@
+[Unit]
+Description=SeedHost Premium API (Stripe Billing, DeepSeek V4.1 Flash Proxy, Cloud Sync)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=seedhost-premium
+Group=seedhost-premium
+UMask=0077
+WorkingDirectory=/opt/seedhost-premium
+EnvironmentFile=/etc/seedhost-premium/premium.env
+ExecStart=/usr/local/bin/node /opt/seedhost-premium/dist/src/premium/cli.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/seedhost-premium
+
+[Install]
+WantedBy=multi-user.target
