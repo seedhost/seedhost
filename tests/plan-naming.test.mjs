@@ -32,3 +32,11 @@ test('Stripe product names match the plan names shown in the app', async () => {
     assert.match(tool, new RegExp(`name: 'SeedHost Premium — ${name}'`), `Stripe product for ${name}`);
   }
 });
+
+// Personal Cloud Sync backups are encrypted on the PC, but group worlds kept in SeedHost Cloud are encrypted with a
+// key the server holds, so the Cloud Sync plan as a whole must never be advertised as end-to-end encrypted.
+test('Cloud Sync is never advertised as end-to-end encrypted', async () => {
+  for (const file of ['apps/desktop/index.html', 'apps/desktop/premium.js', 'src/premium/plans.ts', 'tools/setup-stripe-products.mjs']) {
+    assert.doesNotMatch(await readFile(file, 'utf8'), /end-to-end encrypted/i, `${file} claims end-to-end encryption`);
+  }
+});
