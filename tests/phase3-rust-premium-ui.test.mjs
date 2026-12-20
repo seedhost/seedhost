@@ -181,7 +181,7 @@ test('Rust server workspace displays status, Oxide toggle, join command, wipe co
   assert.equal(await page.locator('#public-card').isVisible(), false, 'Minecraft Java playit card stays hidden on Rust server');
 });
 
-test('Redesigned SeedHost Premium storefront calculates live modular totals ($2.50 to $10.00/mo), updates receipt, and renders AI Helper drawer', async (t) => {
+test('Redesigned SeedHost Premium storefront calculates live modular totals ($2.50 to $10.00/mo), updates receipt, and renders Agentic Helper drawer', async (t) => {
   const catalog = getPremiumCatalog();
   const activePremium = {
     signedIn: true,

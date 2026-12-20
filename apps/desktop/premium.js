@@ -284,7 +284,7 @@
       }
     };
 
-    buildTierCards('modular-agent-tiers', 'agent', catalog.agentPlans, 'Skip AI Helper');
+    buildTierCards('modular-agent-tiers', 'agent', catalog.agentPlans, 'Skip Agentic Helper');
     buildTierCards('modular-sync-tiers', 'cloudSync', catalog.cloudSyncPlans, 'Local backups only');
 
     // Sync Quick Pick preset pills highlight

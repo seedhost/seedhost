@@ -7,6 +7,8 @@ import { readFile } from 'node:fs/promises';
 const FILES = [
   'apps/desktop/index.html',
   'apps/desktop/premium.js',
+  'apps/desktop/nav.js',
+  'apps/desktop/renderer.js',
   'src/premium/server.ts',
   'src/premium/plans.ts',
   'src/core/agentic-helper.ts',
@@ -18,6 +20,7 @@ test('the AI plan is called "Agentic Helper" everywhere a customer can see it', 
   for (const file of FILES) {
     const text = await readFile(file, 'utf8');
     assert.doesNotMatch(text, /AI Server Helper/, `${file} still says "AI Server Helper"`);
+    assert.doesNotMatch(text, /\bAI Helper\b/, `${file} still says "AI Helper"`);
   }
 });
 
