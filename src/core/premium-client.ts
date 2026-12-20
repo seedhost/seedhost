@@ -124,8 +124,8 @@ export class PremiumClient {
     if (this.baseUrlOverride) return this.baseUrlOverride;
     const envUrl = process.env.SEEDHOST_PREMIUM_URL?.trim();
     if (envUrl) return validatePremiumBaseUrl(envUrl);
-    const stored = await this.readSession();
-    if (stored?.baseUrl) return validatePremiumBaseUrl(stored.baseUrl);
+    // A session records where its token came from, not where to send the next ticket.
+    // In 1.1.0 the embedded demo left a random localhost port in this file.
     const configFile = path.join(this.root, 'premium-service.json');
     try {
       const parsed = JSON.parse(await readFile(configFile, 'utf8')) as { baseUrl?: string };
@@ -192,19 +192,19 @@ export class PremiumClient {
   async getSessionInfo(): Promise<{ signedIn: boolean; username: string | null; baseUrl: string; autoSyncOnStop: boolean }> {
     const stored = await this.readSession();
     const baseUrl = await this.resolveBaseUrl();
-    const token = stored ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
+    const token = stored?.baseUrl === baseUrl ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
     const valid = Boolean(stored && token && stored.expiresAt > Date.now());
     return {
       signedIn: valid,
       username: valid ? stored!.username : null,
       baseUrl,
-      autoSyncOnStop: Boolean(stored?.autoSyncOnStop),
+      autoSyncOnStop: valid && Boolean(stored?.autoSyncOnStop),
     };
   }
 
   async setAutoSyncOnStop(enabled: boolean): Promise<{ autoSyncOnStop: boolean }> {
     const stored = await this.readSession();
-    if (!stored) throw new Error('Sign in to SeedHost Premium before changing Cloud Sync auto-sync');
+    if (!stored || stored.baseUrl !== await this.resolveBaseUrl()) throw new Error('Connect to Premium before changing Cloud Sync auto-sync');
     await this.writeSession({ ...stored, autoSyncOnStop: Boolean(enabled) });
     return { autoSyncOnStop: Boolean(enabled) };
   }
@@ -244,6 +244,7 @@ export class PremiumClient {
       return createHash('sha256').update(`seedhost-cloud-sync-v1:${passphrase.trim()}`, 'utf8').digest();
     }
     const stored = await this.readSession();
+    if (stored && stored.baseUrl !== await this.resolveBaseUrl()) throw new Error('Connect to Premium before using Cloud Sync');
     if (stored) {
       const hex = this.decodeSecret(stored.encryptedSyncKey, stored.plainSyncKey);
       if (hex && /^[a-f0-9]{64}$/i.test(hex)) return Buffer.from(hex, 'hex');
@@ -260,9 +261,9 @@ export class PremiumClient {
     return randomBytes(32);
   }
 
-  private async authToken(): Promise<string> {
+  private async authToken(baseUrl: string): Promise<string> {
     const stored = await this.readSession();
-    const token = stored ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
+    const token = stored?.baseUrl === baseUrl ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
     if (!stored || !token || stored.expiresAt <= Date.now()) {
       throw new PremiumApiError('Sign in to SeedHost Premium first', 401);
     }
@@ -272,7 +273,7 @@ export class PremiumClient {
   private async requestJson<T>(method: string, route: string, body?: unknown, auth = true): Promise<T> {
     const baseUrl = await this.resolveBaseUrl();
     const headers: Record<string, string> = { accept: 'application/json' };
-    if (auth) headers.authorization = `Bearer ${await this.authToken()}`;
+    if (auth) headers.authorization = `Bearer ${await this.authToken(baseUrl)}`;
     if (body !== undefined) headers['content-type'] = 'application/json';
     const res = await fetch(`${baseUrl}${route}`, {
       method,
@@ -313,6 +314,7 @@ export class PremiumClient {
     const res = await fetch(`${baseUrl}/v1/auth/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
+      redirect: 'error',
       body: JSON.stringify(credentials),
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, any>;
@@ -321,7 +323,7 @@ export class PremiumClient {
     }
     const tokenEnc = this.encodeSecret(String(data.token));
     const account = String(data.subscription?.username ?? username);
-    if (!/^[a-z0-9_]{3,24}$/.test(account)) throw new PremiumApiError('SeedHost Premium sent an invalid sign-in reply', 502);
+    if (!/^[a-z0-9_]{3,24}$/.test(account) || (credentials.ticket && username && data.subscription?.username !== username)) throw new PremiumApiError('SeedHost Premium sent an invalid sign-in reply', 502);
     await this.keepSyncKey(prev);
     const key = await this.loadSyncKey(baseUrl, account);
     await this.writeSession({
@@ -349,7 +351,7 @@ export class PremiumClient {
     return this.requestJson<PremiumSubscriptionView>('GET', '/v1/subscription');
   }
 
-  async getSubscriptionOrSignedOut(): Promise<{
+  async getSubscriptionOrSignedOut(renewTicket?: () => Promise<string>): Promise<{
     signedIn: boolean;
     baseUrl: string;
     autoSyncOnStop: boolean;
@@ -363,7 +365,11 @@ export class PremiumClient {
       return { signedIn: false, baseUrl: info.baseUrl, autoSyncOnStop: false, catalog, subscription: null, error: null };
     }
     try {
-      const subscription = await this.getSubscription();
+      // Only retry this read on a definitive authentication failure, never replay a billing operation.
+      const subscription = await this.getSubscription().catch(async error => {
+        if (!renewTicket || !(error instanceof PremiumApiError) || error.statusCode !== 401) throw error;
+        return this.openSession({ ticket: await renewTicket() }, info.username!, info.baseUrl);
+      });
       return { signedIn: true, baseUrl: info.baseUrl, autoSyncOnStop: info.autoSyncOnStop, catalog, subscription, error: null };
     } catch (error) {
       return {
@@ -445,7 +451,7 @@ export class PremiumClient {
     payload: Buffer,
   ): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number }> {
     const baseUrl = await this.resolveBaseUrl();
-    const token = await this.authToken();
+    const token = await this.authToken(baseUrl);
     const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots`, {
       method: 'POST',
       headers: {
@@ -469,7 +475,7 @@ export class PremiumClient {
 
   async downloadCloudSnapshot(cloudSnapshotId: string): Promise<{ bytes: Buffer; sha256: string; encrypted: boolean; game: 'minecraft' | 'rust' }> {
     const baseUrl = await this.resolveBaseUrl();
-    const token = await this.authToken();
+    const token = await this.authToken(baseUrl);
     const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}/download`, {
       headers: { authorization: `Bearer ${token}` },
     });

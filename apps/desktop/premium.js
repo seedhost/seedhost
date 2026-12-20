@@ -13,6 +13,7 @@
   };
 
   let appState = null;
+  let refreshId = 0;
   let premiumData = null; // { signedIn, baseUrl, autoSyncOnStop, catalog, subscription, error }
   let draftSelection = { agent: 'none', cloudSync: 'none' };
   let activeSubTab = 'builder';
@@ -62,7 +63,7 @@
     if (premiumData?.account?.signedIn) {
       void runPremiumAction(async () => {
         await refreshPremium();
-        if (!premiumData?.signedIn) throw new Error(premiumData?.linkError || 'Could not connect your SeedHost account to Premium. Try again in a moment.');
+        if (!premiumData?.signedIn) throw new Error('Could not connect to Premium. Try again in a moment.');
       });
       return;
     }
@@ -132,8 +133,21 @@
   async function refreshPremium() {
     if (typeof api()?.call !== 'function') return;
     try {
-      premiumData = await api().call('premiumStatus');
-      if (premiumData?.subscription?.selection) {
+      const id = ++refreshId;
+      const next = await api().call('premiumStatus');
+      if (id !== refreshId || !next) return;
+      const previousUser = premiumData?.account?.username ?? premiumData?.subscription?.username;
+      const currentUser = next.account?.username ?? next.subscription?.username;
+      const switched = previousUser && previousUser !== currentUser;
+      if (switched) {
+        stopStripeSyncPoll();
+        draftSelection = { agent: 'none', cloudSync: 'none' };
+        cloudSnapshots = [];
+      }
+      // Do not drop a free user's pick when their account connects or a slow refresh lands.
+      const hadPlan = premiumData?.subscription?.hasActiveSubscription;
+      premiumData = next;
+      if (next.subscription?.selection && (switched || hadPlan || next.subscription.hasActiveSubscription || next.subscription.entitlements?.active)) {
         draftSelection = {
           agent: premiumData.subscription.selection.agent || 'none',
           cloudSync: premiumData.subscription.selection.cloudSync || 'none',
@@ -190,13 +204,18 @@
     }
 
     const toggleBtn = $('premium-account-toggle-btn');
-    if (toggleBtn) toggleBtn.textContent = signedIn ? 'Account & Billing' : 'Sign in';
+    const disconnected = !signedIn && data?.account?.signedIn;
+    if (toggleBtn) {
+      toggleBtn.disabled = !data;
+      toggleBtn.textContent = !data ? 'Connecting…' : signedIn ? 'Account & Billing' : disconnected ? 'Retry Premium' : 'Sign in';
+    }
+    if (disconnected && accountPill) accountPill.textContent = `@${data.account.username}`;
+    if (disconnected && accountDrawerOpen) setAccountDrawerOpen(false);
 
     const authFeedback = $('premium-auth-feedback');
     if (authFeedback) {
-      authFeedback.textContent = !signedIn && data?.account?.signedIn && data?.linkError
-        ? `Couldn't connect @${data.account.username} to Premium: ${data.linkError}`
-        : '';
+      authFeedback.hidden = !disconnected;
+      authFeedback.textContent = disconnected ? 'You’re signed in to SeedHost. Couldn’t reach Premium. Check your connection and retry.' : '';
     }
 
     const signedOutBox = $('premium-auth-signed-out');
@@ -415,6 +434,9 @@
       } else if (signedIn && sub?.status === 'past_due') {
         checkoutBtn.disabled = true;
         checkoutBtn.textContent = 'Update payment method first';
+      } else if (!signedIn && premiumData?.account?.signedIn) {
+        checkoutBtn.disabled = busy;
+        checkoutBtn.textContent = busy ? 'Connecting…' : 'Retry Premium';
       } else if (!signedIn) {
         checkoutBtn.disabled = busy || !selectedItems.length;
         checkoutBtn.textContent = selectedItems.length

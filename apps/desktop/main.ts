@@ -1754,7 +1754,14 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'premiumStatus':{
           const linkError=await linkPremium();
           const account=await accounts.status().catch(()=>null);
-          return {...await premiumClient.getSubscriptionOrSignedOut(),linkError,account:{signedIn:Boolean(account?.signedIn),username:account?.username??null}};
+          const identity={signedIn:Boolean(account?.signedIn),username:account?.username??null};
+          const info=await premiumClient.getSessionInfo();
+          if(linkError||!account?.signedIn||!account.username||account.username!==info.username){
+            return {account:identity,linkError,signedIn:false,subscription:null,autoSyncOnStop:false,
+              baseUrl:info.baseUrl,catalog:premiumClient.getLocalCatalog(),error:null};
+          }
+          const status=await premiumClient.getSubscriptionOrSignedOut(account.online?()=>accounts.serviceTicket('premium'):undefined);
+          return {...status,linkError,account:identity};
         }
         case 'cloudGroupStatus':{
           // What the owner's "Keep in SeedHost Cloud" card shows. Signed out or no Cloud Sync is a normal answer, not an error.

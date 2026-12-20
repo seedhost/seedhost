@@ -673,10 +673,11 @@
             <div class="premium-header-actions">
               <span id="premium-account-pill" class="badge">Free plan</span>
               <button id="premium-open-agent-btn" type="button" class="button button-small"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Helper</button>
-              <button id="premium-account-toggle-btn" type="button" class="button button-small">Sign in</button>
+              <button id="premium-account-toggle-btn" type="button" class="button button-small" disabled>Connecting…</button>
             </div>
           </header>
 
+          <p id="premium-auth-feedback" class="field-help" role="status" hidden></p>
           <div id="premium-account-panel" class="card premium-account-drawer" hidden>
             <div id="premium-auth-signed-out">
               <div class="premium-drawer-head">
@@ -687,7 +688,6 @@
                 <button id="premium-account-close-btn" type="button" class="icon-button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
               </div>
               <button id="premium-account-signin-btn" type="button" class="button button-primary">Sign in to SeedHost</button>
-              <p id="premium-auth-feedback" class="field-help" role="status"></p>
             </div>
 
             <div id="premium-auth-signed-in" hidden>
