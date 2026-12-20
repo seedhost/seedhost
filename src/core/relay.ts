@@ -6,7 +6,7 @@ import type { Duplex } from 'node:stream';
 import { createIdentity, isVerifiedPeerSocket, listenPeer, readFrame, readInviteFrame, writeInviteFrame, writeFrame, type PeerIdentity } from './peer-transport.js';
 import { OwnershipLedger, canAcceptOffer, type OwnershipState } from './ownership.js';
 import { receiveSnapshot, sendSnapshot } from './transfers.js';
-import { loadManifest, pruneStore, syncDirectory } from './snapshots.js';
+import { loadManifest, pruneStore, syncDirectory, type SnapshotManifest } from './snapshots.js';
 import { durableWriteFile } from './atomic-fs.js';
 import { RELAY_PROTOCOL_VERSION, validHostEndpoint, HOST_CONSOLE_RING_MAX, HOST_CONSOLE_MIN_ASK_MS, HOST_CONSOLE_SIGNAL_MS, sanitizeConsoleLine, validateConsoleCommand, type ConsoleLineEntry, type HostEndpoint, type RelayCustody } from './relay-client.js';
 import { encodeInvite, USERNAME_INVITE_HOURS, type CreatedInvite } from './invites.js';
@@ -72,6 +72,21 @@ export interface RelayOptions {
   hostSessionPingMs?: number;
   /** Silence cutoff for pong-capable host sessions before closing a dead socket (default 90 s). */
   hostSessionSilenceMs?: number;
+  /** Optional durable storage behind this relay's store (SeedHost Cloud): see RelayStorageTier. */
+  storageTier?: RelayStorageTier;
+}
+
+/**
+ * Durable storage behind a relay's local store (SeedHost Cloud keeps groups' worlds in object storage and uses the
+ * server's disk as a cache). Every PC's relay runs without one, unchanged.
+ */
+export interface RelayStorageTier {
+  /** Fast check before a park is accepted: a reason to decline it (the host keeps the world), or null. */
+  admit(storeDir: string, snapshot: SnapshotManifest): Promise<string | null>;
+  /** A park or move committed this revision: copy it to durable storage in the background. Never throws. */
+  committed(storeDir: string, snapshotId: string): void;
+  /** Before a stored revision is sent: restore any files that were evicted. Returns the release callback. */
+  hydrate(storeDir: string, snapshotId: string): Promise<() => void>;
 }
 
 /**
@@ -215,6 +230,7 @@ export class RelayNode {
   private readonly idleReleaseMs: number;
   private readonly hostSessionPingMs: number;
   private readonly hostSessionSilenceMs: number;
+  private readonly storageTier?: RelayStorageTier;
 
   constructor(readonly root: string, readonly identity: PeerIdentity, options: RelayOptions = {}) {
     this.keepRevisions = options.keepRevisions ?? 10;
@@ -225,6 +241,7 @@ export class RelayNode {
     this.hostSessionSilenceMs = options.hostSessionSilenceMs !== undefined && Number.isSafeInteger(options.hostSessionSilenceMs) && options.hostSessionSilenceMs >= this.hostSessionPingMs ? options.hostSessionSilenceMs : Math.max(DEFAULT_HOST_SESSION_SILENCE_MS, this.hostSessionPingMs * 3);
     this.log = options.log ?? ((line) => console.log(line));
     this.vault = options.vault;
+    this.storageTier = options.storageTier;
     const rl = options.consoleCommandRateLimit;
     this.consoleCommandRateLimit = {
       max: rl && Number.isSafeInteger(rl.max) && rl.max >= 1 ? rl.max : 5,
@@ -1319,7 +1336,10 @@ export class RelayNode {
         for (const file of files) for (let at = 0; at < file.data.length; at += HOME_CHUNK_BYTES) {
           await writeFrame(socket, { type: 'relay-home-chunk', data: file.data.subarray(at, at + HOME_CHUNK_BYTES).toString('base64') }, 60_000);
         }
-        if (custody) await sendSnapshot(socket, this.store, custody.snapshotId);
+        if (custody) {
+          const release = await this.storageTier?.hydrate(this.store, custody.snapshotId);
+          try { await sendSnapshot(socket, this.store, custody.snapshotId); } finally { release?.(); }
+        }
         // Large-world uploads may exceed MOVE_CONFIRM_MS: refresh the confirmation window right after transfer completes.
         await this.mutate(async config => {
           if (config.moving?.id === id) config.moving = { ...config.moving, at: Date.now() };
@@ -1898,6 +1918,11 @@ export class RelayNode {
     let parked: { snapshotId: string; replay: boolean } | undefined;
     await receiveSnapshot(socket, source, this.store, async (snapshot, authenticated, offer) => {
       if (!offer) return false;
+      if (this.storageTier) {
+        // Declining (returning false) commits nothing, so the host safely keeps the world.
+        const reason = await this.storageTier.admit(this.store, snapshot);
+        if (reason) { this.log(`Declined park from ${who}: ${reason}`); return false; }
+      }
       // Re-acknowledging an exact durable acceptance is a recovery path, not a new park.
       let replay = false;
       // The membership, lineage and custody decision — including whether an already-accepted offer may be
@@ -1949,6 +1974,7 @@ export class RelayNode {
         return true;
       });
       if (!accepted) return false;
+      this.storageTier?.committed(this.store, snapshot.id);
       await this.recordParkedHistory(snapshot.id, replay, who);
       // Prune outside withRelayLock (so control RPCs never block on prune I/O), but finish before returning the ACK
       // so callers observing the store right after parkAtRelay() see the bounded history deterministically.
@@ -2017,10 +2043,13 @@ export class RelayNode {
       this.pinSnapshot(custody.snapshotId);
       return custody.snapshotId;
     });
+    let release: (() => void) | undefined;
     try {
+      release = await this.storageTier?.hydrate(this.store, snapshotId);
       const result = await sendSnapshot(socket, this.store, snapshotId, undefined, undefined, { protocolVersion });
       this.log(`Sent ${who} a copy of revision ${snapshotId} (${result.filesSent} new file(s)); custody unchanged.`);
     } finally {
+      release?.();
       this.unpinSnapshot(snapshotId);
     }
   }
@@ -2057,8 +2086,12 @@ export class RelayNode {
       throw new Error(`${name}’s PC has the world right now, so it can’t be handed to you yet. A current Seed Hosting hands it back by itself as soon as it isn’t hosting; try again in a moment.`);
     });
     let result;
+    let release: (() => void) | undefined;
     try {
-      try { result = await sendSnapshot(socket, this.store, offer.snapshotId, offer, () => withRelayLock(this.root, async () => {
+      try {
+        // A stored file that can't be restored intact fails here, before anything is sent: the checkout is fenced back.
+        release = await this.storageTier?.hydrate(this.store, offer.snapshotId);
+        result = await sendSnapshot(socket, this.store, offer.snapshotId, offer, () => withRelayLock(this.root, async () => {
         await this.reload(); this.requireMember(target);
         await ledger.markCheckoutAcceptancePossible(offer.id, target);
         this.ownershipCache = undefined;
@@ -2073,6 +2106,7 @@ export class RelayNode {
         throw error;
       }
     } finally {
+      release?.();
       this.unpinSnapshot(offer.snapshotId);
     }
     if (!result.ownershipAccepted) {
