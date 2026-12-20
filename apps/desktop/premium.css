@@ -482,8 +482,7 @@
   margin: 0;
 }
 
-.premium-cta,
-.premium-cta-secondary {
+.premium-cta {
   width: 100%;
   justify-content: center;
 }

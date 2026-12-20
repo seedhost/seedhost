@@ -299,19 +299,29 @@ export class PremiumClient {
   }
 
   async signIn(username: string, password: string, serviceUrl?: string): Promise<PremiumSubscriptionView> {
+    return this.openSession({ username: username.trim().toLowerCase(), password }, username.trim().toLowerCase(), serviceUrl);
+  }
+
+  /** Signs in as the SeedHost account this PC is already signed in to, using a single-use ticket from the directory. */
+  async signInWithTicket(ticket: string): Promise<PremiumSubscriptionView> {
+    return this.openSession({ ticket }, '');
+  }
+
+  private async openSession(credentials: Record<string, string>, username: string, serviceUrl?: string): Promise<PremiumSubscriptionView> {
     const baseUrl = serviceUrl?.trim() ? validatePremiumBaseUrl(serviceUrl) : await this.resolveBaseUrl();
     const prev = await this.readSession();
     const res = await fetch(`${baseUrl}/v1/auth/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ username: username.trim().toLowerCase(), password }),
+      body: JSON.stringify(credentials),
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, any>;
     if (!res.ok) {
       throw new PremiumApiError(String(data?.error ?? 'Could not sign in to SeedHost Premium'), res.status);
     }
     const tokenEnc = this.encodeSecret(String(data.token));
-    const account = String(data.subscription?.username ?? username.trim().toLowerCase());
+    const account = String(data.subscription?.username ?? username);
+    if (!/^[a-z0-9_]{3,24}$/.test(account)) throw new PremiumApiError('SeedHost Premium sent an invalid sign-in reply', 502);
     await this.keepSyncKey(prev);
     const key = await this.loadSyncKey(baseUrl, account);
     await this.writeSession({

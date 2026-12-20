@@ -55,18 +55,19 @@
     accountDrawerOpen = Boolean(open);
     const panel = $('premium-account-panel');
     if (panel) panel.hidden = !accountDrawerOpen;
-    if (accountDrawerOpen && !premiumData?.signedIn) {
-      const userInput = $('premium-username');
-      if (userInput && !userInput.value && typeof api()?.call === 'function') {
-        void api().call('accountStatus').then((acc) => {
-          if (acc?.signedIn && acc.username && !userInput.value) {
-            userInput.value = acc.username;
-            $('premium-password')?.focus();
-          }
-        }).catch(() => undefined);
-      }
-      (userInput?.value ? $('premium-password') : userInput)?.focus();
+  }
+
+  /** Premium follows the SeedHost account. Signed out: open the account sign-in. Signed in but not linked yet: retry the link. */
+  function openSeedHostSignIn() {
+    if (premiumData?.account?.signedIn) {
+      void runPremiumAction(async () => {
+        await refreshPremium();
+        if (!premiumData?.signedIn) throw new Error(premiumData?.linkError || 'Could not connect your SeedHost account to Premium. Try again in a moment.');
+      });
+      return;
     }
+    setAccountDrawerOpen(false);
+    window.dispatchEvent(new CustomEvent('seedhost-open-account'));
   }
 
   function stopStripeSyncPoll() {
@@ -179,8 +180,8 @@
     if (accountPill) {
       if (signedIn && sub) {
         accountPill.textContent = sub.entitlements.active
-          ? `@${sub.username} · ${sub.formattedMonthly}${sub.devMock ? ' (Demo)' : ''}`
-          : `@${sub.username} · Free plan${sub.devMock ? ' (Demo)' : ''}`;
+          ? `@${sub.username} · ${sub.formattedMonthly}`
+          : `@${sub.username} · Free plan`;
         accountPill.className = `badge ${sub.entitlements.active ? 'is-ok' : ''}`;
       } else {
         accountPill.textContent = 'Free plan';
@@ -188,11 +189,15 @@
       }
     }
 
-    const demoBtn = $('premium-demo-btn');
-    if (demoBtn) demoBtn.hidden = signedIn;
-
     const toggleBtn = $('premium-account-toggle-btn');
     if (toggleBtn) toggleBtn.textContent = signedIn ? 'Account & Billing' : 'Sign in';
+
+    const authFeedback = $('premium-auth-feedback');
+    if (authFeedback) {
+      authFeedback.textContent = !signedIn && data?.account?.signedIn && data?.linkError
+        ? `Couldn't connect @${data.account.username} to Premium: ${data.linkError}`
+        : '';
+    }
 
     const signedOutBox = $('premium-auth-signed-out');
     const signedInBox = $('premium-auth-signed-in');
@@ -202,7 +207,7 @@
     if (signedIn && sub) {
       const userLbl = $('premium-signed-in-user');
       if (userLbl) {
-        userLbl.textContent = `@${sub.username}${sub.devMock ? ' · Local Demo Mode' : ''}`;
+        userLbl.textContent = `@${sub.username}`;
       }
       const userDetail = $('premium-signed-in-detail');
       if (userDetail) {
@@ -210,8 +215,6 @@
           ? `Active plan: ${sub.formattedMonthly}. Pick new add-ons below anytime.`
           : 'Signed in on the free plan. Pick any add-on below to activate.';
       }
-      const urlInput = $('premium-service-url');
-      if (urlInput && !urlInput.value) urlInput.value = data.baseUrl || '';
       const autoSyncToggle = $('cloud-sync-auto-toggle');
       if (autoSyncToggle) autoSyncToggle.checked = Boolean(data.autoSyncOnStop);
     }
@@ -361,7 +364,7 @@
         planBadge.textContent = 'Cancels at period end';
         planBadge.className = 'badge is-warn';
       } else if (matchesCurrent) {
-        planBadge.textContent = sub.devMock ? 'Active (Demo)' : 'Current plan';
+        planBadge.textContent = 'Current plan';
         planBadge.className = 'badge is-ok';
       } else if (selectedItems.length) {
         planBadge.textContent = `${selectedItems.length} add-on${selectedItems.length > 1 ? 's' : ''}`;
@@ -403,7 +406,7 @@
       }
     }
 
-    const hasLiveStripeSub = Boolean(signedIn && sub?.hasActiveSubscription && !sub?.devMock);
+    const hasLiveStripeSub = Boolean(signedIn && sub?.hasActiveSubscription);
     const checkoutBtn = $('premium-checkout-btn');
     if (checkoutBtn) {
       if (disputePaused) {
@@ -422,10 +425,6 @@
         checkoutBtn.disabled = busy || disabledBecauseSame || (!selectedItems.length && !sub?.entitlements?.active);
         if (disabledBecauseSame) {
           checkoutBtn.textContent = 'This is your active plan';
-        } else if (sub?.devMock) {
-          checkoutBtn.textContent = selectedItems.length
-            ? `Activate Plan (${fmtUsd(totalCents)}/mo)`
-            : 'Switch Back to Free';
         } else if (hasLiveStripeSub) {
           checkoutBtn.textContent = selectedItems.length
             ? `Update Plan (${fmtUsd(totalCents)}/mo · Prorated)`
@@ -436,12 +435,6 @@
             : 'Select an add-on';
         }
       }
-    }
-
-    const receiptDemoBtn = $('premium-receipt-demo-btn');
-    if (receiptDemoBtn) {
-      receiptDemoBtn.hidden = signedIn;
-      receiptDemoBtn.disabled = busy;
     }
 
     const portalBtn = $('premium-portal-btn');
@@ -907,7 +900,13 @@
     $('premium-subtab-builder')?.addEventListener('click', () => switchSubTab('builder'));
     $('premium-subtab-sync')?.addEventListener('click', () => switchSubTab('sync'));
 
-    $('premium-account-toggle-btn')?.addEventListener('click', () => setAccountDrawerOpen(!accountDrawerOpen));
+    $('premium-account-toggle-btn')?.addEventListener('click', () => {
+      if (premiumData?.signedIn) setAccountDrawerOpen(!accountDrawerOpen);
+      else openSeedHostSignIn();
+    });
+    $('premium-account-signin-btn')?.addEventListener('click', () => openSeedHostSignIn());
+    // Signing in, creating an account or signing out anywhere in the app links or unlinks Premium.
+    window.addEventListener('seedhost-account-changed', () => void refreshPremium());
     $('premium-account-close-btn')?.addEventListener('click', () => setAccountDrawerOpen(false));
 
     for (const pill of document.querySelectorAll('.premium-preset-pill')) {
@@ -920,38 +919,9 @@
       });
     }
 
-    $('premium-signin-form')?.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      const username = $('premium-username')?.value?.trim() || '';
-      const password = $('premium-password')?.value || '';
-      const serviceUrl = $('premium-service-url')?.value?.trim() || undefined;
-      void runPremiumAction(async () => {
-        await api().call('premiumSignIn', { username, password, ...(serviceUrl ? { serviceUrl } : {}) });
-        toast('Signed in to SeedHost Premium!', 'success');
-        setAccountDrawerOpen(false);
-        await refreshPremium();
-      });
-    });
-
-    const startDemo = () => void runPremiumAction(async () => {
-      await api().call('premiumStartDevMock');
-      toast('Demo Mode started — try activating any combination of add-ons!', 'success');
-      setAccountDrawerOpen(false);
-      await refreshPremium();
-    });
-    $('premium-demo-btn')?.addEventListener('click', startDemo);
-    $('premium-receipt-demo-btn')?.addEventListener('click', startDemo);
-
-    $('premium-signout-btn')?.addEventListener('click', () => void runPremiumAction(async () => {
-      await api().call('premiumSignOut');
-      toast('Signed out of SeedHost Premium.', 'info');
-      setAccountDrawerOpen(false);
-      await refreshPremium();
-    }));
-
     $('premium-checkout-btn')?.addEventListener('click', () => {
       if (!premiumData?.signedIn) {
-        setAccountDrawerOpen(true);
+        openSeedHostSignIn();
         return;
       }
       void runPremiumAction(async () => {

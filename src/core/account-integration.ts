@@ -135,6 +135,12 @@ export class AccountIntegration {
       return {configured:true,directoryFingerprint:this.client.endpoint.fingerprint,signedIn:true,online:true,username,detail:'Signed in · '+this.client.endpoint.host};
     });
   }
+  /** A 60-second single-use ticket that lets a SeedHost service (Premium) sign this account in without the password. */
+  async serviceTicket(audience:'premium'):Promise<string>{
+    const reply=await this.call('service-ticket',{audience});
+    if(!reply||Object.keys(reply).sort().join(',')!=='expiresAt,ticket'||typeof reply.ticket!=='string'||!/^[a-f0-9]{64}$/.test(reply.ticket))throw new Error('Invalid account service reply');
+    return reply.ticket;
+  }
   private async call(op:string,p:Record<string,unknown>={}){const s=await this.load();if(!s||!this.client)throw new Error('Sign in first');return this.client.call(op,{token:s.token,...p});}
   private socialObject(value:any,keys:string) {
     if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!==keys)throw new Error('Invalid friendship reply');
