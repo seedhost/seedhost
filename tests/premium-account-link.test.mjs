@@ -23,3 +23,11 @@ test('the app links Premium to the signed-in SeedHost account with a ticket', as
   const accounts = await readFile('apps/desktop/accounts.js', 'utf8');
   assert.match(accounts, /seedhost-open-account/, 'accounts.js opens its sign-in dialog for Premium');
 });
+
+test('signing out of SeedHost tells the Premium tab to refresh', async () => {
+  const accounts = await readFile('apps/desktop/accounts.js', 'utf8');
+  const start = accounts.indexOf("$('account-signout').addEventListener");
+  assert.ok(start > 0);
+  const handler = accounts.slice(start, accounts.indexOf('});});', start));
+  assert.match(handler, /changed\(\)/, 'the sign-out handler must announce seedhost-account-changed');
+});
