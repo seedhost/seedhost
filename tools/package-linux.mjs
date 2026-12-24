@@ -30,13 +30,9 @@ await access(executable);
 const fuses = await flipFuses(executable, SEEDHOST_FUSES);
 console.log('ELECTRON_FUSES=' + JSON.stringify(fuses));
 
-// Wrapper script so Linux desktops (including Hyprland / Omarchy) always find the OS Secret Service.
-const launchScript = `#!/usr/bin/env bash
-set -euo pipefail
-dir="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-# Electron does not detect every Linux Secret Service (e.g. under Hyprland); SeedHost refuses plaintext keys.
-exec "$dir/SeedHost" --password-store=gnome-libsecret "$@"
-`.replace(/\r\n/g, '\n');
+// Wrapper script so Linux desktops (including Hyprland / Omarchy) always find the OS Secret Service, and a system
+// that blocks the app's sandbox (Ubuntu 23.10+) says so.
+const launchScript = (await readFile(path.join(root, 'tools', 'linux-launch.sh'), 'utf8')).replace(/\r\n/g, '\n');
 const launchPath = path.join(directory, 'seedhost-launch.sh');
 await writeFile(launchPath, launchScript, 'utf8');
 await chmod(launchPath, 0o755).catch(() => undefined);

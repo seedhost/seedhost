@@ -365,7 +365,9 @@ async function moveDataLocation():Promise<{started:true}|null>{
       quitAllowed=true;app.relaunch({args:[...baseArgs,...(profileArgument?['--profile-root='+root]:[]),'--location-failed']});app.exit(0);return null;
     }
     app.releaseSingleInstanceLock?.();if(typeof tray!=='undefined'&&tray&&!tray.isDestroyed?.())tray.destroy();
-    quitAllowed=true;app.relaunch({args:[...baseArgs,'--profile-root='+target]});app.exit(0);
+    // The new folder is in the data location file. Only an isolated profile is named on the command line: that also
+    // switches off accounts, friends and Premium.
+    quitAllowed=true;app.relaunch({args:[...baseArgs,...(profileArgument?['--profile-root='+target]:[])]});app.exit(0);
     return {started:true};
   } catch(error) { movingData=false; throw error; }
 }

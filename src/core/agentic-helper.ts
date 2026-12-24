@@ -454,6 +454,31 @@ function parseCurrentXmxMiB(args: string[] | undefined): number | null {
  * - Converts mutating tool calls into approval-first proposals with diff previews, pre-edit backups,
  *   and seamless stop-apply-restart when editing a running server.
  */
+/** The Premium server takes at most 60 messages, the instructions included. */
+const MAX_SENT_MESSAGES = 58;
+
+/**
+ * What of a chat is sent: the instructions, then as many of the newest questions as fit, each with everything it led
+ * to. The API refuses a tool result without its call, so a question is never cut open; one that is too long by itself
+ * loses its oldest checks, each whole.
+ */
+function messagesToSend(conversation: readonly AgentChatMessage[]): AgentChatMessage[] {
+  const [system, ...rest] = conversation as [AgentChatMessage, ...AgentChatMessage[]];
+  let from = rest.length;
+  for (let i = rest.length - 1; i >= 0; i--) {
+    if (rest[i]!.role !== 'user') continue;
+    if (from < rest.length && rest.length - i > MAX_SENT_MESSAGES) break;
+    from = i;
+  }
+  const [question, ...work] = rest.slice(from);
+  while (work.length > MAX_SENT_MESSAGES) {
+    const next = work.findIndex((message, i) => i > 0 && message.role !== 'tool');
+    if (next < 0) break;
+    work.splice(0, next);
+  }
+  return [system, ...(question ? [question] : []), ...work];
+}
+
 export class AgenticHelper {
   private readonly conversation: AgentChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   private readonly uiMessages: AgentUiMessage[] = [];
@@ -547,7 +572,7 @@ export class AgenticHelper {
     // Up to 6 agent turns: read-only diagnostics run automatically; mutating calls stage safe approval cards.
     for (let step = 0; step < 6; step++) {
       const response = await this.premium.chatAgent({
-        messages: this.conversation.slice(-40),
+        messages: messagesToSend(this.conversation),
         tools: AGENT_TOOL_SPECS,
         countTurn: step === 0,
       });
@@ -992,12 +1017,13 @@ export class AgenticHelper {
     }
 
     const wasRunning = server.state === 'running';
-    let restarted = false;
+    let restarted = false, stopped = false, applied = false;
 
     try {
       if (proposal.requiresStoppedServer && server.state !== 'offline' && server.state !== 'failed') {
         if (options.stopAndRestartIfRunning && wasRunning) {
           await this.app.stopServer();
+          stopped = true;
         } else {
           throw new Error('Server is currently running — click "Stop, Apply & Restart" or stop the server first.');
         }
@@ -1134,6 +1160,7 @@ export class AgenticHelper {
           throw new Error(`Unsupported proposal tool: ${proposal.tool}`);
       }
 
+      applied = true;
       if (wasRunning && options.stopAndRestartIfRunning && proposal.requiresStoppedServer && proposal.tool !== 'wipe_rust_map') {
         await this.app.startServer(true);
         restarted = true;
@@ -1145,6 +1172,11 @@ export class AgenticHelper {
     } catch (error) {
       proposal.status = 'failed';
       proposal.resultMessage = String((error as Error).message);
+      if (stopped && applied) proposal.resultMessage = `The change was made, but the server didn’t start again: ${proposal.resultMessage}`;
+      else if (stopped) {
+        // It was stopped only for this change, so it doesn't stay off because the change failed.
+        proposal.resultMessage += await this.app.startServer(true).then(() => ' Nothing was changed, and the server is running again.', (again) => ` The server is stopped: ${String((again as Error).message)}`);
+      }
     }
     return proposal;
   }
