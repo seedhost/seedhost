@@ -285,6 +285,9 @@ body.is-splashing .activity { visibility: hidden; }
 .backup-policy-bar { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--well); }
 .backup-policy-group { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
 .backup-policy-field { display: inline-flex !important; align-items: center; gap: 8px; margin: 0 !important; color: var(--muted); font-size: var(--fs-small); font-weight: 600; }
+.backup-live-field { display: inline-flex !important; align-items: center; gap: 8px; margin: 0 !important; font-size: var(--fs-small); font-weight: 600; }
+.backup-live-field[hidden] { display: none !important; }
+.backup-live-field input { flex: none; margin: 0 !important; }
 .backup-policy-field select { width: auto; min-width: 190px; padding: 6px 10px; font-size: var(--fs-small); }
 .backup-mirror-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .backup-mirror-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }
