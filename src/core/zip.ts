@@ -17,8 +17,28 @@ export interface ZipEntry {
   expected?: { size: number; hash: string };
 }
 
-const MAX_ENTRY_BYTES = 1024 ** 3;
-const MAX_ARCHIVE_BYTES = 4 * 1024 ** 3 - 1; // no Zip64: every offset must fit in 32 bits
+const MAX_ENTRIES = 250_000; // What the importer accepts.
+/** Sizes and offsets from here on do not fit the classic format and are written as Zip64. */
+const ZIP64_AT = 0xffffffff;
+/** Larger files are copied in pieces, uncompressed, instead of being held in memory. */
+const STREAM_AT = 256 * 1024 ** 2;
+
+export interface WriteZipOptions {
+  /** Refuse to write a larger archive. */
+  maxArchiveBytes?: number;
+  /** Lower thresholds, for tests. */
+  zip64At?: number;
+  streamAt?: number;
+}
+
+const zip64Extra = (values: number[]): Buffer => {
+  if (!values.length) return Buffer.alloc(0);
+  const extra = Buffer.alloc(4 + values.length * 8);
+  extra.writeUInt16LE(0x0001, 0);
+  extra.writeUInt16LE(values.length * 8, 2);
+  values.forEach((value, index) => extra.writeBigUInt64LE(BigInt(value), 4 + index * 8));
+  return extra;
+};
 
 function dosDateTime(date: Date): { time: number; day: number } {
   const year = Math.max(1980, date.getFullYear());
@@ -29,11 +49,12 @@ function dosDateTime(date: Date): { time: number; day: number } {
 }
 
 /**
- * Write a standard deflate ZIP (UTF-8 names, no Zip64) through a temporary file that is renamed into place only
+ * Write a standard deflate ZIP (UTF-8 names; Zip64 only where the classic format has no room) through a temporary file that is renamed into place only
  * after it is complete and flushed, so an interrupted export never leaves a truncated archive at `destination`.
  */
-export async function writeZip(destination: string, entries: ZipEntry[]): Promise<{ bytes: number }> {
-  if (!entries.length || entries.length > 65535) throw new Error('A zip needs 1–65,535 entries');
+export async function writeZip(destination: string, entries: ZipEntry[], options: WriteZipOptions = {}): Promise<{ bytes: number }> {
+  if (!entries.length || entries.length > MAX_ENTRIES) throw new Error('A zip needs 1–250,000 entries');
+  const zip64At = options.zip64At ?? ZIP64_AT, streamAt = options.streamAt ?? STREAM_AT, maxArchiveBytes = options.maxArchiveBytes ?? Infinity;
   const names = new Set<string>();
   for (const entry of entries) {
     if (!entry.name || entry.name.startsWith('/') || entry.name.includes('\\') || entry.name.split('/').some((part) => part === '..' || part === '')) {
@@ -52,7 +73,7 @@ export async function writeZip(destination: string, entries: ZipEntry[]): Promis
     // `FileHandle.write` may legally complete short (quota, antivirus filter, network volume). Advance by the bytes
     // actually written and fail loudly, so a truncated archive is never renamed into place and reported as success.
     const write = async (buffer: Buffer) => {
-      if (offset + buffer.length > MAX_ARCHIVE_BYTES) throw new Error('Client pack exceeds the 4 GiB zip limit');
+      if (offset + buffer.length > maxArchiveBytes) throw new Error('The archive is larger than allowed');
       digest?.update(buffer);
       let written = 0;
       while (written < buffer.length) {
@@ -63,70 +84,107 @@ export async function writeZip(destination: string, entries: ZipEntry[]): Promis
       offset += written;
     };
     for (const entry of entries) {
-      let data: Buffer, modified: Date;
+      let data: Buffer | null = null, large: { size: number; checksum: number } | null = null, modified: Date;
       if (entry.file !== undefined) {
         const info = entry.expected ? await lstat(entry.file) : await stat(entry.file);
         if (entry.expected && (!info.isFile() || info.size !== entry.expected.size)) {
           throw new Error(`Backup integrity check failed for ${entry.name}`);
         }
-        if (info.size > MAX_ENTRY_BYTES) throw new Error(`${entry.name} is larger than 1 GiB`);
         const input = await open(entry.file, entry.expected ? constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) : 'r');
-        try { data = await input.readFile(); } finally { await input.close(); }
-        if (data.length !== info.size) throw new Error(`${entry.name} changed while it was being packed`);
+        try {
+          if (info.size > streamAt) {
+            // The header comes first and holds the checksum, so the file is read once for that and once to be copied.
+            const hash = createHash('sha256');
+            let size = 0, checksum = 0;
+            for await (const chunk of input.createReadStream({ start: 0, autoClose: false })) { size += (chunk as Buffer).length; checksum = crc32(chunk as Buffer, checksum); hash.update(chunk as Buffer); }
+            if (size !== info.size) throw new Error(`${entry.name} changed while it was being packed`);
+            if (entry.expected && hash.digest('hex') !== entry.expected.hash) throw new Error(`Backup integrity check failed for ${entry.name}`);
+            large = { size, checksum: checksum >>> 0 };
+          } else data = await input.readFile();
+        } finally { await input.close(); }
+        if (data && data.length !== info.size) throw new Error(`${entry.name} changed while it was being packed`);
         modified = info.mtime;
       } else {
         data = entry.data!;
         modified = new Date();
       }
-      if (entry.expected && (data.length !== entry.expected.size || createHash('sha256').update(data).digest('hex') !== entry.expected.hash)) {
+      if (data && entry.expected && (data.length !== entry.expected.size || createHash('sha256').update(data).digest('hex') !== entry.expected.hash)) {
         throw new Error(`Backup integrity check failed for ${entry.name}`);
       }
-      const compressed = await deflateRawAsync(data, { level: 6 });
-      const stored = compressed.length >= data.length;
-      const body = stored ? data : compressed;
-      const method = stored ? 0 : 8;
-      const checksum = crc32(data) >>> 0;
+      const compressed = data ? await deflateRawAsync(data, { level: 6 }) : null;
+      const body = data && compressed ? (compressed.length >= data.length ? data : compressed) : null;
+      const method = body && body === compressed ? 8 : 0;
+      const checksum = large ? large.checksum : crc32(data!) >>> 0;
+      const size = large ? large.size : data!.length, packedSize = body ? body.length : size;
+      const bigSize = size >= zip64At || packedSize >= zip64At;
+      const localExtra = zip64Extra(bigSize ? [size, packedSize] : []);
       const name = Buffer.from(entry.name, 'utf8');
       const { time, day } = dosDateTime(modified);
       const local = Buffer.alloc(30);
       local.writeUInt32LE(0x04034b50, 0);
-      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(bigSize ? 45 : 20, 4);
       local.writeUInt16LE(0x0800, 6); // UTF-8 names
       local.writeUInt16LE(method, 8);
       local.writeUInt16LE(time, 10);
       local.writeUInt16LE(day, 12);
       local.writeUInt32LE(checksum, 14);
-      local.writeUInt32LE(body.length, 18);
-      local.writeUInt32LE(data.length, 22);
+      local.writeUInt32LE(bigSize ? ZIP64_AT : packedSize, 18);
+      local.writeUInt32LE(bigSize ? ZIP64_AT : size, 22);
       local.writeUInt16LE(name.length, 26);
-      local.writeUInt16LE(0, 28);
+      local.writeUInt16LE(localExtra.length, 28);
       const headerOffset = offset;
-      await write(Buffer.concat([local, name]));
-      await write(body);
+      await write(Buffer.concat([local, name, localExtra]));
+      if (body) await write(body);
+      else {
+        const input = await open(entry.file!, entry.expected ? constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) : 'r');
+        let copied = 0, again = 0;
+        try { for await (const chunk of input.createReadStream({ start: 0, autoClose: false })) { copied += (chunk as Buffer).length; again = crc32(chunk as Buffer, again); await write(chunk as Buffer); } }
+        finally { await input.close(); }
+        if (copied !== size || again >>> 0 !== checksum) throw new Error(`${entry.name} changed while it was being packed`);
+      }
+      const bigOffset = headerOffset >= zip64At;
+      const extra = zip64Extra([...(bigSize ? [size, packedSize] : []), ...(bigOffset ? [headerOffset] : [])]);
       const record = Buffer.alloc(46);
       record.writeUInt32LE(0x02014b50, 0);
-      record.writeUInt16LE(20, 4);
-      record.writeUInt16LE(20, 6);
+      record.writeUInt16LE(extra.length ? 45 : 20, 4);
+      record.writeUInt16LE(extra.length ? 45 : 20, 6);
       record.writeUInt16LE(0x0800, 8);
       record.writeUInt16LE(method, 10);
       record.writeUInt16LE(time, 12);
       record.writeUInt16LE(day, 14);
       record.writeUInt32LE(checksum, 16);
-      record.writeUInt32LE(body.length, 20);
-      record.writeUInt32LE(data.length, 24);
+      record.writeUInt32LE(bigSize ? ZIP64_AT : packedSize, 20);
+      record.writeUInt32LE(bigSize ? ZIP64_AT : size, 24);
       record.writeUInt16LE(name.length, 28);
-      record.writeUInt32LE(headerOffset, 42);
-      central.push(record, name);
+      record.writeUInt16LE(extra.length, 30);
+      record.writeUInt32LE(bigOffset ? ZIP64_AT : headerOffset, 42);
+      central.push(record, name, extra);
     }
     const directory = Buffer.concat(central);
     const directoryOffset = offset;
     await write(directory);
+    const zip64 = entries.length >= 0xffff || directory.length >= zip64At || directoryOffset >= zip64At;
+    if (zip64) {
+      const at = offset, record = Buffer.alloc(56), locator = Buffer.alloc(20);
+      record.writeUInt32LE(0x06064b50, 0);
+      record.writeBigUInt64LE(44n, 4);
+      record.writeUInt16LE(45, 12);
+      record.writeUInt16LE(45, 14);
+      record.writeBigUInt64LE(BigInt(entries.length), 24);
+      record.writeBigUInt64LE(BigInt(entries.length), 32);
+      record.writeBigUInt64LE(BigInt(directory.length), 40);
+      record.writeBigUInt64LE(BigInt(directoryOffset), 48);
+      locator.writeUInt32LE(0x07064b50, 0);
+      locator.writeBigUInt64LE(BigInt(at), 8);
+      locator.writeUInt32LE(1, 16);
+      await write(Buffer.concat([record, locator]));
+    }
     const end = Buffer.alloc(22);
     end.writeUInt32LE(0x06054b50, 0);
-    end.writeUInt16LE(entries.length, 8);
-    end.writeUInt16LE(entries.length, 10);
-    end.writeUInt32LE(directory.length, 12);
-    end.writeUInt32LE(directoryOffset, 16);
+    end.writeUInt16LE(zip64 ? 0xffff : entries.length, 8);
+    end.writeUInt16LE(zip64 ? 0xffff : entries.length, 10);
+    end.writeUInt32LE(zip64 ? ZIP64_AT : directory.length, 12);
+    end.writeUInt32LE(zip64 ? ZIP64_AT : directoryOffset, 16);
     await write(end);
     await handle.sync();
     await handle.close();
@@ -263,7 +321,7 @@ export async function readZip(archivePath: string, options: ReadZipOptions = {})
     const compressed = buf.subarray(dataStart, dataEnd);
     let data: Buffer;
     if (method === 0) {
-      data = Buffer.from(compressed);
+      data = compressed; // A view: big modpacks store jars uncompressed, and a copy would double the memory.
     } else if (method === 8) {
       const bound = Math.min(uncompressedSize, maxEntryBytes);
       data = inflateRawSync(compressed, { maxOutputLength: Math.max(1, bound) });

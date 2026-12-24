@@ -67,6 +67,14 @@ function sanitizeSingleLine(value: string, maxLen = 512): string {
   return trimmed;
 }
 
+/** A player's display name for an admin command: only a label, so any name is made to fit instead of being refused. */
+function playerLabel(name: unknown, fallback: string): string {
+  const clean = String(name ?? '').replace(/[\ud800-\udfff]/gu, ' ').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  let label = '';
+  for (const char of clean) { if (Buffer.byteLength(label + char) > 64) break; label += char; }
+  return label.trim() || fallback;
+}
+
 function quoteRustArg(value: string): string {
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
@@ -283,7 +291,7 @@ export class RustWebRconClient extends EventEmitter {
   async ban(steamId: string, name = 'Player', reason = 'Banned by admin'): Promise<string> {
     const id = sanitizeSingleLine(steamId, 32);
     if (!STEAM_ID_64.test(id)) throw new Error('Rust ban requires a 17-digit SteamID64');
-    return this.command(`banid ${id} ${quoteRustArg(sanitizeSingleLine(name, 64))} ${quoteRustArg(sanitizeSingleLine(reason, 200))}`);
+    return this.command(`banid ${id} ${quoteRustArg(playerLabel(name, 'Player'))} ${quoteRustArg(sanitizeSingleLine(reason, 200))}`);
   }
 
   async unban(steamId: string): Promise<string> {
@@ -295,7 +303,7 @@ export class RustWebRconClient extends EventEmitter {
   async setOwner(steamId: string, name = 'Admin'): Promise<string> {
     const id = sanitizeSingleLine(steamId, 32);
     if (!STEAM_ID_64.test(id)) throw new Error('Rust ownerid requires a 17-digit SteamID64');
-    const out = await this.command(`ownerid ${id} ${quoteRustArg(sanitizeSingleLine(name, 64))}`);
+    const out = await this.command(`ownerid ${id} ${quoteRustArg(playerLabel(name, 'Admin'))}`);
     await this.command('server.writecfg').catch(() => undefined);
     return out;
   }
@@ -303,7 +311,7 @@ export class RustWebRconClient extends EventEmitter {
   async setModerator(steamId: string, name = 'Moderator'): Promise<string> {
     const id = sanitizeSingleLine(steamId, 32);
     if (!STEAM_ID_64.test(id)) throw new Error('Rust moderatorid requires a 17-digit SteamID64');
-    const out = await this.command(`moderatorid ${id} ${quoteRustArg(sanitizeSingleLine(name, 64))}`);
+    const out = await this.command(`moderatorid ${id} ${quoteRustArg(playerLabel(name, 'Moderator'))}`);
     await this.command('server.writecfg').catch(() => undefined);
     return out;
   }

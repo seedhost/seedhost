@@ -26,12 +26,14 @@ const ALLOWED_MRPACK_HOSTS = new Set([
   'github.com',
   'raw.githubusercontent.com',
   'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com', // Where github.com sends release downloads.
+  'gitlab.com',
   'edge.forgecdn.net',
   'mediafilez.forgecdn.net',
 ]);
 const MAX_PACK_FILES = 1000;
 const MAX_PACK_TOTAL_BYTES = 2 * 1024 ** 3;
-const MAX_SINGLE_FILE_BYTES = 256 * 1024 ** 2;
+const MAX_SINGLE_FILE_BYTES = 512 * 1024 ** 2;
 const DOWNLOAD_CONCURRENCY = 6;
 
 export interface MrpackFileEntry {
@@ -97,7 +99,7 @@ function isReservedControlFile(relativePath: string): boolean {
     || lower.startsWith('.seedhost-');
 }
 
-function isAllowedMrpackUrl(url: URL, allowedTestOrigin?: string): boolean {
+export function isAllowedMrpackUrl(url: URL, allowedTestOrigin?: string): boolean {
   if (allowedTestOrigin && url.origin === allowedTestOrigin) return true;
   return url.protocol === 'https:'
     && url.port === ''
@@ -135,7 +137,7 @@ export async function parseMrpackArchive(mrpackPath: string): Promise<ParsedMrpa
   if (typeof mrpackPath !== 'string' || !path.isAbsolute(mrpackPath) || !/\.mrpack$/i.test(mrpackPath)) {
     throw new Error('Choose an absolute .mrpack file');
   }
-  const entries = await readZip(mrpackPath, { maxEntries: 4096, maxEntryBytes: 64 * 1024 * 1024, maxTotalBytes: 256 * 1024 * 1024 });
+  const entries = await readZip(mrpackPath, { maxEntries: 32_768, maxEntryBytes: 512 * 1024 ** 2, maxTotalBytes: 1024 ** 3, maxArchiveBytes: 512 * 1024 ** 2 });
   const indexEntry = entries.find((e) => e.name === 'modrinth.index.json');
   if (!indexEntry) throw new Error('Invalid .mrpack archive: missing modrinth.index.json');
   let rawIndex: Record<string, unknown>;
@@ -247,8 +249,8 @@ async function downloadVerifiedMrpackFile(
       if (signal?.aborted) throw signal.reason ?? new Error('Download cancelled');
       temp = `${destination}.${randomUUID()}.tmp`;
       const result = await streamDownloadToFile(url, temp, {
-        maxBytes: Math.min(entry.fileSize, MAX_SINGLE_FILE_BYTES),
-        expectedSize: entry.fileSize,
+        // Published packs list sizes that are a few bytes off; the checksum decides whether this is the right file.
+        maxBytes: MAX_SINGLE_FILE_BYTES,
         stallMs: 30_000,
         retries: 2,
         signal,
@@ -265,8 +267,7 @@ async function downloadVerifiedMrpackFile(
         },
       });
       if (signal?.aborted) throw signal.reason ?? new Error('Download cancelled');
-      if (result.bytes !== entry.fileSize
-          || (entry.hashes.sha512 && result.hashes.sha512 !== entry.hashes.sha512)
+      if ((entry.hashes.sha512 && result.hashes.sha512 !== entry.hashes.sha512)
           || (entry.hashes.sha1 && result.hashes.sha1 !== entry.hashes.sha1)) {
         throw new Error(`Checksum mismatch for ${entry.path}`);
       }
@@ -437,12 +438,12 @@ export async function exportClientMrpack(
   const clientEntries = await indexedMods(serverDir, 'client', index, undefined, loader);
   const serverEntries = await indexedMods(serverDir, 'server', index, undefined, loader);
   // Collect unique jars: client-pack entries take precedence over server entries of the same filename.
-  const combined = new Map<string, { name: string; filePath: string; source?: { versionId: string; sha512: string } }>();
+  const combined = new Map<string, { name: string; filePath: string; source?: { versionId: string; projectId?: string; sha512: string } }>();
   for (const entry of serverEntries) {
     combined.set(entry.name.toLowerCase(), {
       name: entry.name,
       filePath: path.join(modsDirectory(serverDir, 'server', loader), entry.name),
-      source: entry.source ? { versionId: entry.source.versionId, sha512: entry.source.sha512 } : undefined,
+      source: entry.source ? { versionId: entry.source.versionId, projectId: entry.source.projectId, sha512: entry.source.sha512 } : undefined,
     });
   }
   for (const entry of clientEntries) {
@@ -456,6 +457,10 @@ export async function exportClientMrpack(
     throw new Error('There are no client or server mods to export into a .mrpack');
   }
 
+  // What Modrinth says players need. Mods the owner put in the client pack themselves stay required.
+  const projectIds = [...combined.values()].flatMap((mod) => mod.source?.projectId ?? []);
+  const sides = options.client && projectIds.length ? await options.client.clientSides(projectIds).catch(() => null) : null;
+
   const indexFiles: Array<{ path: string; hashes: { sha1: string; sha512: string }; env: { client: string; server: string }; downloads: string[]; fileSize: number }> = [];
   const zipEntries: ZipEntry[] = [];
   let remoteMods = 0;
@@ -463,6 +468,7 @@ export async function exportClientMrpack(
 
   for (const mod of combined.values()) {
     const hashes = await fileHashes(mod.filePath);
+    const clientSide = (mod.source?.projectId && sides?.get(mod.source.projectId)) || 'required';
     let remoteUrl: string | null = null;
     if (options.client && mod.source?.versionId) {
       try {
@@ -474,13 +480,13 @@ export async function exportClientMrpack(
       indexFiles.push({
         path: `mods/${mod.name}`,
         hashes: { sha1: hashes.sha1, sha512: hashes.sha512 },
-        env: { client: 'required', server: 'optional' },
+        env: { client: clientSide, server: 'optional' },
         downloads: [remoteUrl],
         fileSize: hashes.size,
       });
       remoteMods++;
     } else {
-      zipEntries.push({ name: `overrides/mods/${mod.name}`, file: mod.filePath });
+      zipEntries.push({ name: `${clientSide === 'unsupported' ? 'server-overrides' : 'overrides'}/mods/${mod.name}`, file: mod.filePath });
       overrideMods++;
     }
   }

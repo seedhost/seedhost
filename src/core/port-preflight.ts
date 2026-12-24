@@ -62,7 +62,9 @@ export async function preflightMinecraftPort(serverDir: string): Promise<void> {
   const port = Number(raw);
   const probeHost = (host: string): Promise<void> => new Promise<void>((resolve, reject) => {
     const probe = createServer();
-    probe.once('error', error => reject(new Error(`Minecraft bind port ${raw} is unavailable; stop the conflicting service yourself or explicitly edit this server configuration.`, { cause: error })));
+    probe.once('error', error => reject((error as NodeJS.ErrnoException).code === 'EADDRNOTAVAIL' && host === scope
+      ? new Error(`This PC doesn’t have the address ${host} any more, so the server can’t start on it. Clear “server-ip” in this world’s server.properties (Settings → Storage → Open folder), then press Start again.`, { cause: error })
+      : new Error(`Minecraft bind port ${raw} is unavailable; stop the conflicting service yourself or explicitly edit this server configuration.`, { cause: error })));
     probe.listen({ port, host, exclusive: true }, () => {
       probe.close(error => error ? reject(error) : resolve());
     });

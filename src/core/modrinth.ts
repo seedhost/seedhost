@@ -4,14 +4,14 @@ import { copyFile, link, lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { fetchWithRetry, streamDownloadToFile } from './download-stream.js';
 import { isModName } from './mods.js';
 import path from 'node:path';
+import { NO_HARD_LINK_CODES } from './atomic-fs.js';
 
-const LINK_FALLBACK_CODES = new Set(['EPERM', 'ENOTSUP', 'EXDEV', 'EACCES']);
 async function publishExclusive(from: string, to: string): Promise<void> {
   try {
     await link(from, to);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? '';
-    if (!LINK_FALLBACK_CODES.has(code)) throw error;
+    if (!NO_HARD_LINK_CODES.has(code)) throw error;
     await copyFile(from, to, constants.COPYFILE_EXCL);
   }
 }
@@ -406,6 +406,20 @@ export class ModrinthClient {
     return out;
   }
 
+  /** Whether players need each project ("required", "optional", "unsupported"); a project Modrinth is unsure of is left out. */
+  async clientSides(ids: string[]): Promise<Map<string, 'required' | 'optional' | 'unsupported'>> {
+    const wanted = [...new Set(ids)].filter(isProjectKey), sides = new Map<string, 'required' | 'optional' | 'unsupported'>();
+    for (let i = 0; i < wanted.length; i += 100) {
+      const value = await this.json(`/projects?ids=${encodeURIComponent(JSON.stringify(wanted.slice(i, i + 100)))}`);
+      if (!Array.isArray(value)) throw new Error('Modrinth returned an unexpected project list');
+      for (const project of value as Record<string, unknown>[]) {
+        const side = project?.client_side;
+        if (isProjectKey(project?.id) && (side === 'required' || side === 'optional' || side === 'unsupported')) sides.set(project.id, side);
+      }
+    }
+    return sides;
+  }
+
   async version(id: string): Promise<ModVersion> {
     if (!isProjectKey(id)) throw new Error('Invalid Modrinth version id');
     return parseVersion(await this.json(`/version/${encodeURIComponent(id)}`) as Record<string, unknown>);
@@ -469,8 +483,9 @@ export class ModrinthClient {
     const files = (chosen.files as Record<string, unknown>[]).filter((f) => /\.mrpack$/i.test(String(f.filename)));
     const raw = files.find((f) => f.primary === true) ?? files[0]!;
     const hashes = raw.hashes as Record<string, unknown> | undefined;
-    const filename = String(raw.filename);
-    if (!/^[A-Za-z0-9._+-]{1,180}\.mrpack$/i.test(filename) || filename.includes('..') || typeof raw.url !== 'string' || !isSha512(hashes?.sha512) || !Number.isSafeInteger(raw.size) || (raw.size as number) < 22 || (raw.size as number) > MAX_DOWNLOAD_BYTES) {
+    // Authors name packs freely ("Better MC [FORGE] 1.20.1 v59.mrpack"); the name is only shown, and the download gets a fixed name of its own.
+    const filename = String(raw.filename).slice(-255);
+    if (typeof raw.url !== 'string' || !isSha512(hashes?.sha512) || !Number.isSafeInteger(raw.size) || (raw.size as number) < 22 || (raw.size as number) > MAX_DOWNLOAD_BYTES) {
       throw new Error('Modrinth returned a modpack without a verifiable .mrpack file');
     }
     return {
@@ -483,7 +498,7 @@ export class ModrinthClient {
 
   /** Download a verified .mrpack from Modrinth CDN into `directory`. */
   async downloadMrpack(file: ModVersionFile, directory: string): Promise<string> {
-    if (!file || !/^[A-Za-z0-9._+-]{1,180}\.mrpack$/i.test(file.filename) || file.filename.includes('..')) throw new Error('Unsafe .mrpack filename');
+    if (!file || typeof file.filename !== 'string' || !/\.mrpack$/i.test(file.filename)) throw new Error('Choose a .mrpack file');
     if (typeof file.url !== 'string' || file.url.length > 4096 || !isSha512(file.sha512) || !Number.isSafeInteger(file.size) || file.size < 22 || file.size > MAX_DOWNLOAD_BYTES) {
       throw new Error('Invalid .mrpack file metadata');
     }
@@ -521,7 +536,7 @@ export class ModrinthClient {
       if (result.bytes !== file.size || result.hashes.sha512 !== file.sha512) {
         throw new Error(`${file.filename} failed its SHA-512 integrity check and was discarded`);
       }
-      const verified = path.join(directory, file.filename);
+      const verified = path.join(directory, 'modpack.mrpack');
       await publishExclusive(temporary, verified);
       return verified;
     } finally {

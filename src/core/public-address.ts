@@ -54,7 +54,7 @@ const hexKey = (v: unknown): v is string => typeof v === 'string' && /^[a-fA-F0-
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export type PublicState = 'off' | 'unsupported' | 'downloading' | 'approve' | 'starting' | 'creating' | 'pending' | 'reserved' | 'reachable' | 'error';
-export type PublicReadiness = 'off' | 'checking' | 'reserved' | 'verified' | 'missing-binding' | 'route-changed' | 'dns-failure' | 'provider-failure' | 'agent-failure' | 'game-failure';
+export type PublicReadiness = 'off' | 'checking' | 'reserved' | 'verified' | 'missing-binding' | 'route-changed' | 'disabled' | 'dns-failure' | 'provider-failure' | 'agent-failure' | 'game-failure';
 export type PublicRepairAction = 'review-provider-binding' | 'approve-new-agent' | 'provider-api-required';
 export interface PublicStatus { state: PublicState; /** The server's own playit name (shown with a status, even before it is verified). */ address: string | null; detail: string; approveUrl: string | null; joinAddress?: string | null; reservedAddress?: string | null; verifiedAt?: number | null; readiness?: PublicReadiness; repairAction?: PublicRepairAction | null;
   /** The tunnel's numeric endpoint (ip:port) from playit; works before the name's DNS record has spread. */ numericAddress?: string | null;
@@ -285,6 +285,12 @@ export class PublicAddress {
   private lastAddress: string | null = null;
   private lastDirect: DirectEndpoint | null = null;
   private lastTunnelReady = false;
+  /** When playit first said the agent is offline (0 = it isn't), and how often it was asked since. */
+  private offlineSince = 0;
+  private offlineChecks = 0;
+  /** The current error came from a tunnel list, so the next look may find that it has passed. */
+  private recheck = false;
+  private moveTunnel = false;
   private cachedAgentId: string | null = null;
 
   constructor(root: string, private readonly deps: PublicAddressDeps) { this.dir = path.join(root, 'public-address'); }
@@ -416,12 +422,16 @@ export class PublicAddress {
     return this.deps.vault.decrypt(Buffer.from(saved.encryptedKey, 'base64'));
   }
 
-  /** Starts (or resumes) the one-click flow in the background; the UI polls status(). */
-  async enable(): Promise<PublicStatus> {
+  /**
+   * Starts (or resumes) the one-click flow in the background; the UI polls status(). `moveTunnel`: the person asked for
+   * it, so this world's own tunnel may follow the world to its new Minecraft port.
+   */
+  async enable(options: { moveTunnel?: boolean } = {}): Promise<PublicStatus> {
     if (!this.binary) { this.progress = { state: 'unsupported', address: null, detail: 'Automatic public addresses aren’t available on this kind of computer yet. Use playit.gg’s own app instead.', approveUrl: null }; return this.status(); }
     if (this.deps.target() === null) throw new Error('Create or join a world first, so the address has something to point at.');
-    if (this.running) return this.status();
-    this.cancelled = false;
+    if (this.running && this.progress.state !== 'error') return this.status();
+    this.cancelled = false; this.recheck = false; this.moveTunnel = options.moveTunnel === true;
+    this.restarts = []; this.offlineSince = 0; this.offlineChecks = 0;
     const epoch = ++this.epoch;
     const saved = await this.read();
     this.guard(epoch);
@@ -451,6 +461,7 @@ export class PublicAddress {
   retryableFailure = false;
   private fail(error: unknown): void {
     this.stopFastProbe();
+    this.recheck = false;
     if (this.cancelled) return;
     const message = String((error as Error)?.message ?? error);
     this.retryableFailure = !(error instanceof PlayitApiRefusal) && !(error instanceof BindingFailure) && !/port|conflict|changed|damaged|declined|timed out|reserv/i.test(message);
@@ -692,13 +703,38 @@ export class PublicAddress {
     }
   }
 
+  /** Point this world's own tunnel at its new port. One that no longer goes where it was left was changed by someone else. */
+  private async moveOwnTunnel(key: string, saved: Saved, target: { host: string; port: number }, tunnels: any[], epoch: number): Promise<any[]> {
+    const own = tunnels.find((t: any) => t.id === saved.tunnelId);
+    if (own && this.matches(own, saved.agentId, target)) return tunnels; // An earlier move that was not recorded.
+    if (!own || !this.matches(own, saved.agentId, saved.target!)) throw new BindingFailure('The saved playit tunnel is missing or its route changed, so it was not moved to the new Minecraft port. Review it in your playit account.', own ? 'route-changed' : 'missing-binding', 'review-provider-binding');
+    await this.deps.api(key, '/tunnels/update', { tunnel_id: saved.tunnelId, local_ip: target.host, local_port: target.port, agent_id: saved.agentId, enabled: true });
+    this.guard(epoch);
+    const deadline = Date.now() + (this.deps.createVisibleMs ?? 60_000);
+    for (let attempt = 0; ; attempt++) {
+      const listed = await this.listTunnels(key);
+      this.guard(epoch);
+      if (listed.some((t: any) => t.id === saved.tunnelId && this.matches(t, saved.agentId, target))) return listed;
+      if (Date.now() >= deadline) throw new Error('playit has not moved this world’s address to the new Minecraft port yet. Press Try again in a minute.');
+      await sleep(Math.max(1, Math.min(pollDelayMs(this.deps.pollMs, attempt), deadline - Date.now())));
+      this.guard(epoch);
+    }
+  }
+
   private async ensureTunnel(key: string, saved: Saved, epoch: number): Promise<any> {
     await this.deps.validateTarget?.(); this.guard(epoch);
     const target = this.deps.target();
     if (target === null) throw new Error('There is no world to point the address at right now');
-    if (saved.target && (saved.target.host !== target.host || saved.target.port !== target.port)) throw new Error('The saved public binding targets a different Minecraft port. It was not rebound.');
-    const tunnels = await this.listTunnels(key);
+    const moved = saved.target && (saved.target.host !== target.host || saved.target.port !== target.port);
+    if (moved && !(this.moveTunnel && saved.tunnelId && saved.target!.host === target.host)) throw new Error('The saved public binding targets a different Minecraft port. It was not rebound.');
+    let tunnels = await this.listTunnels(key);
     this.guard(epoch);
+    if (moved) {
+      tunnels = await this.moveOwnTunnel(key, saved, target, tunnels, epoch);
+      saved = { ...saved, target };
+      await this.write(saved, epoch);
+      this.guard(epoch);
+    }
     let tunnel = saved.tunnelId ? tunnels.find((t: any) => t.id === saved.tunnelId && this.matches(t, saved.agentId, target)) : undefined;
     if (saved.tunnelId && !tunnel) throw new BindingFailure('The saved playit tunnel is missing or its route changed. It was not replaced or rebound. Review the exact saved tunnel in playit; automatic replacement requires a provider identity and absence proof API.', tunnels.some((t:any)=>t.id===saved.tunnelId) ? 'route-changed' : 'missing-binding', 'provider-api-required');
     if (!tunnel && saved.tunnelName) {
@@ -804,11 +840,11 @@ export class PublicAddress {
   async refresh(force = false, prefetchedTunnel?: any): Promise<PublicStatus> {
     const cooldown = this.progress.state === 'reachable' ? 10_000 : 1500;
     if (!force && Date.now() - this.lastCheck < cooldown) return this.status();
-    if (!['pending', 'reserved', 'reachable'].includes(this.progress.state)) return this.status();
+    if (!['pending', 'reserved', 'reachable'].includes(this.progress.state) && !(this.progress.state === 'error' && this.recheck)) return this.status();
     this.stopFastProbe();
     this.lastCheck = Date.now();
     // Preserve verifiedAt & reachable state while an in-flight refresh checks, so status() never flaps Online -> Reserved mid-probe.
-    if (this.progress.state !== 'reachable') {
+    if (this.progress.state !== 'reachable' && this.progress.state !== 'error') {
       this.progress = { ...this.progress, readiness: 'checking' };
     }
     const epoch = this.epoch, check = ++this.checkGeneration;
@@ -827,7 +863,7 @@ export class PublicAddress {
         tunnel = list.tunnels.find((t: any) => t.id === saved.tunnelId && this.matches(t, saved.agentId, target));
       }
       if (!tunnel || saved.target && (saved.target.host !== target.host || saved.target.port !== target.port)) {
-        this.lastTunnelReady = false;
+        this.lastTunnelReady = false; this.recheck = true;
         this.progress = { state: 'error', address: null, detail: 'The saved playit tunnel is missing or its route changed. It was not replaced or rebound. Review the saved binding in playit; verified replacement needs provider identity and absence proof.', approveUrl: null, verifiedAt: null, readiness: listedTunnels?.some((t:any)=>t.id===saved.tunnelId) ? 'route-changed' : 'missing-binding', repairAction: 'provider-api-required' }; this.emitStatus(); return this.status();
       }
       if (epoch !== this.epoch || check !== this.checkGeneration || this.cancelled) return this.status();
@@ -838,13 +874,26 @@ export class PublicAddress {
       this.lastAddress = address;
       this.lastDirect = direct;
       this.lastTunnelReady = Boolean(address && !offline);
-      if (!address || offline) {
-        this.progress = { state: 'pending', address, numericAddress, nameReady: null, detail: offline ? 'Connecting to playit…' : 'playit is assigning your address (usually under a minute)…', approveUrl: null, readiness: offline ? 'agent-failure' : 'reserved', verifiedAt: null };
+      if (!offline) { this.offlineSince = 0; this.offlineChecks = 0; }
+      if (disabled) {
+        this.progress = { state: 'pending', address, numericAddress, nameReady: null, detail: 'This address is turned off on playit.gg, so friends can’t join with it. Turn the tunnel on again in your playit.gg account; Seed Hosting notices by itself.', approveUrl: null, readiness: 'disabled', verifiedAt: null };
         this.emitStatus();
-        // Keep fast-probing while a brand-new tunnel is getting its address or transiently warming up (only stop if disabled).
-        if (!disabled) this.scheduleFastProbe(epoch, check, target, 0);
         return this.status();
       }
+      if (!address || offline) {
+        if (offline) this.offlineSince ||= Date.now();
+        // A warming-up tunnel is online within seconds. After that, only someone looking at it asks playit again.
+        const waiting = !offline || Date.now() - this.offlineSince < 30_000;
+        this.recheck = !waiting;
+        this.progress = waiting
+          ? { state: 'pending', address, numericAddress, nameReady: null, detail: offline ? 'Connecting to playit…' : 'playit is assigning your address (usually under a minute)…', approveUrl: null, readiness: offline ? 'agent-failure' : 'reserved', verifiedAt: null }
+          : { state: 'error', address, numericAddress, nameReady: null, detail: 'playit can’t reach this PC right now, so friends can’t join with this address. Check this PC’s internet connection; Seed Hosting checks again by itself.', approveUrl: null, readiness: 'provider-failure', verifiedAt: null };
+        this.emitStatus();
+        if (waiting) this.scheduleFastProbe(epoch, check, target, offline ? this.offlineChecks++ : 0);
+        return this.status();
+      }
+      this.recheck = false;
+      if (this.progress.state === 'error') this.progress = { ...this.progress, state: 'pending' };
       // If the caller knows Minecraft isn't running (e.g. first-time setup on a stopped world), publish the reserved
       // address immediately without blocking 8–13 s on an unreachable TCP/DNS probe.
       const probeAllowed = this.deps.shouldProbe ? await Promise.resolve(this.deps.shouldProbe()).catch(() => true) : true;
@@ -925,7 +974,7 @@ export class PublicAddress {
  * owner has not set one up) keeps this PC's own address exactly like a solo world, so an upgrade never takes an
  * address away from anyone.
  */
-export interface PublicServer { id: string; playerPort: number; state: string; group?: unknown; sharedGroupAddress?: boolean }
+export interface PublicServer { id: string; playerPort: number; state: string; /** 'rust' worlds use a UDP address of their own (enableRust), never a Minecraft one. */ game?: string; group?: unknown; sharedGroupAddress?: boolean }
 /** Binding id of a group's "keep this group online" address (never a library world id, which are UUID-like). */
 export const groupGatewayId = (groupFingerprint: string): string => `group-${groupFingerprint.slice(0, 40)}`;
 const isGroupGatewayId = (id: string): boolean => /^group-[a-f0-9]{40}$/.test(id);
@@ -1065,6 +1114,8 @@ export class PerServerPublicAddresses {
     throw new Error('No unreserved Minecraft port is available for a new server');
   }
   private agentKey(): Promise<string> {
+    // The agent gave up (it kept stopping): asking for its key again starts it again.
+    if (this.owner.status().state === 'error') this.key = undefined;
     return this.key ??= this.owner.approvedKey().catch(error => { this.key = undefined; throw error; });
   }
 
@@ -1139,8 +1190,12 @@ export class PerServerPublicAddresses {
     if (server.sharedGroupAddress === true) return { state: 'off', address: null, detail: GROUP_SHARED_DETAIL, approveUrl: null, readiness: 'off' };
     const binding = this.bindings.get(server.id);
     if (!binding) return { state: 'off', address: null, detail: 'No public address is set for this server.', approveUrl: null };
-    if (binding.error || binding.port !== server.playerPort) { const owner=this.owner.status(); return { state: 'error', address: null, detail: (binding.error ?? 'Minecraft port changed. The saved public tunnel was not rebound.').replace(/[a-fA-F0-9]{32,}/g,'[redacted]'), approveUrl: null,readiness:binding.port!==server.playerPort ? 'route-changed' : owner.readiness==='agent-failure' ? 'agent-failure' : 'provider-failure',repairAction:binding.port!==server.playerPort ? 'review-provider-binding' : owner.repairAction ?? null }; }
+    if (binding.error || binding.port !== server.playerPort) { const owner=this.owner.status(); return { state: 'error', address: null, detail: (binding.error ?? 'Minecraft port changed. The saved public tunnel was not rebound. Press Try again to move this world’s address to the new port.').replace(/[a-fA-F0-9]{32,}/g,'[redacted]'), approveUrl: null,readiness:binding.port!==server.playerPort ? 'route-changed' : owner.readiness==='agent-failure' ? 'agent-failure' : 'provider-failure',repairAction:binding.port!==server.playerPort ? 'review-provider-binding' : owner.repairAction ?? null }; }
     let status = binding.public.status();
+    if (['pending', 'error'].includes(status.state) && (status.readiness === 'agent-failure' || status.readiness === 'provider-failure') && !status.repairAction) {
+      const owner = this.owner.status();
+      if (owner.state === 'error') return { ...status, state: 'error', detail: owner.detail, repairAction: owner.repairAction ?? null };
+    }
     if (status.address && [...this.bindings.entries()].some(([id, other]) => id !== server.id && other.public.status().address === status.address)) {
       return { state: 'error', address: null, detail: 'playit returned the same address for different server tunnels. No conflicting address is advertised. Check the provider bindings.', approveUrl: null };
     }
@@ -1168,10 +1223,13 @@ export class PerServerPublicAddresses {
       await this.disableBedrock(server.id).catch(() => undefined);
       return this.status(server);
     }
+    if (server.game === 'rust') return this.status(server);
     if (!Number.isInteger(server.playerPort) || server.playerPort < 1 || server.playerPort > 65535) throw new Error('Invalid Minecraft port');
     if (servers.some(other => other.id !== server.id && other.playerPort === server.playerPort)) throw new Error('This Minecraft port is used by another server. Set a distinct server-port in Server settings first.');
     if ((await this.deps.reservedPorts?.())?.includes(server.playerPort)) throw new Error('This Minecraft port conflicts with the shared-hosting gateway. Set a distinct port first.');
     await this.assertCanStart(server);
+    const old = this.bindings.get(server.id);
+    if (options.heal && old && !old.pending && old.port !== server.playerPort) { ++old.generation; await old.public.close(); this.bindings.delete(server.id); }
     const binding = this.binding(server);
     if (binding.pending) return this.status(server);
     const generation = ++binding.generation;
@@ -1183,7 +1241,7 @@ export class PerServerPublicAddresses {
         if (this.closed || binding.generation !== generation) return;
         await this.agentKey();
         if (this.closed || binding.generation !== generation) return;
-        await binding.public.enable(); await binding.public.settled();
+        await binding.public.enable({ moveTunnel: options.heal }); await binding.public.settled();
         const settled = binding.public.status();
         if (options.heal && !healed && settled.state === 'error' && settled.repairAction === 'approve-new-agent' && !this.closed && binding.generation === generation) {
           healed = true; binding.healing = true;
@@ -1376,7 +1434,8 @@ export class PerServerPublicAddresses {
   async release(serverId: string): Promise<{ released: boolean; detail: string }> {
     const directory = createHash('sha256').update(serverId).digest('hex');
     // A Bedrock tunnel goes with the server; a failure keeps its record, so releaseOrphans() retries it next launch.
-    let bedrockFailure: string | null = null;
+    let bedrockFailure: string | null = null, rustFailure: string | null = null;
+    await this.disableRust(serverId).catch((error) => { rustFailure = String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 200); });
     await this.disableBedrock(serverId).catch((error) => { bedrockFailure = String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 200); });
     const existing = this.bindings.get(serverId);
     if (existing) {
@@ -1396,6 +1455,7 @@ export class PerServerPublicAddresses {
         const pending = await this.readPending();
         if (pending.includes(serverId)) await this.writePending(pending.filter(id => id !== serverId));
       }
+      if (rustFailure) return { released: false, detail: `The server’s Rust address could not be removed from playit yet (${rustFailure}). Seed Hosting keeps trying automatically.` };
       if (bedrockFailure) return { released: false, detail: `The server’s Bedrock address could not be removed from playit yet (${bedrockFailure}). Seed Hosting keeps trying automatically.` };
       return result;
     } finally { ++this.reservationRevision; }
@@ -1417,6 +1477,8 @@ export class PerServerPublicAddresses {
       if (servers.length) return kept('A playit address on this PC is still to be removed or still in use.');
       const bedrock = await readdir(path.join(this.root, 'public-bedrock')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
       if (bedrock.some((name) => name.endsWith('.json'))) return kept('A Bedrock address on this PC is still to be removed.');
+      const rust = await readdir(path.join(this.root, 'public-rust')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
+      if (rust.some((name) => name.endsWith('.json'))) return kept('A Rust address on this PC is still to be removed.');
     } catch { return kept('Seed Hosting could not check which playit addresses this PC still has.'); }
     if (!await this.owner.hasSaved()) return kept('No playit agent is saved on this PC.');
     const agentId = await this.owner.retire();
@@ -1540,8 +1602,9 @@ export class PerServerPublicAddresses {
       try { results.push({ serverId, ...await this.release(serverId) }); }
       catch (error) { results.push({ serverId, released: false, detail: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) }); }
     }
-    // A deleted server's Bedrock tunnel whose deletion playit could not confirm (its Java address may be gone already).
-    const bedrockBase = path.join(this.root, 'public-bedrock');
+    // A deleted server's Bedrock or Rust tunnel whose deletion playit could not confirm (its Java address may be gone already).
+    for (const kind of ['bedrock', 'rust'] as const) {
+    const bedrockBase = path.join(this.root, `public-${kind}`);
     const bedrockEntries = await readdir(bedrockBase).catch(error => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
     for (const name of bedrockEntries.slice(0, 1000)) {
       if (this.closed) break;
@@ -1550,13 +1613,19 @@ export class PerServerPublicAddresses {
       const saved = await readFile(path.join(bedrockBase, name), 'utf8').then(JSON.parse).catch(() => null);
       const serverId = saved?.serverId;
       if (typeof serverId !== 'string' || !/^[\w-]{1,128}$/.test(serverId) || createHash('sha256').update(serverId).digest('hex') !== match[1] || live.has(serverId) || results.some(entry => entry.serverId === serverId)) continue;
-      try { await this.disableBedrock(serverId); results.push({ serverId, released: true, detail: 'The deleted server’s Bedrock address was removed.' }); }
+      try { await (kind === 'rust' ? this.disableRust(serverId) : this.disableBedrock(serverId)); results.push({ serverId, released: true, detail: `The deleted server’s ${kind === 'rust' ? 'Rust' : 'Bedrock'} address was removed.` }); }
       catch (error) { results.push({ serverId, released: false, detail: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) }); }
+    }
     }
     return results;
   }
   async restore(servers: PublicServer[]): Promise<void> {
     for (const server of servers) {
+      if (server.game === 'rust') {
+        // Its saved record means the address is on; it only needs this PC's agent running again.
+        if (existsSync(this.rustFile(server.id)) && await this.owner.hasSaved()) void this.enableRust(server, server.playerPort).catch(() => undefined);
+        continue;
+      }
       if (server.sharedGroupAddress === true) continue;
       const directory = createHash('sha256').update(server.id).digest('hex');
       const saved = await readFile(path.join(this.root, 'public-servers', directory, 'public-address', 'playit.json'), 'utf8').then(JSON.parse).catch(() => null);
@@ -1597,7 +1666,8 @@ export class PerServerPublicAddresses {
     const wait = this.deps.bedrockRetryMs ?? 60_000, now = Date.now();
     const due = [...this.bedrockTargets.entries()].filter(([id, target]) => {
       const state = this.bedrockStatus(id).state;
-      return (state === 'error' || (target.awaitingAgent && state === 'pending')) && (force || now - target.attemptAt >= wait);
+      // 'pending' also covers an address playit had not assigned yet when it was made.
+      return (state === 'error' || state === 'pending') && (force || now - target.attemptAt >= wait);
     });
     if (!due.length || !await this.owner.hasSaved()) return;
     const servers = await this.deps.servers?.().catch(() => null) ?? null;
@@ -1663,8 +1733,16 @@ export class PerServerPublicAddresses {
   rustStatus(serverId: string): RustPublicStatus {
     return { ...(this.rust.get(serverId) ?? { state: 'off', address: null, port: null, connectCommand: null, detail: 'Turn on the public address to get a Rust client.connect address via playit.gg.' }) };
   }
+  private readonly rustAttemptAt = new Map<string, number>();
+  /** The Rust address for a status poll: one that failed, or that playit had not assigned yet, is looked at again. */
+  async refreshRust(server: PublicServer): Promise<RustPublicStatus> {
+    const { state } = this.rustStatus(server.id), wait = state === 'pending' ? 10_000 : 60_000;
+    if (this.closed || !['pending', 'error'].includes(state) || Date.now() - (this.rustAttemptAt.get(server.id) ?? 0) < Math.min(wait, this.deps.bedrockRetryMs ?? wait) || !await this.owner.hasSaved()) return this.rustStatus(server.id);
+    return this.enableRust(server, server.playerPort);
+  }
   async enableRust(server: PublicServer, localPort: number): Promise<RustPublicStatus> {
     if (this.closed) throw new Error('Public address manager is closed');
+    this.rustAttemptAt.set(server.id, Date.now());
     const existing = this.rustPending.get(server.id);
     if (existing) return existing;
     const run = (async (): Promise<RustPublicStatus> => {

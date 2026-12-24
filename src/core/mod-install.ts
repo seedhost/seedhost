@@ -1,13 +1,52 @@
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { ModrinthClient, assertModTarget, isPluginLoader, isProjectKey, versionCompatible, type ModProject, type ModSide, type ModVersion } from './modrinth.js';
-import { addModBatch, isModKind, modsDirectory, ordinaryDirectory } from './mods.js';
-import { modTarget, readModIndex, sourceMatches, writeModIndex, type IndexedMod, type ModSource } from './mod-index.js';
-import { assertModInstallComplete } from './mod-transaction.js';
+import { addModBatch, isModKind, isModName, modsDirectory, ordinaryDirectory } from './mods.js';
+import { adoptInstalledMods, modTarget, readModIndex, sourceMatches, writeModIndex, type IndexedMod, type ModSource } from './mod-index.js';
+import { MOD_INSTALL_FENCE_FILE, assertModInstallComplete, syncModDirectory } from './mod-transaction.js';
 export { assertModInstallComplete } from './mod-transaction.js';
 
 export interface InstallModInput { projectId: string; targets?: ModSide[]; /** Install exactly this version of the project (an update the person was offered). */ versionId?: string }
 export interface InstalledMod { projectId: string; title: string; versionId: string; versionNumber: string; filename: string; targets: ModSide[] }
+
+/**
+ * The explicit repair for an install that a crash or power cut interrupted (only on the person's own request). Jars the
+ * interrupted install was adding stay if the mod list vouches for them; any other is moved to `mods-turned-off`, so
+ * nothing is lost. Returns the names moved, or null when there was nothing to repair.
+ */
+export async function repairModInstall(serverDir: string): Promise<string[] | null> {
+  const fence = path.join(serverDir, MOD_INSTALL_FENCE_FILE);
+  const stat = await lstat(fence).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+  if (!stat) return null;
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error(`${MOD_INSTALL_FENCE_FILE} in this server’s folder isn’t an ordinary file, so it was left alone.`);
+  const handle = await open(fence, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let items: unknown[] = [];
+  // An unreadable note was cut off while being written, which is before any jar is added.
+  try { const saved = JSON.parse(await handle.readFile('utf8')) as { items?: unknown }; if (Array.isArray(saved?.items)) items = saved.items; }
+  catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  finally { await handle.close(); }
+  const index = await readModIndex(serverDir), target = await modTarget(serverDir, index), moved: string[] = [];
+  for (const item of items as Array<{ kind?: unknown; name?: unknown } | null>) {
+    if (!item || !isModKind(item.kind) || !isModName(item.name)) continue;
+    const record = index.mods.find((mod) => mod.kind === item.kind && mod.name === item.name);
+    if (record && await sourceMatches(serverDir, record, undefined, target.loader)) continue;
+    const file = path.join(modsDirectory(serverDir, item.kind, target.loader), item.name);
+    if (!(await lstat(file).catch(() => null))?.isFile()) continue;
+    const aside = path.join(serverDir, 'mods-turned-off', ...(item.kind === 'client' ? ['client'] : []));
+    await mkdir(aside, { recursive: true });
+    await rename(file, path.join(aside, item.name));
+    moved.push(item.name);
+  }
+  for (const kind of ['server', 'client'] as const) {
+    const directory = modsDirectory(serverDir, kind, target.loader);
+    if (!await ordinaryDirectory(directory, false)) continue;
+    for (const name of await readdir(directory)) if (/^\.seedhost-adding-[\w-]+\.tmp$/.test(name)) await rm(path.join(directory, name), { force: true });
+  }
+  await unlink(fence);
+  await syncModDirectory(serverDir);
+  return moved;
+}
 
 /** Resolve first, verify all downloads second, publish both folders and metadata last; never silently upgrade. */
 export async function installMod(serverDir: string, stagingRoot: string, client: ModrinthClient, input: InstallModInput): Promise<{ installed: InstalledMod[] }> {
@@ -15,6 +54,7 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
   if (!input || !isProjectKey(input.projectId)) throw new Error('Invalid Modrinth project id');
   if (input.targets !== undefined && (!Array.isArray(input.targets) || !input.targets.length || input.targets.length > 2 || input.targets.some((side) => !isModKind(side)) || new Set(input.targets).size !== input.targets.length)) throw new Error('Invalid mod targets');
   if (input.versionId !== undefined && !isProjectKey(input.versionId)) throw new Error('Invalid Modrinth version id');
+  await adoptInstalledMods(serverDir, client).catch(() => undefined); // Offline or unreadable: the list stays as it is.
   const index = await readModIndex(serverDir);
   const target = await modTarget(serverDir, index);
   assertModTarget(target);

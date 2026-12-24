@@ -266,3 +266,6 @@
 #schedule-list .dashboard-list-row{align-items:center;gap:8px;flex-wrap:wrap}
 #schedule-list .dashboard-row-copy{min-width:180px;flex:1}
 #login-world-status:empty{display:none}
+
+/* Rust servers: hide what only exists for Minecraft (rust.js sets data-game for the selected server). */
+body[data-game="rust"] :is(#optimize-card, .properties-card, #server-bedrock-card, #server-memory-card, #server-upgrade-card, #mods-tab, #overview-optimize) { display: none !important; }

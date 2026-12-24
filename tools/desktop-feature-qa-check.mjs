@@ -248,10 +248,10 @@ export const SCENARIOS = [
     await page.keyboard.press('Enter');
     assert.match(await qa.text('#rename-server-error'), /Enter a name/);
     assert.equal(await page.locator('#rename-server-input').getAttribute('aria-invalid'), 'true');
-    // 60 accented letters are 120 bytes: the app refuses names over 100 bytes, so say so before saving.
+    // 100 characters fit in any language; only a group world's name has to fit in 100 bytes (60 accented letters are 120).
     await page.locator('#rename-server-input').fill('é'.repeat(60));
-    assert.match(await qa.text('#rename-server-count'), /too long/i);
-    assert.equal(await page.locator('#rename-server-save').isDisabled(), true, 'an over-long name cannot be saved');
+    assert.match(await qa.text('#rename-server-count'), /^40 characters left$/);
+    assert.equal(await page.locator('#rename-server-save').isEnabled(), true);
     await page.locator('#rename-server-input').fill('x'.repeat(100));
     assert.match(await qa.text('#rename-server-count'), /^0 characters left$/);
     assert.equal(await page.locator('#rename-server-input').getAttribute('maxlength'), '100');
@@ -278,6 +278,11 @@ export const SCENARIOS = [
     const hint = await qa.text('#rename-server-hint');
     assert.match(hint, /Everyone in .*hosting group/i);
     assert.doesNotMatch(hint, /only the group owner/i, 'only the owner sees this form: no rule they already meet');
+    const before = await page.locator('#rename-server-input').inputValue();
+    await page.locator('#rename-server-input').fill('é'.repeat(60));
+    assert.match(await qa.text('#rename-server-count'), /too long/i);
+    assert.equal(await page.locator('#rename-server-save').isDisabled(), true, 'an over-long name cannot be saved');
+    await page.locator('#rename-server-input').fill(before);
     const layout = await page.evaluate(() => { const l = document.querySelector('#rename-server-form label').getBoundingClientRect(), h = document.getElementById('rename-server-hint'), r = h.getBoundingClientRect(), i = document.getElementById('rename-server-input').getBoundingClientRect();
       return { hintBelowLabel: r.top >= l.bottom - 1, inputBelowHint: i.top >= r.bottom - 1, hintColour: getComputedStyle(h).color, labelColour: getComputedStyle(document.querySelector('#rename-server-form label')).color, hintSize: parseFloat(getComputedStyle(h).fontSize), labelSize: parseFloat(getComputedStyle(document.querySelector('#rename-server-form label')).fontSize) }; });
     assert.equal(layout.hintBelowLabel, true, 'the hint has its own line under the label');

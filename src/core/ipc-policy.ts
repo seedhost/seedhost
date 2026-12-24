@@ -372,7 +372,7 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       return {id:p.id,enabled:p.enabled};
     case 'renameServer':
       if(Object.keys(p).sort().join(',')!=='id,name'||!isServerId(p.id))throw new Error('Invalid server id');
-      if(typeof p.name!=='string'||!p.name.trim()||p.name.length>100||Buffer.byteLength(p.name.trim())>100||/[\u0000-\u001f\u007f]/.test(p.name))throw new Error('Enter a server name of up to 100 characters');
+      if(typeof p.name!=='string'||!p.name.trim()||p.name.length>100||/[\u0000-\u001f\u007f]/.test(p.name))throw new Error('Enter a server name of up to 100 characters');
       return {id:p.id,name:p.name};
     case 'setServerIcon':
       if(Object.keys(p).sort().join(',')!=='data,id'||!isServerId(p.id))throw new Error('Invalid server photo request');

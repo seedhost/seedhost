@@ -2,6 +2,7 @@
 'use strict';
 (() => {
   const $ = (id) => document.getElementById(id);
+  const errorText = (error) => String(error?.message || error).replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '');
   const api = () => window.seedhost;
   const toast = (msg, kind = 'info') => window.seedToast?.(msg, kind, 3600);
 
@@ -29,6 +30,10 @@
   let currentState = null;
   let currentRustInfo = null;
   let currentRustPublic = null;
+  let detailsRequest = 0;
+  /** Which server the settings form shows, and the values it was filled with: anything else in it was typed. */
+  let formServerId = null;
+  let formSaved = new Map();
   let busy = false;
   let editingPluginName = null;
 
@@ -131,6 +136,11 @@
     const mcProfile = $('profile-details');
 
     paintRustBadgesInLibrary();
+    // Settings that only exist for Minecraft are hidden by this (dashboard.css).
+    document.body.dataset.game = srv ? 'rust' : 'minecraft';
+    const request = ++detailsRequest;
+    if (srv?.id !== formServerId) { currentRustInfo = null; currentRustPublic = null; formServerId = srv?.id ?? null; formSaved = new Map(); }
+    if (srv && window.seedNav?.current?.() === 'mods') window.seedNav.select('operate');
 
     if (!srv) {
       if (workspace) workspace.hidden = true;
@@ -151,11 +161,12 @@
         api().call('getRustInfo', { id: srv.id }),
         api().call('rustPublicAddressStatus', { id: srv.id }).catch(() => null),
       ]);
+      if (request !== detailsRequest) return; // Another server was selected, or a newer answer is on its way.
       currentRustInfo = info;
       currentRustPublic = pub;
       renderRustWorkspace();
     } catch (err) {
-      setRustStatusText('rust-runtime-status', err?.message || String(err), true);
+      if (request === detailsRequest) setRustStatusText('rust-runtime-status', errorText(err), true);
     }
   }
 
@@ -224,12 +235,15 @@
       if (pubDisable) pubDisable.hidden = !pub || pub.state === 'off';
     }
 
-    // Config inputs (avoid clobbering focused field)
+    // Config inputs: a field the person changed keeps what they typed until it is saved.
     const fill = (id, val) => {
       const node = $(id);
-      if (!node || document.activeElement === node) return;
-      if (node.type === 'checkbox') node.checked = Boolean(val);
-      else node.value = val == null ? '' : String(val);
+      if (!node) return;
+      const key = node.type === 'checkbox' ? 'checked' : 'value', first = !formSaved.has(id);
+      if (first || (document.activeElement !== node && node[key] === formSaved.get(id))) {
+        node[key] = key === 'checked' ? Boolean(val) : val == null ? '' : String(val);
+        formSaved.set(id, node[key]);
+      }
       node.disabled = busy || !stopped;
     };
     fill('rust-cfg-hostname', cfg.hostname);
@@ -424,8 +438,8 @@
       await refreshRustDetails();
       window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
     } catch (err) {
-      toast(err?.message || String(err), 'error');
-      setRustStatusText('rust-runtime-status', err?.message || String(err), true);
+      toast(errorText(err), 'error');
+      setRustStatusText('rust-runtime-status', errorText(err), true);
     } finally {
       busy = false;
       renderRustWorkspace();
@@ -445,7 +459,7 @@
       if (area) area.value = res?.content ?? '{\n  \n}\n';
       dlg?.showModal();
     } catch (e) {
-      toast(e?.message || String(e), 'error');
+      toast(errorText(e), 'error');
     }
   }
 
@@ -537,7 +551,7 @@
         window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
         window.seedNav?.select?.('operate');
       } catch (err) {
-        setRustStatusText('setup-rust-feedback', err?.message || String(err), true);
+        setRustStatusText('setup-rust-feedback', errorText(err), true);
       } finally {
         busy = false;
         if (submitBtn) submitBtn.disabled = false;
@@ -604,7 +618,7 @@
     $('rust-cfg-form')?.addEventListener('submit', (ev) => {
       ev.preventDefault();
       const srv = activeRustServer();
-      if (!srv) return;
+      if (!srv || srv.id !== formServerId || !formSaved.size) return; // The form does not show this server yet.
       const patch = {
         hostname: $('rust-cfg-hostname')?.value?.trim(),
         level: $('rust-cfg-level')?.value,
@@ -620,6 +634,7 @@
       };
       void runRustAction(async () => {
         await api().call('updateRustConfig', { id: srv.id, patch });
+        if (srv.id === formServerId) { formSaved = new Map(); currentRustInfo = null; }
         toast('Saved Rust settings and created a backup.', 'success');
       });
     });
@@ -662,7 +677,7 @@
         toast(`Saved settings for ${editingPluginName}.`, 'success');
         await refreshRustDetails();
       } catch (err) {
-        setRustStatusText('rust-plugin-config-error', err?.message || String(err), true);
+        setRustStatusText('rust-plugin-config-error', errorText(err), true);
       }
     });
 

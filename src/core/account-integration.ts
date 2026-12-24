@@ -363,15 +363,25 @@ export class AccountIntegration {
     if(found.username!==accountUsername(username)||!Array.isArray(found.devices)||!found.devices.length||found.devices.length>8||!found.devices.every((v:unknown)=>fingerprintOK(v)))throw new Error('Invalid account lookup reply');
     // Directories from 0.9 say which version each PC reports (null: an app too old to report one). Older ones say nothing.
     const versionKnown=Array.isArray(found.versions)&&found.versions.length===found.devices.length;
-    const friendVersion:string|null=versionKnown&&validAppVersion(found.versions[0])?found.versions[0]:null;
-    // Invite the most recently signed-in PC; membership remains a device-specific authority.
+    let friendVersion:string|null=null;
+    // Invite every PC the friend is signed in on: nobody can know which one they open next. Membership remains a
+    // device-specific authority, so each PC gets its own code and joins only when it accepts.
     // The invitation is created against the group the user APPROVED (captured before the awaited directory lookup),
     // so a selection change while the lookup is in flight can never redirect it to a different world's group.
-    const fingerprint=found.devices[0];const invite=await this.app.createInviteForGroup(group.fingerprint,fingerprint,group.serverId);
-    const sent=await this.call('send',{username:found.username,fingerprint,code:invite.code});
-    if(typeof sent.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(sent.id))throw new Error('Invalid invitation reply');
+    const delivered:string[]=[];let refused:unknown;
+    for(const [i,fingerprint] of (found.devices as string[]).entries()){
+      try{
+        const invite=await this.app.createInviteForGroup(group.fingerprint,fingerprint,group.serverId);
+        const sent=await this.call('send',{username:found.username,fingerprint,code:invite.code});
+        if(typeof sent.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(sent.id))throw new Error('Invalid invitation reply');
+        // The version shown is that of the most recently used PC that was invited.
+        if(!delivered.length&&versionKnown&&validAppVersion(found.versions[i]))friendVersion=found.versions[i];
+        delivered.push(sent.id);
+      }catch(error){refused??=error;} // One PC may be in the group already; the others are still invited.
+    }
+    if(!delivered.length)throw refused;
     const inbox=await this.call('sent');
-    if(!Array.isArray(inbox.ids)||!inbox.ids.includes(sent.id))throw new Error('Invitation delivery could not be verified');
+    if(!Array.isArray(inbox.ids)||!delivered.some(id=>inbox.ids.includes(id)))throw new Error('Invitation delivery could not be verified');
     const name='@'+found.username;
     const versionWarning=!versionKnown||!tooOldForGroups(friendVersion)?null
       :(friendVersion?`${name} has Seed Hosting ${friendVersion}, which is older than ${GROUP_MIN_LABEL}.`:`${name}’s Seed Hosting is older than ${GROUP_MIN_LABEL}.`)

@@ -1267,8 +1267,27 @@ export class Updater {
     });
   }
 
+  private installing: { directory: string; startedAt: number; result: ReturnType<Updater['startInstaller']> } | null = null;
+  /**
+   * Start the installer for the staged update, once: it waits up to 180 s for this app to close, and two of them would
+   * replace the same folder at the same time. Pressing again reuses it, or waits until it has given up.
+   */
+  async install(): ReturnType<Updater['startInstaller']> {
+    const running = this.installing;
+    if (running && this.state.staged?.directory === running.directory) {
+      const age = Date.now() - running.startedAt;
+      if (age < 120_000) return running.result;
+      if (age < 185_000) await new Promise((resolve) => setTimeout(resolve, 185_000 - age));
+      if (this.installing !== running) return this.install();
+    }
+    const result = this.startInstaller();
+    const mine = this.installing = { directory: this.state.staged?.directory ?? '', startedAt: Date.now(), result };
+    try { return await result; }
+    catch (error) { if (this.installing === mine) this.installing = null; throw error; }
+  }
+
   /** Write the apply script and start it as an independent process. The caller quits the app so the swap can proceed. */
-  async install(): Promise<{ scriptPath: string; targetDirectory: string; executable: string; logHint: string }> {
+  private async startInstaller(): Promise<{ scriptPath: string; targetDirectory: string; executable: string; logHint: string }> {
     const staged = this.state.staged;
     if (!staged) throw new Error('No verified update is staged');
     const configured = this.options.waitPid;

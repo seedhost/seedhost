@@ -708,6 +708,9 @@ export class KeepOnlineService {
       const status = await Promise.race([this.status(fingerprint), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), limit); timer.unref?.(); })])
         .catch(() => null).finally(() => clearTimeout(timer));
       if (!status) continue;
+      // Allowed while this PC's app was closed: take the group over now.
+      const request = this.remoteCache.get(fingerprint)?.view.request;
+      if (request?.approved && request.device === this.me && !this.asked.has(fingerprint) && !this.localGroups().has(fingerprint)) this.asked.set(fingerprint, request.mode);
       if (status.youOwn && status.request && !status.request.approved) {
         found.push({ role: 'owner', fingerprint, ...where, mode: status.request.mode, at: status.request.at, device: status.request.device, deviceName: status.request.deviceName });
       } else if (status.myRequest) {

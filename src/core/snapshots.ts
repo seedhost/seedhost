@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream, createWriteStream, type BigIntStats } from 'node:fs';
-import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, utimes } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { durableWriteFile, renameRetryingWindowsLock, syncDirectory } from './atomic-fs.js';
+import { durableWriteFile, placeNewFile, renameRetryingWindowsLock, syncDirectory } from './atomic-fs.js';
 import { validateRelativePath } from './paths.js';
 import { checkWindowsRoots } from './windows-probe.js';
 
@@ -19,7 +19,13 @@ export interface SnapshotManifest {
 
 export interface SnapshotOptions {
   exclude?: (relativePath: string, size: number) => boolean;
+  /** Record the parent's id even when its own record is gone (see createSnapshotRepairing). */
+  parentMayBeMissing?: boolean;
 }
+
+/** On errors about a backup record or file whose bytes are not what they were when it was saved. */
+export const STORE_DAMAGED = 'STORE_DAMAGED';
+const isDamage = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === STORE_DAMAGED;
 
 /** Files modified this recently are always re-read: their timestamps may not yet distinguish a later write. */
 const STAT_CACHE_SETTLE_MS = 2000;
@@ -55,6 +61,7 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, worker: (item:
 export function isEphemeralServerFile(relativePath: string, size: number): boolean {
   const lower = relativePath.toLowerCase();
   if (lower.startsWith('crash-reports/') || lower.startsWith('debug/')) return true;
+  if (lower === 'seedhost-log4j2.xml') return true; // launch-guards.ts writes it again on every start.
   if (lower.startsWith('logs/')) {
     if (lower.endsWith('.gz')) return true;
     if (size > MAX_SNAPSHOT_LOG_BYTES) return true;
@@ -268,14 +275,10 @@ async function writeDurable(filename: string, data: string): Promise<BigIntStats
  * recorded as good without this re-read.
  */
 async function publish(temporary: string, target: string, expected: { size: number; hash: string }, _stagedStat?: BigIntStats): Promise<void> {
-  try {
-    await link(temporary, target); // Atomic, never overwrites a published revision/object.
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-  }
+  await placeNewFile(temporary, target); // Never overwrites a published revision/object.
   const actual = await hashFile(target);
   if (actual.hash !== expected.hash || actual.size !== expected.size) {
-    throw new Error(`Published artifact integrity hash mismatch: ${target}`);
+    throw Object.assign(new Error(`Published artifact integrity hash mismatch: ${target}`), { code: STORE_DAMAGED });
   }
 }
 
@@ -495,7 +498,11 @@ export async function loadManifest(storeDir: string, id: string): Promise<Snapsh
   const filename = path.join(storeDir, 'snapshots', `${id}.json`);
   const stat = await lstat(filename);
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`Unsafe manifest file/link: ${filename}`);
-  return validateManifest(JSON.parse(await readFile(filename, 'utf8')), id);
+  const text = await readFile(filename, 'utf8');
+  try { return validateManifest(JSON.parse(text), id); }
+  catch (error) {
+    throw Object.assign(new Error(`This backup’s record (${id.slice(0, 8)}) is damaged: manifest integrity check failed. ${(error as Error).message}`, { cause: error }), { code: STORE_DAMAGED });
+  }
 }
 
 /** Validate untrusted manifest data (exact schema, canonical sorted paths, collisions, sizes and content id). */
@@ -874,9 +881,76 @@ export async function importServer(sourceDir: string, managedRoot: string, optio
   const root = path.resolve(managedRoot);
   const storeDir = path.join(root, 'store');
   const serverDir = path.join(root, 'servers', randomUUID());
-  const snapshot = await createSnapshot(sourceDir, storeDir, null, options);
+  const snapshot = await createSnapshotRepairing(sourceDir, storeDir, null, options);
+  // Until the library lists the new server, only this note says its backup may be left over (see takeImportNotes).
+  await durableWriteFile(path.join(root, `import-${randomUUID()}.json`), JSON.stringify({ version: 1, snapshotId: snapshot.id }), { mode: 0o600 });
   await materializeSnapshot(storeDir, snapshot.id, serverDir);
   return { serverDir, storeDir, snapshot };
+}
+
+/** The notes `importServer` left in a managed folder: each names the backup an import made. */
+export async function importNotes(managedRoot: string): Promise<Array<{ file: string; snapshotId: string | null }>> {
+  const names = await readdir(managedRoot).catch(() => [] as string[]);
+  return Promise.all(names.filter((name) => /^import-[0-9a-f-]{36}\.json$/.test(name)).map(async (name) => {
+    const file = path.join(managedRoot, name);
+    const id = await readFile(file, 'utf8').then((text) => (JSON.parse(text) as { snapshotId?: unknown }).snapshotId).catch(() => null);
+    return { file, snapshotId: typeof id === 'string' && /^[a-f0-9]{64}$/u.test(id) ? id : null };
+  }));
+}
+
+/** Damaged backup files are moved here, inside the store, and never deleted by a repair. */
+export const DAMAGED_FOLDER = 'damaged';
+
+async function setAside(store: string, file: string): Promise<void> {
+  const folder = path.join(store, DAMAGED_FOLDER);
+  await mkdir(folder, { recursive: true });
+  await renameRetryingWindowsLock(file, path.join(folder, `${path.basename(file)}.${randomUUID().slice(0, 8)}`));
+}
+
+/** Re-read a whole store and move every file that fails its own checksum into `damaged`. Returns how many moved. */
+async function setAsideDamaged(store: string): Promise<number> {
+  let moved = 0;
+  const objectsDir = path.join(store, 'objects'), snapshotsDir = path.join(store, 'snapshots');
+  await mapLimit((await readdir(objectsDir)).filter((name) => /^[a-f0-9]{64}$/u.test(name)), IO_CONCURRENCY, async (name) => {
+    if ((await hashFile(path.join(objectsDir, name))).hash === name) return;
+    await setAside(store, path.join(objectsDir, name)); moved++;
+  });
+  for (const name of await readdir(snapshotsDir)) {
+    const id = /^([a-f0-9]{64})\.json$/u.exec(name)?.[1];
+    if (!id) continue;
+    try { await loadManifest(store, id); }
+    catch (error) { if (!isDamage(error)) throw error; await setAside(store, path.join(snapshotsDir, name)); moved++; }
+  }
+  return moved;
+}
+
+/**
+ * `createSnapshot` for the world in use. The store itself stays strict, but one damaged file in it (a failing drive, a
+ * power cut) must not keep a good world from being saved: damaged files are moved aside, kept, and the backup is made
+ * again from the world's own files. Older backups that cannot be completed any more are set aside with them.
+ */
+export async function createSnapshotRepairing(sourceDir: string, storeDir: string, parentId: string | null = null, options: SnapshotOptions = {}): Promise<SnapshotManifest> {
+  try { return await createSnapshot(sourceDir, storeDir, parentId, options); }
+  catch (error) {
+    const store = path.resolve(storeDir);
+    const parentGone = parentId !== null && (error as NodeJS.ErrnoException).code === 'ENOENT' &&
+      await lstat(path.join(store, 'snapshots', `${parentId}.json`)).then(() => false, (missing: NodeJS.ErrnoException) => missing.code === 'ENOENT');
+    if (!isDamage(error) && !parentGone) throw error;
+    if (isDamage(error) && !await setAsideDamaged(store)) throw error;
+    const snapshot = await createSnapshot(sourceDir, storeDir, parentId, { ...options, parentMayBeMissing: true });
+    if (isDamage(error)) {
+      const usage = await readStoreUsage(store);
+      for (const [id, manifest] of usage.manifests) {
+        if (manifest.files.some((file) => usage.objects.get(file.hash)?.size !== file.size)) await setAside(store, path.join(store, 'snapshots', `${id}.json`));
+      }
+    }
+    return snapshot;
+  }
+}
+
+/** Whether a backup's record was moved aside as damaged, so what came before it is cut off rather than replaced. */
+export async function wasSetAside(storeDir: string, id: string): Promise<boolean> {
+  return (await readdir(path.join(storeDir, DAMAGED_FOLDER)).catch(() => [] as string[])).some((name) => name.startsWith(`${id}.json.`));
 }
 
 /**
@@ -921,7 +995,9 @@ export async function createSnapshot(
   await assertPhysicalDisjoint(sourceDir, storeDir);
   if (!(await lstat(sourceDir)).isDirectory()) throw new Error('Source must be a directory');
   // The store was walked once above; reading the parent does not repeat that walk.
-  if (parentId !== null) await loadManifest(storeDir, parentId);
+  if (parentId !== null) await loadManifest(storeDir, parentId).catch((error: NodeJS.ErrnoException) => {
+    if (!options.parentMayBeMissing || error.code !== 'ENOENT') throw error;
+  });
   const started = Date.now();
   const { inventory: before, files: entries } = await scanSource(sourceDir, options.exclude);
   const store = path.resolve(storeDir);

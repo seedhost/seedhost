@@ -78,6 +78,21 @@ export async function entryData(source: ZipSource, entry: ZipEntryRef, maxBytes:
   return data;
 }
 
+/** Mod metadata as Fabric's own lenient reader takes it: published mods hold raw tabs and line breaks inside strings. */
+export function parseModJson(text: string): unknown {
+  try { return JSON.parse(text) as unknown; }
+  catch {
+    let out = '', from = 0, quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code === 0x22) quoted = !quoted;
+      else if (quoted && code === 0x5c) i++;
+      else if (quoted && code < 0x20) { out += text.slice(from, i) + JSON.stringify(text[i]).slice(1, -1); from = i + 1; }
+    }
+    return JSON.parse(out + text.slice(from)) as unknown;
+  }
+}
+
 export async function withFileSource<T>(file: string, work: (source: ZipSource) => Promise<T>): Promise<T> {
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
@@ -104,7 +119,7 @@ async function modJson(source: ZipSource, entries: Map<string, ZipEntryRef>): Pr
   const entry = entries.get('fabric.mod.json');
   if (!entry) return null;
   try {
-    const value = JSON.parse((await entryData(source, entry, MAX_JSON_BYTES)).toString('utf8').replace(/^\uFEFF/, '')) as unknown;
+    const value = parseModJson((await entryData(source, entry, MAX_JSON_BYTES)).toString('utf8').replace(/^\uFEFF/, ''));
     return value && typeof value === 'object' && !Array.isArray(value) ? value as ModJson : null;
   } catch { return null; }
 }

@@ -344,6 +344,13 @@ async function hashFile(file: string): Promise<{ hash: string; size: number }> {
 
 export interface CopyProgress { doneBytes: number; doneFiles: number }
 
+/** Run copies side by side. A failure is reported only once every other copy has ended, so clean-up finds nothing still being written. */
+async function runWorkers(count: number, work: () => Promise<void>, stop: () => void): Promise<void> {
+  const results = await Promise.allSettled(Array.from({ length: Math.min(COPY_CONCURRENCY, count) }, () => work().catch((error) => { stop(); throw error; })));
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
 /**
  * Copy a scanned server folder into `destination` (a new folder) and prove it: every file is hashed while it is read,
  * hashed again from the destination, and must match in size and content; afterwards the source must be unchanged
@@ -370,10 +377,9 @@ export async function copyServerFolder(source: string, destination: string, scan
     doneFiles++;
     onProgress({ doneBytes, doneFiles });
   };
-  const workers = Array.from({ length: Math.min(COPY_CONCURRENCY, scan.files.length) }, async () => {
+  await runWorkers(scan.files.length, async () => {
     while (next < scan.files.length) await copyOne(scan.files[next++]!);
-  });
-  await Promise.all(workers);
+  }, () => { next = scan.files.length; });
   // Nothing may have changed the original while it was copied (a program still writing to the world).
   for (const file of scan.files) {
     const info = await lstat(path.join(from, file.relative)).catch(() => null);
@@ -423,7 +429,7 @@ export async function scanServerStore(
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
           if (cursor !== startId) break;
-          refuse(`A backup record (${cursor.slice(0, 8)}) is missing from the backup store, so this server’s backups can’t be moved safely.`);
+          refuse(`A backup record (${cursor.slice(0, 8)}) is missing from the backup store, so this server’s backups can’t be moved safely. Press Back up now, then move it again.`);
         }
         throw error;
       }
@@ -495,9 +501,9 @@ export async function copyServerStore(
     doneFiles++;
     onProgress({ doneBytes, doneFiles });
   };
-  await Promise.all(Array.from({ length: Math.min(COPY_CONCURRENCY, plan.objects.length) }, async () => {
+  await runWorkers(plan.objects.length, async () => {
     while (nextObject < plan.objects.length) await copyObject(plan.objects[nextObject++]!);
-  }));
+  }, () => { nextObject = plan.objects.length; });
 
   let nextSnap = 0;
   const copySnapshot = async (snap: { id: string; size: number }): Promise<void> => {
@@ -515,9 +521,9 @@ export async function copyServerStore(
     doneFiles++;
     onProgress({ doneBytes, doneFiles });
   };
-  await Promise.all(Array.from({ length: Math.min(COPY_CONCURRENCY, plan.snapshots.length) }, async () => {
+  await runWorkers(plan.snapshots.length, async () => {
     while (nextSnap < plan.snapshots.length) await copySnapshot(plan.snapshots[nextSnap++]!);
-  }));
+  }, () => { nextSnap = plan.snapshots.length; });
 
   const [copiedObjects, copiedSnaps] = await Promise.all([readdir(objectsDir), readdir(snapshotsDir)]);
   if (copiedObjects.length !== plan.objects.length || copiedSnaps.length !== plan.snapshots.length) {

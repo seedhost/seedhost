@@ -4,6 +4,7 @@ import { pipeline } from 'node:stream/promises';
 import { lstat, mkdir, open, readdir, rm, statfs, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { crc32, createInflateRaw } from 'node:zlib';
+import { isUtf8 } from 'node:buffer';
 import { centralDirectory, entryData, withFileSource } from './fabric-loader.js';
 
 /**
@@ -19,7 +20,7 @@ export interface ZipLimits {
   maxTotalBytes: number;
   /** Largest single file. */
   maxEntryBytes: number;
-  /** Highest uncompressed:compressed ratio for any file larger than 1 MiB (a "zip bomb" signal). */
+  /** Highest uncompressed:compressed ratio for the archive, and for any file larger than 1 GiB (a "zip bomb" signal). */
   maxRatio: number;
 }
 export const DEFAULT_ZIP_LIMITS: ZipLimits = { maxEntries: 250_000, maxTotalBytes: 64 * 1024 ** 3, maxEntryBytes: 16 * 1024 ** 3, maxRatio: 200 };
@@ -28,13 +29,27 @@ export interface ExtractOptions { limits?: Partial<ZipLimits>; onProgress?: (pro
 
 interface Entry { name: string; method: number; flags: number; crc: number; compressedSize: number; size: number; localOffset: number; directory: boolean }
 
-const UNSAFE = (name: string) => new Error(`This .zip has a file name that isn’t allowed: ${JSON.stringify(name.slice(0, 120))}. Nothing was imported.`);
+const UNSAFE = (name: string) => new Error(`This .zip has a file name that isn’t allowed: ${JSON.stringify(name.slice(0, 120))}. Nothing was imported. Rename or remove that file, then zip the folder again.`);
 const DAMAGED = (detail: string) => new Error(`This .zip looks damaged (${detail}). Zip the folder again.`);
 const DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?:\..*)?$/i;
 
+/** Letters 128–255 of the DOS code page zip names use when they aren't marked as UTF-8 (Explorer, older archivers). */
+const CP437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
+function decodeName(raw: Buffer, utf8: boolean, extra: Buffer): string {
+  // Info-ZIP's Unicode name: only valid while its checksum still matches the plain name beside it.
+  for (let at = 0; !utf8 && at + 4 <= extra.length;) {
+    const end = at + 4 + extra.readUInt16LE(at + 2);
+    if (extra.readUInt16LE(at) === 0x7075 && end <= extra.length && end - at > 9 && extra[at + 4] === 1 && extra.readUInt32LE(at + 5) === (crc32(raw) >>> 0)) return extra.subarray(at + 9, end).toString('utf8');
+    at = end;
+  }
+  if (utf8 || isUtf8(raw)) return raw.toString('utf8');
+  return Array.from(raw, (byte) => byte < 0x80 ? String.fromCharCode(byte) : CP437[byte - 0x80]!).join('');
+}
+
 /** Every path segment must be a plain, Windows-storable name; the joined path can never leave the target. */
 function safeName(raw: string): string {
-  const normalized = raw.replaceAll('\\', '/');
+  // `tar -a -c -f x.zip .` starts every name with ./; Macs store accented letters in two parts.
+  const normalized = raw.normalize('NFC').replaceAll('\\', '/').replace(/^(?:\.\/)+(?=.)/, '');
   if (!normalized || normalized.length > 1024 || normalized.includes('\0') || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) throw UNSAFE(raw);
   const parts = normalized.replace(/\/$/, '').split('/');
   for (const part of parts) {
@@ -88,8 +103,8 @@ async function listEntries(handle: FileHandle, size: number, limits: ZipLimits):
     const external = cd.readUInt32LE(cursor + 38);
     let localOffset = cd.readUInt32LE(cursor + 42);
     if (cursor + 46 + nameLength + extraLength + commentLength > cd.length) throw DAMAGED('its file list is cut short');
-    const rawName = cd.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8');
     const extra = cd.subarray(cursor + 46 + nameLength, cursor + 46 + nameLength + extraLength);
+    const rawName = decodeName(cd.subarray(cursor + 46, cursor + 46 + nameLength), (flags & 0x0800) !== 0, extra);
     cursor += 46 + nameLength + extraLength + commentLength;
     // Zip64 extended information: only the fields whose 32-bit value is saturated are present, in this order.
     for (let at = 0; at + 4 <= extra.length;) {
@@ -110,13 +125,15 @@ async function listEntries(handle: FileHandle, size: number, limits: ZipLimits):
     if (unixType === 0o120000) throw new Error(`This .zip contains a link (${JSON.stringify(rawName.slice(0, 120))}). Zip the real files instead.`);
     if (unixType && unixType !== 0o100000 && unixType !== 0o040000) throw UNSAFE(rawName);
     if ((external & 0x400) !== 0 && madeBy !== 3) throw new Error(`This .zip contains a Windows link (${JSON.stringify(rawName.slice(0, 120))}). Zip the real files instead.`);
+    if (rawName === './' || rawName === '.\\') continue; // The zipped folder itself.
     const name = safeName(rawName);
     if (directory) { entries.push({ name, method, flags, crc, compressedSize, size: 0, localOffset, directory }); continue; }
     if (flags & 0x1) throw new Error('This .zip is password-protected. Zip it again without a password.');
     if (method !== 0 && method !== 8) throw new Error(`This .zip uses compression Seed Hosting can’t read${method === 9 ? ' (Deflate64)' : ''}. Zip it again with 7-Zip.`);
     if (!Number.isSafeInteger(entrySize) || !Number.isSafeInteger(compressedSize) || !Number.isSafeInteger(localOffset) || localOffset + 30 > size) throw DAMAGED(`${name} is out of range`);
     if (entrySize > limits.maxEntryBytes) throw new Error(`${name} is over the ${Math.round(limits.maxEntryBytes / 1024 ** 3)} GB per-file limit.`);
-    if (entrySize > 1024 ** 2 && entrySize > Math.max(compressedSize, 1) * limits.maxRatio) throw new Error(`${name} is compressed unusually tightly, like a zip bomb. Nothing was imported.`);
+    // One nearly empty database or region file is normal; the whole archive's ratio and size are checked before unpacking.
+    if (entrySize > 1024 ** 3 && entrySize > Math.max(compressedSize, 1) * limits.maxRatio) throw new Error(`${name} is compressed unusually tightly, like a zip bomb. Nothing was imported.`);
     entries.push({ name, method, flags, crc, compressedSize, size: entrySize, localOffset, directory });
   }
   // Names are unique ignoring case (Windows), and no file may also be used as a folder.
@@ -164,7 +181,7 @@ export async function extractZip(archive: string, target: string, options: Extra
       throw new Error('This .zip is compressed unusually tightly, like a zip bomb. Nothing was imported.');
     }
     const free = await statfs(target).then(s => Number(s.bavail) * Number(s.bsize)).catch(() => null);
-    const needed = totalBytes * 2 + (options.reserveBytes ?? 0); // unpacked copy + the app's own working copy
+    const needed = totalBytes * 3 + (options.reserveBytes ?? 0); // the unpacked files, the first backup and the server itself
     if (free !== null && free < needed) throw new Error(`Not enough disk space: needs about ${(needed / 1024 ** 3).toFixed(1)} GB, ${(free / 1024 ** 3).toFixed(1)} GB free.`);
     const progress: ZipProgress = { doneBytes: 0, totalBytes, doneFiles: 0, totalFiles: files.length };
     let lastProgressAt = 0;
@@ -249,12 +266,20 @@ async function looksLikeServer(dir: string): Promise<boolean> {
   return await isDir(path.join(dir, 'libraries', 'net', 'minecraftforge')) || await isDir(path.join(dir, 'libraries', 'net', 'neoforged'));
 }
 
-/** The folder that holds the server: `dir` itself, or the one folder it wraps (a few levels at most). */
+async function serverFoldersIn(dir: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await entriesOf(dir)) if (entry.isDirectory() && await looksLikeServer(path.join(dir, entry.name))) found.push(entry.name);
+  return found;
+}
+
+/** The folder that holds the server: `dir` itself, the only server folder in it, or the one folder it wraps (a few levels at most). */
 export async function findServerRoot(dir: string): Promise<string> {
   let current = dir;
   for (let depth = 0; depth < 4; depth++) {
     if (await looksLikeServer(current)) return current;
     const entries = await entriesOf(current);
+    const servers = await serverFoldersIn(current);
+    if (servers.length === 1) return path.join(current, servers[0]!);
     if (entries.length !== 1 || !entries[0]!.isDirectory()) return current;
     current = path.join(current, entries[0]!.name);
   }
@@ -293,6 +318,17 @@ async function jarVersion(file: string): Promise<string | null> {
       return null;
     });
   } catch { return null; }
+}
+/** Which plugin server a jar is, from its contents (people rename them, usually to server.jar). Null: something else. */
+async function pluginPlatform(file: string): Promise<'paper' | 'purpur' | null> {
+  return withFileSource(file, async source => {
+    const entries = await centralDirectory(source), list = entries.get('META-INF/versions.list');
+    const versions = list ? (await entryData(source, list, 64 * 1024)).toString('utf8') : '';
+    if (/purpur/i.test(versions) || entries.has('org/purpurmc/purpur/PurpurConfig.class')) return 'purpur';
+    const bukkit = /[/\\\t](?:paper|spigot|craftbukkit|folia|pufferfish|leaves)-/i.test(versions) ||
+      ['META-INF/patches.list', 'patch.properties', 'patch.json', 'org/bukkit/craftbukkit/Main.class'].some(name => entries.has(name));
+    return bukkit ? 'paper' as const : null;
+  }).catch(() => null);
 }
 const versionInName = (name: string) => /(?:^|[-_.])(1\.\d+(?:\.\d+)?|[2-9]\d\.\d+(?:\.\d+)?)(?=[-_.]|\.jar$)/.exec(name)?.[1] ?? null;
 
@@ -365,10 +401,19 @@ export async function detectServer(root: string, from: 'zip' | 'folder' = 'zip')
   const bukkitLike = jars.find(name => /^(?:spigot|craftbukkit|folia|pufferfish|leaves)(?:-.+)?\.jar$/i.test(name));
   if (bukkitLike) return { loader: 'paper', gameVersion: await jarVersion(path.join(root, bukkitLike)) ?? versionInName(bukkitLike), args: ['-jar', bukkitLike, 'nogui'], mods: plugins };
 
+  // A server jar under any other name: the usual server.jar, or the only jar there is.
+  const renamed = vanillaJar ?? (jars.length === 1 && !/installer/i.test(jars[0]!) && await jarVersion(path.join(root, jars[0]!)) ? jars[0] : undefined);
+  if (renamed) {
+    const platform = await pluginPlatform(path.join(root, renamed));
+    if (platform) return { loader: platform, gameVersion: await jarVersion(path.join(root, renamed)) ?? versionInName(renamed) ?? await vanillaVersion(), args: ['-jar', renamed, 'nogui'], mods: plugins };
+    if (!vanillaJar) return { loader: 'vanilla', gameVersion: await jarVersion(path.join(root, renamed)), args: ['-jar', renamed, 'nogui'], mods: 0 };
+  }
   if (vanillaJar) return { loader: 'vanilla', gameVersion: await vanillaVersion(), args: ['-jar', vanillaJar, 'nogui'], mods: 0 };
 
   // Not runnable: say what the zip (or folder) holds and what is missing.
   const it = from === 'zip' ? 'This .zip' : 'This folder';
+  if (has('bedrock_server.exe') || has('bedrock_server')) throw new Error(`${it} holds a Bedrock server. Seed Hosting runs Java Edition servers; Bedrock players can join one when you turn on “Let Bedrock players join”.`);
+  if ((await serverFoldersIn(root)).length > 1) throw new Error(`${it} holds more than one server. Import one server folder at a time.`);
   const world = has('level.dat') || (await Promise.all(entries.filter(e => e.isDirectory()).map(e => isFile(path.join(root, e.name, 'level.dat'))))).some(Boolean);
   const looksServer = has('server.properties') || has('eula.txt');
   if (looksServer) throw new Error(from === 'zip' ? 'No server .jar found. Zip the whole server folder, including its .jar files and libraries folder.' : 'No server .jar found. Choose the whole server folder, including its .jar files and libraries folder.');
@@ -394,6 +439,10 @@ export async function resolveImportTarget(pickedPath: string): Promise<ResolvedI
   if (/\.mrpack$/i.test(pickedPath)) throw new Error('For a .mrpack, use Install a modpack.');
   if (/\.zip$/i.test(pickedPath)) return { kind: 'zip', path: pickedPath, filename: path.basename(pickedPath), bytes: info.size };
 
+  // The folder around an archive (often Downloads) is not what was picked. A server's own rotated logs still count.
+  if (/\.(?:7z|rar|tar|tgz|tbz2?|txz|(?:tar\.)?(?:gz|xz|bz2|zst))$/i.test(pickedPath) && !/\.log\.gz$/i.test(pickedPath)) {
+    throw new Error(`Seed Hosting can’t open ${path.extname(pickedPath).toLowerCase()} archives. Unpack it first, then choose the unpacked server folder (or a .zip of it).`);
+  }
   let cursor = path.dirname(pickedPath);
   const startDir = cursor;
   let markerFallback: string | null = null;

@@ -1,9 +1,9 @@
-import { constants } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { isModKind, isModName, listMods, modsDirectory, type ModEntry, type ModKind } from './mods.js';
-import { detectModTarget, isGameVersion, isModLoader, isProjectKey, type ModLoader, type ModTarget } from './modrinth.js';
+import { detectModTarget, isGameVersion, isModLoader, isProjectKey, type ModLoader, type ModrinthClient, type ModTarget } from './modrinth.js';
 
 export interface ModSource { provider: 'modrinth'; projectId: string; versionId: string; slug: string; title: string; versionNumber: string; sha512: string; loader: ModLoader; gameVersion: string }
 export interface IndexedMod { kind: ModKind; name: string; source: ModSource }
@@ -119,6 +119,43 @@ export async function sourceMatches(serverDir: string, mod: IndexedMod, cache?: 
     }
     return matches;
   } finally { await handle.close(); }
+}
+
+/**
+ * Bring the mod list in line with the folders: jars that came with a modpack or were copied in by hand are looked up
+ * on Modrinth by checksum and listed like any other, and records of jars that are gone are dropped. Without this,
+ * nothing that depends on such a mod could be installed or updated. Files Modrinth doesn't know stay unlisted.
+ */
+export async function adoptInstalledMods(serverDir: string, client: Pick<ModrinthClient, 'versionsFromHashes' | 'projects'>): Promise<void> {
+  const index = await readModIndex(serverDir);
+  const target = await modTarget(serverDir, index);
+  if (!target.loader || !target.gameVersion) return;
+  const present = new Set<string>(), unlisted: Array<{ kind: ModKind; name: string; sha512: string }> = [];
+  const listed = new Set(index.mods.map((mod) => `${mod.kind}:${mod.name.toLowerCase()}`));
+  for (const kind of ['server', 'client'] as const) {
+    for (const loader of new Set([target.loader, ...index.mods.filter((mod) => mod.kind === kind).map((mod) => mod.source.loader)])) {
+      for (const entry of await listMods(serverDir, kind, loader)) {
+        const key = `${kind}:${entry.name.toLowerCase()}`;
+        if (present.has(key)) continue;
+        present.add(key);
+        if (listed.has(key) || loader !== target.loader || entry.size > 512 * 1024 ** 2 || !isModName(entry.name)) continue;
+        const hash = createHash('sha512');
+        for await (const chunk of createReadStream(path.join(modsDirectory(serverDir, kind, loader), entry.name))) hash.update(chunk as Buffer);
+        unlisted.push({ kind, name: entry.name, sha512: hash.digest('hex') });
+      }
+    }
+  }
+  const mods = index.mods.filter((mod) => present.has(`${mod.kind}:${mod.name.toLowerCase()}`));
+  if (unlisted.length) {
+    const found = await client.versionsFromHashes(unlisted.map((mod) => mod.sha512)).catch(() => ({} as Awaited<ReturnType<ModrinthClient['versionsFromHashes']>>));
+    const ids = [...new Set(Object.values(found).map((version) => version.projectId))];
+    const projects = new Map((ids.length ? await client.projects(ids).catch(() => []) : []).map((project) => [project.id, project]));
+    for (const mod of unlisted) {
+      const version = found[mod.sha512], project = version && projects.get(version.projectId);
+      if (project) mods.push({ kind: mod.kind, name: mod.name, source: { provider: 'modrinth', projectId: project.id, versionId: version.id, slug: project.slug, title: project.title, versionNumber: version.versionNumber, sha512: mod.sha512, loader: target.loader, gameVersion: target.gameVersion } });
+    }
+  }
+  if (mods.length !== index.mods.length || mods.some((mod, i) => mod !== index.mods[i])) await writeModIndex(serverDir, { ...index, mods });
 }
 
 export async function indexedMods(serverDir: string, kind: ModKind, index: ModIndex, cache?: ModVerificationCache, loader?: ModLoader | null): Promise<ModEntry[]> {

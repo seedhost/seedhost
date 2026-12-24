@@ -227,7 +227,9 @@ test('the apply script waits for the app, swaps the install folder and relaunche
   });
   await updater.check();
   await updater.download();
-  const started = await updater.install();
+  const [started, again] = await Promise.all([updater.install(), updater.install()]);
+  assert.equal(await updater.install(), started, 'pressing Update again never starts a second installer');
+  assert.equal(again, started);
   assert.ok(started.scriptPath.endsWith('apply-update.ps1'));
   await waitFor(async () => (await readFile(path.join(install, 'relaunched.marker'), 'utf8')).includes('launched'), { timeout: 25000 });
   assert.equal(await readFile(path.join(install, 'SeedHost.exe'), 'utf8'), 'new-exe-bytes');

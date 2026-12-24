@@ -298,10 +298,12 @@
     $('error-banner').hidden = false;
     if ($('setup-dialog').open) { $('setup-error').textContent = message; $('setup-error').hidden = false; }
     if (kind !== 'state' && !repeated) window.seedSounds?.action('errorShown');
-    window.seedModSafety?.render(state, typeof modsEditable === 'function' ? !modsEditable() : isBusy());
+    window.seedModSafety?.render(state, typeof modUndoReady === 'function' ? !modUndoReady() : isBusy());
   }
 
   const setupSteps = ['server', 'address', 'runtime', 'friends', 'ready'];
+  // A Rust server has its own join address and no Java or memory to choose.
+  const guideSteps = () => setupServer()?.game === 'rust' ? ['server', 'friends', 'ready'] : setupSteps;
   const DEFAULT_SERVER_NAME = 'My Minecraft server';
   const RECENT_RELEASES = 10;
 
@@ -453,7 +455,7 @@
     };
   }
   function setupPayload() {
-    return { step: setupDraft.step, dismissed: setupDraft.dismissed, completed: setupDraft.completed, ...(setupDraft.friendsConfigured ? { friendsConfigured: setupDraft.friendsConfigured } : {}), skipped: [...setupDraft.skipped], draft: { name: $('setup-name').value, loader: $('setup-loader').value, gameVersion: $('setup-version').value, memoryMiB: Number($('setup-runtime-memory').value), ...setupWorldChoices() } };
+    return { step: setupDraft.step, dismissed: setupDraft.dismissed, completed: setupDraft.completed, ...(setupDraft.friendsConfigured ? { friendsConfigured: setupDraft.friendsConfigured } : {}), skipped: [...setupDraft.skipped], draft: { name: $('setup-name').value.trim() ? $('setup-name').value : setupDraft.draft.name?.trim() ? setupDraft.draft.name : 'My Minecraft server', loader: $('setup-loader').value, gameVersion: $('setup-version').value, memoryMiB: Number($('setup-runtime-memory').value), ...setupWorldChoices() } };
   }
   function renderVersions() {
     const selected = $('setup-version').value || setupDraft?.draft.gameVersion || '';
@@ -498,8 +500,8 @@
     const optional = [checks.friends];
     const rows = [
       [Boolean(server), server ? `Server: ${server.name}` : 'Server: not created yet — go back to “Your server”.'],
-      [setupPrepared(), setupPrepared() ? `Runs with ${java ? `Java ${java.major}` : 'your chosen Java'}${memory ? ` and ${formatMemory(memory)} of memory` : ''}.` : server?.modInstallError ? `Java & memory: unavailable until this is repaired — ${server.modInstallError}` : 'Java & memory: not set yet.'],
-      [checks.address === 'complete', checks.address === 'complete' && setupAddressValue() ? `Public address: ${setupAddressValue()}` : checks.address === 'complete' ? 'Public address: playit.gg is connected. New worlds get an address automatically.' : checks.address === 'skipped' ? 'Public address: skipped. Turn it on any time from the server’s Join address card.' : 'Public address: not set up yet (optional).'],
+      server?.game === 'rust' ? [setupPrepared(), setupPrepared() ? 'Rust server files: installed.' : 'Rust server files: not downloaded yet. Do that on the server’s Overview.'] : [setupPrepared(), setupPrepared() ? `Runs with ${java ? `Java ${java.major}` : 'your chosen Java'}${memory ? ` and ${formatMemory(memory)} of memory` : ''}.` : server?.modInstallError ? `Java & memory: unavailable until this is repaired — ${server.modInstallError}` : 'Java & memory: not set yet.'],
+      server?.game === 'rust' ? [false, 'Join address for friends: turn it on from the server’s Overview (optional).'] : [checks.address === 'complete', checks.address === 'complete' && setupAddressValue() ? `Public address: ${setupAddressValue()}` : checks.address === 'complete' ? 'Public address: playit.gg is connected. New worlds get an address automatically.' : checks.address === 'skipped' ? 'Public address: skipped. Turn it on any time from the server’s Join address card.' : 'Public address: not set up yet (optional).'],
       [checks.friends === 'complete', setupDraft?.friendsConfigured === 'request-pending' ? 'Friends: request configured — waiting for them to accept.' : setupDraft?.friendsConfigured === 'accepted' ? 'Friends: accepted and confirmed.' : state?.relay ? `Friends: in group “${state.relay.name}”.` : checks.friends === 'skipped' ? 'Friends: skipped — add them any time from the Friends tab.' : 'Friends: not set up yet — finish the step or explicitly skip it.'],
 
     ];
@@ -507,7 +509,7 @@
     if ($('setup-ready-list').dataset.signature === signature) return;
     $('setup-ready-list').dataset.signature = signature;
     $('setup-ready-list').replaceChildren(...rows.map(([done, text]) => { const item = element('li', done ? 'is-done' : '', text); return item; }));
-    $('setup-ready-copy').textContent = setupProgress()?.completed && optional.every(check => check === 'complete' || check === 'skipped') ? 'Setup is complete. You can reopen this guide any time from the sidebar.' : 'Finish your server and memory, then send or accept a friend request, or skip Friends. Nothing is falsely marked done.';
+    $('setup-ready-copy').textContent = setupProgress()?.completed && optional.every(check => check === 'complete' || check === 'skipped') ? 'Setup is complete. You can reopen this guide any time from the sidebar.' : server?.game === 'rust' ? 'Send or accept a friend request, or skip Friends, to finish the guide.' : 'Finish your server and memory, then send or accept a friend request, or skip Friends. Nothing is falsely marked done.';
   }
   function renderSetup() {
     const blocked = !bridgeReady || isBusy();
@@ -518,17 +520,20 @@
       if (!state.server && state.onboarding && !state.onboarding.dismissed && !state.onboarding.completed) queueMicrotask(() => openSetup());
     }
     if (!$('setup-dialog').open || !setupDraft) return;
-    const step = setupDraft.step, server = setupServer();
+    const server = setupServer(), isRust = server?.game === 'rust';
+    if (!guideSteps().includes(setupDraft.step)) setupDraft.step = 'friends';
+    const step = setupDraft.step;
     // The guide never moves the account card: Friends and hosting stay in their own workspaces.
     for (const panel of document.querySelectorAll('[data-setup-panel]')) panel.hidden = panel.dataset.setupPanel !== step;
     for (const button of document.querySelectorAll('[data-setup-step]')) {
+      button.hidden = !guideSteps().includes(button.dataset.setupStep);
       button.setAttribute('aria-current', button.dataset.setupStep === step ? 'step' : 'false');
       button.dataset.done = String(stepDone(button.dataset.setupStep));
       button.dataset.status = setupChecks()[button.dataset.setupStep];
       button.title = { complete: 'Configured', skipped: 'Skipped — you can set this up any time', pending: 'Not set up yet', unavailable: 'Unavailable until the problem is repaired' }[button.dataset.status];
       button.disabled = blocked;
     }
-    $('setup-position').textContent = `Step ${setupSteps.indexOf(step) + 1} of ${setupSteps.length}`;
+    $('setup-position').textContent = `Step ${guideSteps().indexOf(step) + 1} of ${guideSteps().length}`;
     const choosingWorld = step === 'server' && !server;
     const titles = { choose: state?.servers?.length ? 'Add a server' : 'Welcome to Seed Hosting', create: 'Create a new world', modpack: 'Install a modpack', rust: 'Create a Rust server' };
     $('setup-title').textContent = choosingWorld ? titles[setupMode] : 'Setup guide';
@@ -556,7 +561,10 @@
     // Hardcore worlds always use Hard difficulty: the choice is locked at Hard while Hardcore is on.
     $('setup-difficulty').disabled = blocked || Boolean(server) || $('setup-hardcore').checked;
     $('setup-existing').hidden = !server;
-    $('setup-existing').textContent = server ? `✓ “${server.name}” is ready on this PC. Continue to set up its public address and memory.` : '';
+    $('setup-existing').textContent = !server ? '' : isRust ? `✓ “${server.name}” is ready on this PC. Its join address is on the server’s Overview.` : `✓ “${server.name}” is ready on this PC. Continue to set up its public address and memory.`;
+    $('setup-howto-rust').hidden = !isRust; $('setup-howto-minecraft').hidden = isRust;
+    if (isRust) $('setup-howto-rust-connect').textContent = `client.connect 127.0.0.1:${server.playerPort}`;
+    $('setup-versions-retry').hidden = setupMetadataLoading || setupReleases.length > 0; $('setup-versions-retry').disabled = blocked;
     $('setup-import').disabled = blocked || Boolean(server);
     $('setup-choose-create').disabled = blocked || Boolean(server);
     if ($('setup-choose-rust')) $('setup-choose-rust').disabled = blocked || Boolean(server);
@@ -834,7 +842,7 @@
     if (button.dataset.action === 'delete-confirmed') return runAction('deleteServer', { id }, () => { $('server-list').dataset.signature = ''; });
   });
   $('import-server-empty').addEventListener('click', () => { if (!$('import-server-empty').disabled) openImport(); });
-  $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; renderSetup(); $('setup-name').focus(); });
+  $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; if (!setupReleases.length && !setupVersionError) void loadSetupMetadata(); renderSetup(); $('setup-name').focus(); });
   $('setup-choose-rust')?.addEventListener('click', () => { if ($('setup-choose-rust').disabled) return; setupMode = 'rust'; renderSetup(); $('setup-rust-name')?.focus(); });
   $('setup-rust-back')?.addEventListener('click', () => { setupMode = 'choose'; renderSetup(); });
   $('setup-choose-modpack')?.addEventListener('click', () => { if ($('setup-choose-modpack').disabled) return; setupMode = 'modpack'; renderSetup(); if (setupModpackQuery === null && !setupModpackLoading) void searchSetupModpacks(0, ''); $('setup-modpack-query')?.focus(); });
@@ -862,7 +870,8 @@
   }
   async function keepDraftAndClose() {
     const draft = setupPayload().draft, saved = setupProgress()?.draft;
-    const valid = draft.name.trim() && draft.name.length <= 80 && !/[\x00-\x1f]/.test(draft.name) && /^[\w.+-]{0,32}$/.test(draft.gameVersion) && Number.isInteger(draft.memoryMiB) && draft.memoryMiB >= 512 && draft.memoryMiB <= 65536;
+    // An emptied name is an abandoned edit: the payload's stand-in name is only for moving between steps.
+    const valid = $('setup-name').value.trim() && draft.name.length <= 80 && !/[\x00-\x1f]/.test(draft.name) && /^[\w.+-]{0,32}$/.test(draft.gameVersion) && Number.isInteger(draft.memoryMiB) && draft.memoryMiB >= 512 && draft.memoryMiB <= 65536;
     // A failed save leaves the guide open with its error and a "Close without saving progress" button.
     if (setupDraftEdited && valid && JSON.stringify(draft) !== JSON.stringify(saved) && !await saveSetup(setupDraft.step)) return;
     closeSetup();
@@ -877,7 +886,7 @@
   });
   $('setup-back').addEventListener('click', () => {
     if (setupDraft.step === 'server' && (setupMode === 'create' || setupMode === 'modpack' || setupMode === 'rust')) { setupMode = setupMode === 'modpack' ? setupModpackReturn : 'choose'; return renderSetup(); }
-    return saveSetup(setupSteps[Math.max(0, setupSteps.indexOf(setupDraft.step) - 1)]);
+    return saveSetup(guideSteps()[Math.max(0, guideSteps().indexOf(setupDraft.step) - 1)]);
   });
   // “Join a friend’s world” lands on the Friends page: the guide closes first, then sign-in or the add-by-username form is focused.
   let joinRouteToken = 0;
@@ -897,8 +906,8 @@
   $('setup-open-friends').addEventListener('click', () => { if (!$('setup-open-friends').disabled) { if (state?.server && !$('account-open').disabled) $('account-open').click(); else void routeGuideToAccountJoin(); } });
   // A page change closes the guide, so it can never float over a different workspace.
   window.addEventListener('seedhost-page-changed', () => { if ($('setup-dialog').open && !isBusy()) closeSetup(); });
-  $('setup-next').addEventListener('click', () => saveSetup(setupSteps[Math.min(setupSteps.length - 1, setupSteps.indexOf(setupDraft.step) + 1)], setupDraft.step === 'ready'));
-  $('setup-skip').addEventListener('click', () => saveSetup(setupSteps[setupSteps.indexOf(setupDraft.step) + 1], false, true));
+  $('setup-next').addEventListener('click', () => saveSetup(guideSteps()[Math.min(guideSteps().length - 1, guideSteps().indexOf(setupDraft.step) + 1)], setupDraft.step === 'ready'));
+  $('setup-skip').addEventListener('click', () => saveSetup(guideSteps()[guideSteps().indexOf(setupDraft.step) + 1], false, true));
   $('setup-unskip').addEventListener('click', () => {
     if (!setupDraft || isBusy() || !setupDraft.skipped.includes(setupDraft.step)) return;
     setupDraft.skipped = setupDraft.skipped.filter(name => name !== setupDraft.step);
@@ -1036,6 +1045,16 @@
   });
   $('setup-import').addEventListener('click', () => { if (!$('setup-import').disabled) openImport(); });
 
+  // What the guide last said about missing versions, so that only this message goes away once they are there.
+  let setupVersionError = null;
+  $('setup-versions-retry').addEventListener('click', () => void loadSetupMetadata());
+  $('setup-version').addEventListener('change', () => clearVersionError());
+  window.addEventListener('online', () => { if ($('setup-dialog').open && !setupReleases.length) void loadSetupMetadata(); });
+  function clearVersionError() {
+    if (!setupVersionError || !$('setup-version').value) return;
+    if ($('setup-error').textContent.includes(setupVersionError)) $('setup-error').hidden = true;
+    $('setup-version').removeAttribute('aria-invalid'); setupVersionError = null;
+  }
   async function loadSetupMetadata() {
     if (setupMetadataLoading) return;
     setupMetadataLoading = true; renderSetup();
@@ -1052,9 +1071,10 @@
       }
       setupMetadataLoaded = results.every(r => r.status === 'fulfilled');
       const failures = results.filter(r => r.status === 'rejected');
+      if (results[0].status === 'rejected') setupVersionError = 'Couldn’t load Minecraft versions';
       if (failures.length) showError(`Couldn’t load ${results[0].status === 'rejected' ? 'Minecraft versions (check your internet connection)' : 'the Java list'}: ${failures.map(r => errorMessage(r.reason)).join('; ')}.`);
     } catch (error) { showError(errorMessage(error)); }
-    finally { setupMetadataLoading = false; renderVersions(); renderSetupJava(); renderSetup(); }
+    finally { setupMetadataLoading = false; renderVersions(); clearVersionError(); renderSetupJava(); renderSetup(); }
   }
   // Java is automatic when creating a world (found on this PC or installed from Mojang's official runtimes).
   // Only the Java & memory step lists runtimes, for imported servers or a deliberate change.
@@ -1096,8 +1116,13 @@
     event.preventDefault(); if ($('setup-create').disabled) return;
     const generation = setupGeneration;
     const { seed: _seed, worldType: _worldType, difficulty: _difficulty, hardcore: _hardcore, ...draft } = setupPayload().draft;
-    if (!draft.name.trim() || /[\0\r\n]/.test(draft.name)) return invalid('setup-name', 'Give your server a name.');
-    if (!draft.gameVersion) return invalid('setup-version', 'Choose a Minecraft version.');
+    if (!$('setup-name').value.trim() || /[\0\r\n]/.test(draft.name)) return invalid('setup-name', 'Give your server a name.');
+    if (!draft.gameVersion) {
+      if (!setupReleases.length) void loadSetupMetadata();
+      const message = setupReleases.length ? 'Choose a Minecraft version.' : 'The Minecraft versions are still loading. Try again in a moment.';
+      setupVersionError = message;
+      return invalid('setup-version', message);
+    }
     if (!Number.isSafeInteger(draft.memoryMiB) || draft.memoryMiB < 512 || draft.memoryMiB > setupMemoryGuide().max) return invalid('setup-runtime-memory', 'Choose an amount of memory on the Memory step.');
     $('setup-error').hidden = true;
     // Empty Java = automatic. Pressing Create is the EULA agreement shown beside the button.
@@ -1529,6 +1554,7 @@
       'route-changed': 'This world’s address on playit.gg now points somewhere else. Check it on playit.gg before sharing it with friends.',
     };
     const ownDetail = () => {
+      if (status?.readiness === 'disabled') return plainDetail(status.detail);
       if (!running) return groupOwnNote ? groupOwnNote.trim() + ' Start the server so friends can join.' : 'This is your world’s own address, and it stays the same every time. Start the server so friends can join.';
       if (st === 'pending') return 'playit is finishing your address (usually under a minute). You can already share it.' + groupOwnNote;
       const readiness = status?.readiness;
@@ -2114,7 +2140,7 @@
 
     $('settings-savebar').hidden = ['appearance', 'advanced', 'storage', 'help'].includes(settingsCategory) && !settingsDirty;
     window.seedDashboard.update(state, blocked);
-    window.seedModSafety?.render(state, typeof modsEditable === 'function' ? !modsEditable() : blocked);
+    window.seedModSafety?.render(state, typeof modUndoReady === 'function' ? !modUndoReady() : blocked);
     window.seedOptimize?.render(state, blocked);
   }
 
@@ -2398,6 +2424,8 @@
   const focusModInstall = id => [...$('mod-results').querySelectorAll('button[data-install]')].find(b => b.dataset.install === id)?.focus();
   const targetReady = () => !state?.server?.modsError && Boolean(state?.server?.modTarget?.loader && state?.server?.modTarget?.gameVersion);
   const modsEditable = () => bridgeReady && !isBusy() && Boolean(state?.server) && !state.server.modsError && isStopped() && sharedEditable();
+  // Undo is also the way out of an interrupted mod install, when nothing else about the mods can be changed.
+  const modUndoReady = () => modsEditable() || (Boolean(state?.server?.modInstallError) && bridgeReady && !isBusy() && isStopped() && sharedEditable());
   const projectInstalled = (hit) => ['server', 'client'].some((side) => (state?.server?.mods?.[side] || []).some((mod) => mod.source?.projectId === hit.projectId));
 
   function renderModBrowser() {
@@ -3662,9 +3690,9 @@
     try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied ✓'; setTimeout(() => { if (copy.isConnected) copy.textContent = 'Copy details'; }, 2000); }
     catch { window.seedToast?.('Couldn’t copy the details. Select the message and copy it by hand.', 'error'); }
   });
-  // Renaming is inline in the app's own window: no native prompt or confirmation. The core accepts up to 100 bytes
-  // of UTF-8 (an accented letter or an emoji takes more than one), so the counter and the check count the same way.
-  function renameBytes(value) { let bytes = 0; for (const ch of String(value ?? '').trim()) { const c = ch.codePointAt(0); bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return bytes; }
+  // Renaming is inline in the app's own window: no native prompt or confirmation. The core accepts up to 100 characters,
+  // but a group world's name must fit in 100 bytes of UTF-8 (an accented letter or an emoji takes more than one).
+  function renameBytes(value) { if (!state?.server?.group) return String(value ?? '').trim().length; let bytes = 0; for (const ch of String(value ?? '').trim()) { const c = ch.codePointAt(0); bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return bytes; }
   function renameTooLong() { return renameBytes($('rename-server-input').value) > 100; }
   function renameError(message) {
     $('rename-server-error').textContent = message; $('rename-server-error').hidden = !message;
@@ -4459,6 +4487,7 @@
         }
         return;
       }
+      if (msg.type === 'close-requested') { $('window-close').click(); return; }
       if (msg.type === 'state') { if (!document.hidden) void refresh(); return; }
       if (msg.type === 'batch' && Array.isArray(msg.events)) {
         let needsState = false;

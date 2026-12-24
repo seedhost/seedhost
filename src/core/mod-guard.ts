@@ -153,10 +153,20 @@ export async function rememberWorkingMods(serverDir: string, loader: ModLoader |
   return true;
 }
 
-/** Undo is offered when a set that started is saved and the mods differ from it now. */
-export async function workingModsUndo(serverDir: string, loader: ModLoader | null): Promise<{ available: boolean; savedAt: number | null; server: string[] }> {
+/** The Minecraft version and loader a mod list was made for, as "26.3 fabric"; null when it does not say. */
+async function targetOf(dir: string): Promise<{ gameVersion: string; key: string } | null> {
+  try {
+    const target = (JSON.parse(await readFile(path.join(dir, MOD_INDEX_FILE), 'utf8')) as { target?: { gameVersion?: unknown; loader?: unknown } }).target;
+    return typeof target?.gameVersion === 'string' && target.gameVersion ? { gameVersion: target.gameVersion, key: `${target.gameVersion} ${String(target.loader)}` } : null;
+  } catch { return null; }
+}
+
+/** Undo is offered when a set that started is saved and the mods differ from it now. `madeFor`: it belongs to another version. */
+export async function workingModsUndo(serverDir: string, loader: ModLoader | null): Promise<{ available: boolean; savedAt: number | null; server: string[]; madeFor?: string }> {
   const manifest = await readModSetManifest(path.join(serverDir, LAST_WORKING_DIR));
   if (!manifest) return { available: false, savedAt: null, server: [] };
+  const saved = await targetOf(path.join(serverDir, LAST_WORKING_DIR)), current = await targetOf(serverDir);
+  if (saved && current && saved.key !== current.key) return { available: false, savedAt: null, server: [], madeFor: saved.gameVersion };
   return { available: manifest.fingerprint !== await modSetFingerprint(serverDir, loader), savedAt: manifest.savedAt, server: manifest.server };
 }
 

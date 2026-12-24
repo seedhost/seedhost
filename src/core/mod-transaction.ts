@@ -6,7 +6,7 @@ import { MOD_INDEX_FILE } from './mod-index.js';
 
 /** Travels with the server, not the local profile. Its presence always requires explicit repair. */
 export const MOD_INSTALL_FENCE_FILE = 'seedhost-mod-install.json';
-const repairMessage = 'Incomplete or uncertain mod install; explicit repair is required before starting or snapshotting this server';
+const repairMessage = 'Incomplete or uncertain mod install: adding a mod was interrupted. In the Mods tab, press “Undo the last mod change” to repair it, then try again.';
 
 /** Call at start and ordinary snapshot/handoff boundaries, NOT at Stop/graceful shutdown boundaries.
  * Any fence (including a malformed file, directory or symlink) fails closed. Never auto-delete or infer recovery.

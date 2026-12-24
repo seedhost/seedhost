@@ -1,15 +1,15 @@
 import { mkdir, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { probeJava, type ServerSetupClient } from './server-setup.js';
-import { readModIndex, modTarget } from './mod-index.js';
+import { readModIndex, modTarget, writeModIndex } from './mod-index.js';
 import { installMod } from './mod-install.js';
 import type { ModrinthClient, ModLoader } from './modrinth.js';
-import { modsDirectory } from './mods.js';
+import { addMods, modsDirectory } from './mods.js';
 import {
   chooseFabricLoader, compareFabricVersions, describeFabricLoaderNeed, readFabricModRequirements, readInstalledFabricLoader,
   unmetFabricLoaderNeeds, joinNames, isLoaderVersion,
 } from './fabric-loader.js';
-import { checkMods, describeBlockingIssues, readServerMods, type ModPlatform, type PreflightContext, type PreflightIssue } from './mod-preflight.js';
+import { checkMods, describeBlockingIssues, rangeSatisfies, readServerMods, type ModPlatform, type PreflightContext, type PreflightIssue } from './mod-preflight.js';
 import { applyFabricLoaderFiles, deleteServerMod, moveModToClient } from './mod-guard.js';
 import { rm } from 'node:fs/promises';
 
@@ -36,6 +36,8 @@ export interface PreflightDeps {
   stagingRoot: string;
   /** Install missing required mods from Modrinth (not when the change was a removal). */
   allowInstall: boolean;
+  /** Server jars this change just added (see PreflightContext). */
+  added?: ReadonlySet<string>;
   /** Called before the Fabric Loader download starts (progress text). */
   onLoaderUpdate?: (version: string) => void;
   log: (line: string) => void;
@@ -81,7 +83,7 @@ export async function preflightContext(serverDir: string, executable: string | n
 const MODRINTH_KEYS: Record<string, string> = {
   fabric: 'fabric-api', 'fabric-api': 'fabric-api', 'fabric-permissions-api-v0': 'fabric-permissions-api',
   architectury: 'architectury-api', owo: 'owo-lib', yet_another_config_lib_v3: 'yacl',
-  forgeconfigapiport: 'forge-config-api-port', puzzleslib: 'puzzles-lib', kotlinforforge: 'kotlin-for-forge',
+  forgeconfigapiport: 'forge-config-api-port', puzzleslib: 'puzzles-lib', kotlinforforge: 'kotlin-for-forge', connectormod: 'connector',
   fabric_language_kotlin: 'fabric-language-kotlin', 'cloth-config2': 'cloth-config', cloth_config: 'cloth-config',
   geckolib: 'geckolib', resourcefullib: 'resourceful-lib', cardinal_components: 'cardinal-components-api',
   'balm-fabric': 'balm', bookshelf: 'bookshelf-lib', fzzy_config: 'fzzy-config',
@@ -112,6 +114,7 @@ export async function runModPreflight(deps: PreflightDeps): Promise<PreflightRep
   const found = await preflightContext(deps.serverDir, deps.executable);
   if (!found) return null;
   const { context, loader } = found;
+  if (deps.added) context.added = deps.added;
   const modsDir = modsDirectory(deps.serverDir, 'server', loader);
   const fixes: string[] = [];
   const failed = new Map<string, PreflightIssue>(); // fixes that were tried and didn't work, by issue key
@@ -123,7 +126,7 @@ export async function runModPreflight(deps: PreflightDeps): Promise<PreflightRep
     let progressed = false;
     for (const issue of todo.filter((i) => i.kind === 'duplicate')) {
       await deleteServerMod(deps.serverDir, issue.olderFile!, loader);
-      fixes.push(`Removed the older copy of ${issue.modName} (${issue.olderFile})`);
+      fixes.push(issue.misfit ? `Removed the copy of ${issue.modName} made for another Minecraft version (${issue.olderFile})` : `Removed the older copy of ${issue.modName} (${issue.olderFile})`);
       progressed = true;
     }
     for (const issue of todo.filter((i) => i.kind === 'client-only')) {
@@ -141,7 +144,7 @@ export async function runModPreflight(deps: PreflightDeps): Promise<PreflightRep
       const missing = new Map<string, PreflightIssue>();
       for (const issue of todo) if (issue.kind === 'missing' && !missing.has(issue.dependency!.id)) missing.set(issue.dependency!.id, issue);
       for (const [id, issue] of missing) {
-        const added = await installRequired(deps, modsDir, id);
+        const added = await copyFromPlayersMods(deps.serverDir, loader, issue) ?? await installRequired(deps, modsDir, id);
         if (added) { fixes.push(`Added ${added}, which ${issue.modName} needs`); progressed = true; }
         else for (const each of todo) if (each.kind === 'missing' && each.dependency?.id === id) failed.set(key(each), { ...each, fixable: false, message: `${each.message}, and Seed Hosting couldn’t find it on Modrinth for ${context.platform === 'fabric' ? 'Fabric' : context.platform} ${context.gameVersion}` });
       }
@@ -191,6 +194,22 @@ async function updateFabricLoader(deps: PreflightDeps, context: PreflightContext
     deps.log(`Couldn’t update Fabric Loader${chosen ? ` to ${chosen}` : ''}: ${reason}`);
     return { ok: false, transient: true, message: `${what}, and Seed Hosting couldn’t download it right now (${reason}). Check your internet connection and press Start again, or remove ${names} in the Mods tab` };
   }
+}
+
+/**
+ * Modpacks mark libraries "players only" that their own server mods need. The right version is then already in the
+ * players' mods, so it is copied from there (players keep theirs). Returns the mod's name.
+ */
+async function copyFromPlayersMods(serverDir: string, loader: ModLoader | null, issue: PreflightIssue): Promise<string | null> {
+  const need = issue.dependency!;
+  const clientDir = modsDirectory(serverDir, 'client');
+  const found = (await readServerMods(clientDir)).find((mod) => mod.provides.some((entry) => entry.id === need.id && rangeSatisfies(entry.version || null, need) !== false));
+  if (!found) return null;
+  try { await addMods(serverDir, 'server', [path.resolve(clientDir, found.file)], loader); } catch { return null; }
+  const index = await readModIndex(serverDir);
+  const listed = index.mods.find((mod) => mod.kind === 'client' && mod.name === found.file);
+  if (listed && !index.mods.some((mod) => mod.kind === 'server' && mod.name === found.file)) await writeModIndex(serverDir, { ...index, mods: [...index.mods, { ...listed, kind: 'server' }] });
+  return found.name;
 }
 
 /** Install a missing required mod from Modrinth; keeps it only if it really provides the id. Returns its title. */

@@ -211,6 +211,27 @@ export class RelayNode {
   private contactsLoaded = false;
   private closed = false;
   private openedAt = Date.now();
+  /** When this relay last knew it was running; a jump means this PC slept (or was off) in between. */
+  private lastAliveAt = Date.now();
+  private clockTimer?: NodeJS.Timeout;
+
+  /** Time this PC was off or asleep says nothing about the others: nobody could have reached it then. */
+  private noteClock(now = Date.now()): void {
+    const gap = now - this.lastAliveAt;
+    this.lastAliveAt = now;
+    if (gap > 60_000) this.forgiveSilence(gap, now);
+  }
+
+  private forgiveSilence(ms: number, now = Date.now()): void {
+    for (const id of Object.keys(this.contacts)) this.contacts[id] = Math.min(now, this.contacts[id]! + ms);
+    this.openedAt = Math.min(now, this.openedAt + ms);
+  }
+
+  private silentFor(device: string): number {
+    this.noteClock();
+    // A device missing from contacts.json (upgrade or unreadable history) is treated as newly seen at open().
+    return Math.max(0, Date.now() - (this.contacts[device] ?? this.openedAt));
+  }
   private contactsDirty = false;
   private contactsTimer?: NodeJS.Timeout;
   private contactsFlush?: Promise<void>;
@@ -416,7 +437,15 @@ export class RelayNode {
     await this.reload();
     // A move that never reached its commit point is cancelled when this PC restarts: the group stays here.
     if (this.config.moving && !this.config.movedTo) await this.mutate(async config => { delete config.moving; });
+    const firstLoad = !this.contactsLoaded;
     await this.loadContacts();
+    // The newest contact of any PC is the last moment this relay is known to have been running.
+    const heard = Object.values(this.contacts);
+    if (firstLoad && heard.length) this.forgiveSilence(Math.max(0, this.openedAt - Math.max(...heard)));
+    this.lastAliveAt = Date.now();
+    clearInterval(this.clockTimer);
+    this.clockTimer = setInterval(() => this.noteClock(), 15_000);
+    this.clockTimer.unref();
     // A crash or power cut mid-park leaves its staging directory behind; nothing can be in flight now.
     try {
       const reclaimed = await reclaimAbandonedTransfers(this.store);
@@ -662,8 +691,7 @@ export class RelayNode {
       const holder = custody.owner;
       if (!activeObservation && holder === source) throw new Error('This PC already holds the world; stop or hand it off locally instead.');
       if (this.hasLiveTrustedHostSession(holder)) throw new Error('That PC is still connected as the host; nothing was changed');
-      // A device missing from contacts.json (upgrade or unreadable history) is treated as newly seen at open().
-      const silentForMs = Math.max(0, Date.now() - (this.contacts[holder] ?? this.openedAt));
+      const silentForMs = this.silentFor(holder);
       if (silentForMs < STUCK_HOST_TIMEOUT_MS) {
         throw new Error(`That PC was in contact ${Math.round(silentForMs / 1000)} seconds ago. Recovery is allowed after ${Math.round(STUCK_HOST_TIMEOUT_MS / 60_000)} minutes without contact, and nothing was changed.`);
       }
@@ -700,7 +728,7 @@ export class RelayNode {
         observation.snapshotId === custody.snapshotId && observation.lineage === custody.lineage ? observation : null;
       const observed = (exact && ['starting', 'cancelled', 'hosting', 'stopped'].includes(exact.state) ? exact.state : 'none') as IdleReleaseResult['observed'];
       const connected = this.hasLiveTrustedHostSession(holder);
-      const silentForMs = Math.max(0, Date.now() - (this.contacts[holder] ?? this.openedAt));
+      const silentForMs = this.silentFor(holder);
       const base: IdleReleaseResult = { ...none, holderName: this.nameOf(holder), silentForMs, observed };
       // A world that ran on that PC may hold gameplay nobody else has: only the ten-minute recovery applies to it.
       if (connected || observed === 'hosting' || observed === 'stopped' || silentForMs < this.idleReleaseMs) return base;
@@ -1147,6 +1175,7 @@ export class RelayNode {
   onMovedAway?: () => Promise<void> | void;
   /** Mode B on this PC: stop the world this PC is hosting and hand it back, because a member pressed Start. */
   onYield?: () => Promise<void>;
+  private handingOver?: Promise<void>;
 
   /** What every member sees: who keeps this group online and how, and any pending request. */
   private keepOnlineAddr: { address: string | null; phase: 'online' | 'setup' | 'needs-setup' | 'error'; detail: string | null } | null = null;
@@ -1265,7 +1294,9 @@ export class RelayNode {
     if (!custody || custody.state !== 'transferred' || custody.owner !== on.device) return; // Nothing to hand over.
     if (!this.onYield) throw new Error('Seed Hosting isn’t open on the always-on PC, so it can’t hand the world over right now');
     this.log(`${this.nameOf(source) ?? 'A member'} pressed Start: the always-on PC stops the world and hands it over.`);
-    await Promise.race([this.onYield(), new Promise((_, reject) => setTimeout(() => reject(new Error('The always-on PC couldn’t hand the world over in time; try again')), 90_000).unref())]);
+    // Whoever asks (again) while the world is being handed over waits for that same hand-over.
+    this.handingOver ??= this.onYield().finally(() => { this.handingOver = undefined; });
+    await Promise.race([this.handingOver, new Promise((_, reject) => setTimeout(() => reject(new Error('The always-on PC couldn’t hand the world over in time; try again')), 90_000).unref())]);
   }
 
   /** Operations that change custody or membership wait while the authority moves, and stop for good once it moved. */
@@ -1872,12 +1903,12 @@ export class RelayNode {
         let stuckHosting: { device: string; name: string | null; silentForMs: number; timeoutMs: number; connected: boolean; recoverable: boolean } | null = null;
         if (observation && ['starting', 'hosting'].includes(observation.state)) {
           const connected = this.hasLiveTrustedHostSession(observation.owner);
-          const silentForMs = Math.max(0, Date.now() - (this.contacts[observation.owner] ?? this.openedAt));
+          const silentForMs = this.silentFor(observation.owner);
           stuckHosting = { device: observation.owner, name: this.nameOf(observation.owner), silentForMs, timeoutMs: STUCK_HOST_TIMEOUT_MS,
             connected, recoverable: !connected && silentForMs >= STUCK_HOST_TIMEOUT_MS };
         } else if (custody && custody.state === 'transferred' && !custody.pendingTarget && custody.owner !== source) {
           const connected = this.hasLiveTrustedHostSession(custody.owner);
-          const silentForMs = Math.max(0, Date.now() - (this.contacts[custody.owner] ?? this.openedAt));
+          const silentForMs = this.silentFor(custody.owner);
           if (!connected && silentForMs >= STUCK_HOST_TIMEOUT_MS) {
             stuckHosting = { device: custody.owner, name: this.nameOf(custody.owner), silentForMs, timeoutMs: STUCK_HOST_TIMEOUT_MS,
               connected: false, recoverable: true };
@@ -2137,6 +2168,7 @@ export class RelayNode {
     if (this.game) { await this.game.close(); this.game = undefined; }
     if (this.listener) { await this.listener.close(); this.listener = undefined; }
     await this.queue.catch(() => {});
+    clearInterval(this.clockTimer);
     if (this.contactsTimer) { clearTimeout(this.contactsTimer); this.contactsTimer = undefined; }
     await this.flushContacts().catch(() => {});
   }

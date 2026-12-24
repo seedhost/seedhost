@@ -637,6 +637,7 @@ test('a hosting PC that loses contact with the group stops the group agent befor
 
   // Ten silent minutes later the owner takes the world back and hosts it: only the owner's agent runs.
   skewClock(t, STUCK_HOST_TIMEOUT_MS + 60_000);
+  relay.lastAliveAt = Date.now(); // The relay kept running all that time; a bare jump would mean its PC slept.
   await owner.recoverStuckHosting(true);
   await owner.startGroup(peer.fingerprint, true);
   assert.deepEqual((await running(root)).up, ['owner']);

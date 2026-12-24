@@ -98,6 +98,16 @@ export function steamCmdExecutablePath(steamCmdDir: string, platform: string = p
   return path.join(steamCmdDir, platform === 'win32' ? 'steamcmd.exe' : 'steamcmd.sh');
 }
 
+/** What the usual Steam failures mean for the person; Steam only prints a number. The number stays on `cause`. */
+function steamCmdFailure({ code, tail }: { code: number | null; tail: string }): Error {
+  const raw = `SteamCMD exited with code ${code}${tail ? `: ${tail}` : ''}`;
+  const state = /state is (0x[0-9a-f]+) after update job/i.exec(tail)?.[1]?.toLowerCase();
+  const why = state === '0x202' || /not enough disk space|disk space/i.test(tail) ? 'There is not enough free space on this drive. Rust needs about 10 GB to download and more while it unpacks. Free up some space, then try again.'
+    : state === '0x602' || /disk write failure/i.test(tail) ? 'Steam couldn’t write the Rust files to this drive. The drive may be nearly full or in a format Steam can’t install to (it needs NTFS on Windows, not exFAT or FAT32). Use another drive, then try again.'
+      : state || /timed? ?out|no connection|failed to (?:connect|install)/i.test(tail) ? 'Steam couldn’t finish downloading Rust. Check your internet connection and try again: the download continues where it stopped.' : null;
+  return why ? new Error(why, { cause: new Error(raw) }) : new Error(raw);
+}
+
 export async function ensureSteamCmd(options: {
   steamCmdDir: string;
   onProgress?: (progress: RustInstallProgress) => void;
@@ -206,7 +216,7 @@ export async function installOrUpdateRustServer(options: {
       continue;
     }
     if (outcome.code === 7) throw new Error(`SteamCMD kept updating itself and never installed Rust (${MAX_SELF_UPDATE_RUNS} tries). Check your internet connection and try again.${outcome.tail ? ` Last output: ${outcome.tail}` : ''}`);
-    throw new Error(`SteamCMD exited with code ${outcome.code}${outcome.tail ? `: ${outcome.tail}` : ''}`);
+    throw steamCmdFailure(outcome);
   }
 
   function runSteamCmdOnce(): Promise<{ code: number | null; tail: string }> {
