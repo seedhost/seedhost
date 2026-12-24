@@ -1709,15 +1709,7 @@ export class SeedHostApplication {
     }
     this.assertStopped();
     const selected = this.selectedServer(id);
-    if (selected.group) {
-      const peer = this.saved.peers.find((entry) => entry.fingerprint === selected.group!.fingerprint);
-      if (!peer) throw new Error('The group’s host PC is not saved on this PC anymore.');
-      const friends = await relayFriends(this.identity, peer);
-      const isOwner = friends.owner === this.identity.fingerprint;
-      if (!isOwner && !friends.membersCanResetWorld) {
-        throw new Error('Only the group owner can reset this world. The owner can allow members in Group settings.');
-      }
-    }
+    await this.assertMayReplaceGroupWorld(selected, 'reset');
     if (selected.game === 'rust') {
       if (seedMode === 'custom' && !/^\d{1,10}$/.test(customSeed)) throw new Error('A Rust seed is a whole number, such as 12345.');
       const wiped = await this.wipeRustServer(id, { mode: 'map', ...(seedMode === 'random' ? { seed: 'random' as const } : seedMode === 'custom' ? { seed: Number(customSeed) } : {}) });
@@ -6207,77 +6199,96 @@ export class SeedHostApplication {
     return plan;
   }
 
+  /** Reset and Restore replace everybody's world: the group's owner may, and members the owner allows to. */
+  private async assertMayReplaceGroupWorld(server: SavedServer, action: 'reset' | 'restore'): Promise<void> {
+    if (!server.group) return;
+    const peer = this.saved.peers.find((entry) => entry.fingerprint === server.group!.fingerprint);
+    if (!peer) throw new Error('The group’s host PC is not saved on this PC anymore.');
+    const friends = await relayFriends(this.identity, peer);
+    if (friends.owner !== this.identity.fingerprint && !friends.membersCanResetWorld) {
+      throw new Error(action === 'reset' ? 'Only the group owner can reset this world. The owner can allow members in Group settings.'
+        : 'Only the group owner can restore a backup of this world. The owner can allow members in Group settings, with Reset world.');
+    }
+  }
+
   async restoreSnapshot(snapshotId: string): Promise<void> {
     this.assertStopped();
     if (typeof snapshotId !== 'string' || !/^[a-f0-9]{64}$/.test(snapshotId)) throw new Error('Invalid snapshot revision');
-    await this.operation('restoreSnapshot', async () => {
-      // Restoring is a deliberate recovery step: never let a pending crash auto-restart race it.
-      this.cancelPendingCrashRestart();
-      const server = this.activeServer();
-      if (!server) throw new Error('No server imported');
-      const ledger = this.ledger(), ownership = await ledger.status();
-      if (ownership.state !== 'owned' || ownership.owner !== this.identity.fingerprint || ownership.offer) throw new Error(this.notHeldHere(server, ownership));
-      if (ownership.snapshotId !== server.snapshotId) throw new Error('Snapshot revision mismatch; reconcile metadata before restoring');
+    const selected = this.activeServer();
+    // A stopped group world rests with the group. It is taken back, restored and shared again in one step, so a world
+    // that can't start any more can still be repaired from a backup.
+    const resting = selected?.group && (await this.ledger().status()).state === 'transferred' ? selected : null;
+    if (resting) await this.assertMayReplaceGroupWorld(resting, 'restore');
+    await this.operation('restoreSnapshot', (token) => resting ? this.editGroupWorld(token, () => this.restoreHere(snapshotId)) : this.restoreHere(snapshotId));
+  }
+
+  private async restoreHere(snapshotId: string): Promise<void> {
+    // Restoring is a deliberate recovery step: never let a pending crash auto-restart race it.
+    this.cancelPendingCrashRestart();
+    const server = this.activeServer();
+    if (!server) throw new Error('No server imported');
+    const ledger = this.ledger(), ownership = await ledger.status();
+    if (ownership.state !== 'owned' || ownership.owner !== this.identity.fingerprint || ownership.offer) throw new Error(this.notHeldHere(server, ownership));
+    if (ownership.snapshotId !== server.snapshotId) throw new Error('Snapshot revision mismatch; reconcile metadata before restoring');
+    await assertModInstallComplete(server.serverDir);
+    if (!(await this.listSnapshots()).some((row) => row.id === snapshotId)) throw new Error('Choose a retained revision from this server’s history');
+    if (server.game === 'rust') {
+      // For Rust servers, overlay ONLY portable saves/blueprints/cfg/oxide in place so 10 GB SteamCMD binaries stay intact!
+      await assertServerFileTransactionsComplete(server.serverDir);
+      const safety = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
+      const current = await ledger.status();
+      if (JSON.stringify(current) !== JSON.stringify(ownership)) throw new Error('Ownership changed while preparing restore; nothing activated');
+      this.assertStopped();
+      await ledger.updateSnapshot(safety.id);
+      server.snapshotId = safety.id;
+      await this.persist();
+      await applyRustSaveSnapshot(server.storeDir, snapshotId, server.serverDir);
+      const restoredCfg = await readRustConfig(server.serverDir);
+      if (restoredCfg) server.profile = validateLaunchProfile({ ...server.profile, args: buildRustLaunchArgs(restoredCfg) });
+      const restored = await createSnapshot(server.serverDir, server.storeDir, safety.id, snapshotOptionsFor(server));
+      await ledger.updateSnapshot(restored.id);
+      this.replaceActive({ ...server, snapshotId: restored.id });
+      await this.persist();
+      this.log('Restored Rust world saves & configs (keeping SteamCMD binaries intact). Previous safety revision retained: ' + safety.id);
+      return;
+    }
+    const serverDir = this.newServerDirBeside(server);
+    let safety!: SnapshotManifest, restored!: SnapshotManifest;
+    try {
+      await materializeSnapshot(server.storeDir, snapshotId, serverDir);
+      await assertModInstallComplete(serverDir);
+      // Restored data is a NEW revision descending from a verified safety copy, not an authority rewind.
+      await assertServerFileTransactionsComplete(server.serverDir);
+      safety = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
+      await assertServerFileTransactionsComplete(serverDir);
+      restored = await createSnapshot(serverDir, server.storeDir, safety.id, SNAPSHOT_OPTIONS);
+      const current = await ledger.status();
+      if (JSON.stringify(current) !== JSON.stringify(ownership)) throw new Error('Ownership changed while preparing restore; nothing activated');
+      this.assertStopped();
       await assertModInstallComplete(server.serverDir);
-      if (!(await this.listSnapshots()).some((row) => row.id === snapshotId)) throw new Error('Choose a retained revision from this server’s history');
-      if (server.game === 'rust') {
-        // For Rust servers, overlay ONLY portable saves/blueprints/cfg/oxide in place so 10 GB SteamCMD binaries stay intact!
-        await assertServerFileTransactionsComplete(server.serverDir);
-        const safety = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
-        const current = await ledger.status();
-        if (JSON.stringify(current) !== JSON.stringify(ownership)) throw new Error('Ownership changed while preparing restore; nothing activated');
-        this.assertStopped();
-        await ledger.updateSnapshot(safety.id);
-        server.snapshotId = safety.id;
-        await this.persist();
-        await applyRustSaveSnapshot(server.storeDir, snapshotId, server.serverDir);
-        const restoredCfg = await readRustConfig(server.serverDir);
-        if (restoredCfg) server.profile = validateLaunchProfile({ ...server.profile, args: buildRustLaunchArgs(restoredCfg) });
-        const restored = await createSnapshot(server.serverDir, server.storeDir, safety.id, snapshotOptionsFor(server));
-        await ledger.updateSnapshot(restored.id);
-        this.replaceActive({ ...server, snapshotId: restored.id });
-        await this.persist();
-        this.log('Restored Rust world saves & configs (keeping SteamCMD binaries intact). Previous safety revision retained: ' + safety.id);
-        return;
-      }
-      const serverDir = this.newServerDirBeside(server);
-      let safety!: SnapshotManifest, restored!: SnapshotManifest;
-      try {
-        await materializeSnapshot(server.storeDir, snapshotId, serverDir);
-        await assertModInstallComplete(serverDir);
-        // Restored data is a NEW revision descending from a verified safety copy, not an authority rewind.
-        await assertServerFileTransactionsComplete(server.serverDir);
-        safety = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
-        await assertServerFileTransactionsComplete(serverDir);
-        restored = await createSnapshot(serverDir, server.storeDir, safety.id, SNAPSHOT_OPTIONS);
-        const current = await ledger.status();
-        if (JSON.stringify(current) !== JSON.stringify(ownership)) throw new Error('Ownership changed while preparing restore; nothing activated');
-        this.assertStopped();
-        await assertModInstallComplete(server.serverDir);
-      } catch (error) {
-        // Nothing points at the new folder yet (no ledger or library change), so it is only a half-made copy of a
-        // backup that is still in the store. Remove it so a failed restore leaves no stray world folder behind.
-        await rm(serverDir, { recursive: true, force: true }).catch(() => undefined);
-        throw error;
-      }
-      let authorityAttempted = false;
-      try {
-        authorityAttempted = true;
-        await ledger.updateSnapshot(safety.id);
-        server.snapshotId = safety.id;
-        await this.persist();
-        await ledger.updateSnapshot(restored.id);
-        const profile = profileInFolder(server.profile, server.serverDir, serverDir);
-        // A backup from before that program was there still starts with the copy it has now.
-        this.replaceActive({ ...server, serverDir, snapshotId: restored.id, profile: profile.executable && existsSync(profile.executable) ? profile : server.profile });
-        await this.persist();
-        this.modVerificationCache.clear();
-        this.log('Restored world into a separate folder. Previous world and safety revision retained: ' + safety.id);
-      } catch (error) {
-        if (authorityAttempted) await ledger.markUncertain();
-        throw error;
-      }
-    });
+    } catch (error) {
+      // Nothing points at the new folder yet (no ledger or library change), so it is only a half-made copy of a
+      // backup that is still in the store. Remove it so a failed restore leaves no stray world folder behind.
+      await rm(serverDir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
+    let authorityAttempted = false;
+    try {
+      authorityAttempted = true;
+      await ledger.updateSnapshot(safety.id);
+      server.snapshotId = safety.id;
+      await this.persist();
+      await ledger.updateSnapshot(restored.id);
+      const profile = profileInFolder(server.profile, server.serverDir, serverDir);
+      // A backup from before that program was there still starts with the copy it has now.
+      this.replaceActive({ ...server, serverDir, snapshotId: restored.id, profile: profile.executable && existsSync(profile.executable) ? profile : server.profile });
+      await this.persist();
+      this.modVerificationCache.clear();
+      this.log('Restored world into a separate folder. Previous world and safety revision retained: ' + safety.id);
+    } catch (error) {
+      if (authorityAttempted) await ledger.markUncertain();
+      throw error;
+    }
   }
 
   /** Read-only, authenticated exact evidence. Unreachable authorities throw: unknown is not idle. */

@@ -109,3 +109,24 @@ test('an always-on PC slows down on a world that keeps crashing, says so, and st
   assert.equal(runner.lastError, null);
   await f.owner.stopServer();
 });
+
+test('a group world that can’t start any more is brought back from a backup, and shared again', async (t) => {
+  const f = await group(t);
+  await f.start(f.owner);
+  await writeFile(path.join((await f.local(f.owner)).serverDir, 'world.bin'), 'cut off by a crash');
+  await f.owner.stopServer(); await f.relay.settled();
+  assert.equal((await f.local(f.owner)).ownership.state, 'transferred', 'it rests with the group, as after every Stop');
+  const good = [];
+  for (const row of await f.owner.listSnapshots()) if (!row.current) good.push(row.id);
+  await f.owner.restoreSnapshot(good.at(-1));
+  await f.relay.settled();
+  assert.equal((await f.local(f.owner)).ownership.state, 'transferred', 'given back to the group');
+  await f.start(f.friend);
+  assert.equal(await readFile(path.join((await f.local(f.friend)).serverDir, 'world.bin'), 'utf8'), 'day 1');
+  // While somebody plays, and for members the owner hasn't allowed to reset the world, nothing changes.
+  await assert.rejects(f.owner.restoreSnapshot(good.at(-1)), /hosting/i);
+  await f.friend.stopServer(); await f.relay.settled();
+  const theirs = (await f.friend.listSnapshots())[0].id;
+  await assert.rejects(f.friend.restoreSnapshot(theirs), /owner/i);
+  assert.equal((await f.local(f.friend)).ownership.state, 'transferred');
+});

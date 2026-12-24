@@ -1707,9 +1707,10 @@
     if ($('mirror-backup-now')) { $('mirror-backup-now').hidden = !mirrorDir; $('mirror-backup-now').disabled = policyLocked || !canSnapshot() || !snapshots?.length; }
     if ($('clear-backup-mirror')) { $('clear-backup-mirror').hidden = !mirrorDir; $('clear-backup-mirror').disabled = policyLocked; }
     $('refresh-snapshots').disabled = !bridgeReady || isBusy() || !server || snapshotLoading;
-    $('snapshot-history-status').textContent = snapshotLoading ? 'Loading backups…' : snapshotNotice || (!server ? '' : !isStopped() ? 'Stop the server to restore.' : !ownsServer() ? 'Only the current host can restore.' : server.modInstallError ? 'Repair the mod install before restoring.' : snapshots?.length ? `${snapshots.length} backup${snapshots.length === 1 ? '' : 's'} · auto-saved on stop${prefs.liveBackups !== false && server.game !== 'rust' ? ' and every 2 hours while running' : ''}.` : 'No backups yet · saved on stop.');
+    $('snapshot-history-status').textContent = snapshotLoading ? 'Loading backups…' : snapshotNotice || (!server ? '' : !isStopped() ? 'Stop the server to restore.' : !sharedEditable() ? groupEditBlocker() ?? 'Only the current host can restore.' : server.modInstallError ? 'Repair the mod install before restoring.' : snapshots?.length ? `${snapshots.length} backup${snapshots.length === 1 ? '' : 's'} · auto-saved on stop${prefs.liveBackups !== false && server.game !== 'rust' ? ' and every 2 hours while running' : ''}.` : 'No backups yet · saved on stop.');
     $('snapshot-history-status').dataset.hint = 'A backup is saved automatically each time you stop the server.';
-    for (const button of $('snapshot-list').querySelectorAll('button[data-snapshot]')) button.disabled = !canSnapshot() || snapshotLoading || button.dataset.current === 'true';
+    // Restoring a group's stopped world takes it back, restores it and shares it again.
+    for (const button of $('snapshot-list').querySelectorAll('button[data-snapshot]')) button.disabled = !bridgeReady || isBusy() || !server || Boolean(server.modInstallError) || !isStopped() || !sharedEditable() || snapshotLoading || button.dataset.current === 'true';
     const canDelete = bridgeReady && !isBusy() && Boolean(server) && isStopped() && !snapshotLoading;
     for (const button of $('snapshot-list').querySelectorAll('button[data-delete-snapshot], button[data-confirm-delete]')) button.disabled = !canDelete;
     renderStorage();
@@ -1719,7 +1720,7 @@
       button.disabled = policyLocked || snapshotLoading || blockedByCap;
       button.title = blockedByCap ? `You can pin up to ${MAX_PINNED_BACKUPS} backups. Unpin one first.` : button.dataset.pinned === 'true' ? 'Unpin so normal cleanup can replace this backup' : 'Pin so cleanup keeps this backup (counts toward the number kept)';
     }
-    if (bridgeReady && server && (isStopped() && ownsServer() || canBackUpRunning()) && snapshots === null && !snapshotLoading && !snapshotNotice) queueMicrotask(() => void loadSnapshots(false));
+    if (bridgeReady && server && (isStopped() && sharedEditable() || canBackUpRunning()) && snapshots === null && !snapshotLoading && !snapshotNotice) queueMicrotask(() => void loadSnapshots(false));
   }
   async function loadSnapshots(foreground = true) {
     if (!bridgeReady || !state?.server || snapshotLoading) return;
