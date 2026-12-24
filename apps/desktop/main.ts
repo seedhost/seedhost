@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { appendFile, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadAccountServiceConfig } from '../../src/core/account-service-config.js';
@@ -1521,7 +1521,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
                 note:'Auto-sync on server stop',
               });
               pushToRenderer({type:'cloud-sync-updated'});
-            })().catch(()=>undefined);
+            })().catch(error=>pushToRenderer({type:'backup-failed',serverId:world.id,message:`Cloud Sync: ${String((error as Error)?.message??error).slice(0,180)}`}));
           }
           return result;
         }
@@ -1856,8 +1856,9 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               passphrase:p.passphrase as string|undefined,
             });
             if(dl.game==='minecraft'){
-              await backend.importExisting(staging,true);
-              return {restored:true,game:'minecraft',fileCount:dl.fileCount,detail:'Restored encrypted Minecraft world from Cloud Sync into your library.'};
+              const saved=(await premiumClient.listCloudSnapshots()).snapshots.find(snap=>snap.id===p.cloudSnapshotId);
+              const {needsSetup}=await backend.restoreCloudBackup(staging,saved?.serverName??'');
+              return {restored:true,game:'minecraft',fileCount:dl.fileCount,detail:needsSetup?`The world is back in your library, but it needs setting up before it can start: ${needsSetup}`:'The world is back in your library, ready to start.'};
             }
             // Rust save-only restore: create a Rust library entry from the decrypted saves/cfg
             const cfgPath=path.join(staging,'seedhost-rust.json');
@@ -1866,7 +1867,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             const after=await backend.getState();
             const restoredSrv=after.server;
             if(restoredSrv){
-              await downloadCloudSnapshotToFolder({client:premiumClient,cloudSnapshotId:p.cloudSnapshotId as string,destinationDir:restoredSrv.serverDir,passphrase:p.passphrase as string|undefined});
+              await cp(staging,restoredSrv.serverDir,{recursive:true,force:true});
               await backend.createSnapshot();
             }
             return {restored:true,game:'rust',serverId:created.serverId,fileCount:dl.fileCount,detail:'Restored Rust saves & config from Cloud Sync. Click Install / Update Rust to download server binaries via SteamCMD.'};

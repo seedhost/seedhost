@@ -4849,6 +4849,27 @@ export class SeedHostApplication {
     }));
   }
 
+  /**
+   * Bring a Cloud Sync backup's unpacked files back as a world under its own name, ready to start like an import.
+   * If this PC can't set it up (`needsSetup` says why), the files still come back, so the backup is never out of reach.
+   */
+  async restoreCloudBackup(folder: string, serverName: string): Promise<{ serverId: string; needsSetup: string | null }> {
+    const taken = new Set(this.saved.servers.map(server => server.name));
+    const base = (serverName.replace(/[\x00-\x1f\x7f]/g, '').trim() || 'Restored world').slice(0, 80).trim();
+    let name = base;
+    for (let n = 1; taken.has(name); n++) name = n === 1 ? `${base} (restored)` : `${base} (restored ${n})`;
+    try {
+      const { serverId } = await this.importServerFolder(folder, { name, eulaAccepted: false });
+      return { serverId, needsSetup: null };
+    } catch (error) {
+      this.assertCapacity(1);
+      await this.importExisting(folder, true);
+      const serverId = this.requireActive().id;
+      await this.renameServer(serverId, name);
+      return { serverId, needsSetup: String((error as Error)?.message ?? error) };
+    }
+  }
+
   async importExisting(source: string, confirmedStopped: boolean): Promise<void> {
     this.assertStopped();
     if (!confirmedStopped) throw new Error('Confirm the source server is stopped before importing');

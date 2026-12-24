@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { open, rm } from 'node:fs/promises';
+import { open, rm, statfs } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
@@ -169,6 +169,7 @@ function formatAiQuota(periodYm: string, usage: AiUsageRecord, budgetMicroUsd: n
 /** Who the directory says is signing in. An older directory sends no permanent ID or earlier names. */
 interface AccountIdentity { username: string; account?: string; previous?: string[] }
 
+const MAX_UPLOADS = 8;
 const USERNAME = /^[a-z0-9_]{3,24}$/;
 function accountIdentity(reply: Record<string, any> | null | undefined): AccountIdentity | null {
   const username = String(reply?.username ?? '');
@@ -242,6 +243,9 @@ export class PremiumService {
     this.server = this.options.tls
       ? createHttpsServer({ cert: this.options.tls.cert, key: this.options.tls.key }, handler)
       : createHttpServer(handler);
+
+    // A 2 GB backup over a slow home connection takes hours; Node would cut the request off after five minutes.
+    this.server.requestTimeout = 12 * 60 * 60 * 1000;
 
     const host = this.options.host ?? '127.0.0.1';
     const port = this.options.port ?? 0;
@@ -908,12 +912,16 @@ export class PremiumService {
         return;
       }
       // Bound disk use on the shared host and serialize quota checks for each account.
-      if (this.uploads.has(username) || this.uploads.size >= 2) {
+      if (this.uploads.has(username) || this.uploads.size >= MAX_UPLOADS) {
         throw new HttpError(429, 'Another backup is uploading. Please try again shortly.');
       }
       const remaining = entitlements.cloudSyncQuotaBytes - this.cloudUsedBytes(username);
       const max = Math.min(this.maxSnapshotBytes, remaining);
       if (Number(req.headers['content-length']) > max) throw new HttpError(413, 'Cloud Sync storage quota or snapshot size limit exceeded.');
+      // Slow uploads overlap, so the shared disk is checked instead of allowing only a couple at a time.
+      const free = await statfs(this.options.root).then(s => Number(s.bavail) * Number(s.bsize)).catch(() => Infinity);
+      if (free < (Number(req.headers['content-length']) || max) * (this.uploads.size + 1) + 1024 ** 3) throw new HttpError(503, 'Cloud Sync is busy. Please try again shortly.');
+      if (this.uploads.has(username)) throw new HttpError(429, 'Another backup is uploading. Please try again shortly.');
       this.uploads.add(username);
       const file = path.join(this.options.root, `incoming-${randomUUID()}`);
       try {

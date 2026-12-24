@@ -1,15 +1,18 @@
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { durableWriteFile } from './atomic-fs.js';
+import { pipeline } from 'node:stream/promises';
+import { extractZip } from './server-zip.js';
 import { readSnapshot } from './snapshots.js';
-import { readZip, writeZip, type ZipEntry } from './zip.js';
+import { writeZip } from './zip.js';
 import type { CloudSnapshotView, PremiumClient } from './premium-client.js';
 
 const MAGIC = Buffer.from('SHSYNC01', 'ascii'); // 8 bytes
 const IV_LEN = 12;
 const TAG_LEN = 16;
+const HEADER_LEN = MAGIC.length + IV_LEN + TAG_LEN;
 
 export function encryptCloudSyncBlob(plain: Buffer, key: Buffer): Buffer {
   if (key.length !== 32) throw new Error('Cloud Sync encryption key must be 32 bytes (AES-256-GCM)');
@@ -33,48 +36,34 @@ export function decryptCloudSyncBlob(envelope: Buffer, key: Buffer): Buffer {
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 }
 
-export async function packSnapshotToZipBuffer(storeDir: string, snapshotId: string): Promise<{ zipBytes: Buffer; fileCount: number }> {
-  const manifest = await readSnapshot(storeDir, snapshotId);
-  if (!manifest.files.length) throw new Error('Snapshot contains no files to sync');
-  const tmpFile = path.join(os.tmpdir(), `seedhost-sync-${randomUUID()}.zip`);
+// Backups can be gigabytes, so packing, encrypting and restoring go through temporary files, never memory.
+
+/** Same envelope as `encryptCloudSyncBlob`: magic, IV, tag, ciphertext. */
+async function encryptFile(source: string, target: string, key: Buffer): Promise<void> {
+  const iv = randomBytes(IV_LEN);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const out = await open(target, 'wx', 0o600);
   try {
-    const entries: ZipEntry[] = manifest.files.map((file) => ({
-      name: file.path,
-      expected: file,
-      file: path.join(storeDir, 'objects', file.hash),
-    }));
-    await writeZip(tmpFile, entries, { maxArchiveBytes: 2 ** 31 - 1 }); // It is read into memory next.
-    const zipBytes = await readFile(tmpFile);
-    return { zipBytes, fileCount: manifest.files.length };
-  } finally {
-    await rm(tmpFile, { force: true }).catch(() => undefined);
-  }
+    await out.write(Buffer.concat([MAGIC, iv, Buffer.alloc(TAG_LEN)]));
+    await pipeline(createReadStream(source), cipher, createWriteStream(target, { flags: 'r+', start: HEADER_LEN }));
+    await out.write(cipher.getAuthTag(), 0, TAG_LEN, MAGIC.length + IV_LEN);
+  } finally { await out.close(); }
 }
 
-export async function extractZipBufferSafely(zipBytes: Buffer, destinationDir: string): Promise<{ fileCount: number }> {
-  const tmpFile = path.join(os.tmpdir(), `seedhost-restore-${randomUUID()}.zip`);
-  try {
-    await durableWriteFile(tmpFile, zipBytes);
-    const entries = await readZip(tmpFile, {
-      maxEntries: 16384,
-      maxEntryBytes: 128 * 1024 * 1024,
-      maxTotalBytes: 512 * 1024 * 1024,
-      maxArchiveBytes: 256 * 1024 * 1024,
-    });
-    const baseResolved = path.resolve(destinationDir);
-    await mkdir(baseResolved, { recursive: true });
-    for (const entry of entries) {
-      const target = path.resolve(baseResolved, entry.name);
-      if (!target.startsWith(baseResolved + path.sep)) {
-        throw new Error(`Unsafe path in cloud snapshot archive: ${entry.name}`);
-      }
-      await mkdir(path.dirname(target), { recursive: true });
-      await durableWriteFile(target, entry.data, { ensureDir: true });
-    }
-    return { fileCount: entries.length };
-  } finally {
-    await rm(tmpFile, { force: true }).catch(() => undefined);
-  }
+/** Throws unless every byte is what was uploaded with this key; only then may `target` be used. */
+async function decryptFile(source: string, target: string, key: Buffer): Promise<void> {
+  const input = await open(source, 'r'), header = Buffer.alloc(HEADER_LEN);
+  try { if ((await input.read(header, 0, HEADER_LEN, 0)).bytesRead !== HEADER_LEN) header.fill(0); } finally { await input.close(); }
+  if (!header.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error('Invalid encrypted Cloud Sync archive header');
+  const decipher = createDecipheriv('aes-256-gcm', key, header.subarray(MAGIC.length, MAGIC.length + IV_LEN));
+  decipher.setAuthTag(header.subarray(MAGIC.length + IV_LEN));
+  await pipeline(createReadStream(source, { start: HEADER_LEN }), decipher, createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+}
+
+async function withScratch<T>(run: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'seedhost-cloud-'));
+  try { return await run(dir); }
+  finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined); }
 }
 
 /**
@@ -91,25 +80,32 @@ export async function uploadServerSnapshotToCloud(options: {
   note?: string | null;
   passphrase?: string;
 }): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number; fileCount: number }> {
-  const { zipBytes, fileCount } = await packSnapshotToZipBuffer(options.storeDir, options.snapshotId);
+  const manifest = await readSnapshot(options.storeDir, options.snapshotId);
+  if (!manifest.files.length) throw new Error('Snapshot contains no files to sync');
   const key = await options.client.getOrCreateSyncKey(options.passphrase);
-  const encrypted = encryptCloudSyncBlob(zipBytes, key);
-  const result = await options.client.uploadCloudSnapshot(
-    {
-      serverId: options.serverId,
-      serverName: options.serverName,
-      game: options.game,
-      snapshotId: options.snapshotId,
-      encrypted: true,
-      note: options.note ?? null,
-    },
-    encrypted,
-  );
-  return { ...result, fileCount };
+  return withScratch(async (dir) => {
+    const zip = path.join(dir, 'world.zip'), sealed = path.join(dir, 'world.shsync');
+    await writeZip(zip, manifest.files.map((file) => ({ name: file.path, expected: file, file: path.join(options.storeDir, 'objects', file.hash) })));
+    await encryptFile(zip, sealed, key);
+    await rm(zip, { force: true });
+    const result = await options.client.uploadCloudSnapshot(
+      {
+        serverId: options.serverId,
+        serverName: options.serverName,
+        game: options.game,
+        snapshotId: options.snapshotId,
+        encrypted: true,
+        note: options.note ?? null,
+      },
+      sealed,
+    );
+    return { ...result, fileCount: manifest.files.length };
+  });
 }
 
 /**
- * Download an encrypted Cloud Sync snapshot, verify SHA-256, decrypt client-side, and extract safely into `destinationDir`.
+ * Download an encrypted Cloud Sync snapshot, verify SHA-256, decrypt client-side, and extract safely into `destinationDir`,
+ * which must be new or empty.
  */
 export async function downloadCloudSnapshotToFolder(options: {
   client: PremiumClient;
@@ -117,16 +113,23 @@ export async function downloadCloudSnapshotToFolder(options: {
   destinationDir: string;
   passphrase?: string;
 }): Promise<{ fileCount: number; game: 'minecraft' | 'rust'; sha256: string }> {
-  const dl = await options.client.downloadCloudSnapshot(options.cloudSnapshotId);
-  let zipBytes = dl.bytes;
-  if (dl.encrypted) {
-    const key = await options.client.getOrCreateSyncKey(options.passphrase);
-    try {
-      zipBytes = decryptCloudSyncBlob(dl.bytes, key);
-    } catch {
-      throw new Error('Could not decrypt this Cloud Sync backup. If it was uploaded from another PC with a sync passphrase, enter the matching passphrase.');
+  return withScratch(async (dir) => {
+    const download = path.join(dir, 'world.shsync');
+    const dl = await options.client.downloadCloudSnapshot(options.cloudSnapshotId, download);
+    let zip = download;
+    if (dl.encrypted) {
+      zip = path.join(dir, 'world.zip');
+      const key = await options.client.getOrCreateSyncKey(options.passphrase);
+      try { await decryptFile(download, zip, key); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOSPC') throw new Error('Not enough disk space to restore this backup.');
+        throw new Error('Could not decrypt this Cloud Sync backup. If it was uploaded from another PC with a sync passphrase, enter the matching passphrase.');
+      }
+      await rm(download, { force: true });
     }
-  }
-  const { fileCount } = await extractZipBufferSafely(zipBytes, options.destinationDir);
-  return { fileCount, game: dl.game, sha256: dl.sha256 };
+    await mkdir(options.destinationDir, { recursive: true });
+    // Decrypting proved these are this account's own bytes, so a mostly empty (tightly packed) world is not a zip bomb.
+    const { files } = await extractZip(zip, options.destinationDir, dl.encrypted ? { limits: { maxRatio: Number.MAX_SAFE_INTEGER } } : {});
+    return { fileCount: files, game: dl.game, sha256: dl.sha256 };
+  });
 }

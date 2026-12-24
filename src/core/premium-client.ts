@@ -1,7 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { constants } from 'node:fs';
-import { mkdir, open, readFile, rm } from 'node:fs/promises';
+import { constants, createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { durableWriteJson } from './atomic-fs.js';
 import type { IdentityVault } from './identity-store.js';
 import {
@@ -101,6 +105,30 @@ export function validatePremiumBaseUrl(raw: string): string {
     throw new Error('SeedHost Premium service URL must use HTTPS (or HTTP on localhost for local dev)');
   }
   return url.origin;
+}
+
+const UPLOAD_STALL_MS = 15 * 60 * 1000;
+/** `fetch` gives up when no reply starts within five minutes, even mid-upload. This only ends when nothing moves. */
+async function postFile(url: string, headers: Record<string, string>, payload: Buffer | string): Promise<{ status: number; data: Record<string, any> }> {
+  const length = typeof payload === 'string' ? (await stat(payload)).size : payload.length;
+  const send = url.startsWith('https:') ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    const req = send(url, { method: 'POST', headers: { accept: 'application/json', ...headers, 'content-length': length } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('error', reject);
+      res.on('end', () => {
+        let data: Record<string, any> = {};
+        try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) ?? {}; } catch { /* reported by status */ }
+        resolve({ status: res.statusCode ?? 0, data });
+        req.destroy(); // A refusal can arrive before the whole file was sent.
+      });
+    });
+    req.setTimeout(UPLOAD_STALL_MS, () => req.destroy(new Error('The Cloud Sync upload stopped moving. Check your connection and try again.')));
+    req.on('error', reject);
+    // A failed send surfaces through the request; after a refusal the reply above has already settled this.
+    pipeline(typeof payload === 'string' ? createReadStream(payload) : Readable.from([payload]), req).catch((error) => { if (!req.destroyed) req.destroy(error); });
+  });
 }
 
 /**
@@ -451,32 +479,28 @@ export class PremiumClient {
 
   async uploadCloudSnapshot(
     meta: { serverId: string; serverName: string; game: 'minecraft' | 'rust'; snapshotId: string; encrypted: boolean; note?: string | null },
-    payload: Buffer,
+    payload: Buffer | string,
   ): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number }> {
     const baseUrl = await this.resolveBaseUrl();
     const token = await this.authToken(baseUrl);
-    const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/octet-stream',
-        'x-seedhost-server-id': meta.serverId,
-        'x-seedhost-server-name': encodeURIComponent(meta.serverName),
-        'x-seedhost-game': meta.game,
-        'x-seedhost-snapshot-id': meta.snapshotId,
-        'x-seedhost-encrypted': meta.encrypted ? '1' : '0',
-        ...(meta.note ? { 'x-seedhost-note': encodeURIComponent(meta.note) } : {}),
-      },
-      body: new Uint8Array(payload),
-    });
-    const data = (await res.json().catch(() => ({}))) as Record<string, any>;
-    if (!res.ok) {
-      throw new PremiumApiError(String(data?.error ?? `Cloud Sync upload failed (HTTP ${res.status})`), res.status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
+    const { status, data } = await postFile(`${baseUrl}/v1/cloud-sync/snapshots`, {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/octet-stream',
+      'x-seedhost-server-id': meta.serverId,
+      'x-seedhost-server-name': encodeURIComponent(meta.serverName),
+      'x-seedhost-game': meta.game,
+      'x-seedhost-snapshot-id': meta.snapshotId,
+      'x-seedhost-encrypted': meta.encrypted ? '1' : '0',
+      ...(meta.note ? { 'x-seedhost-note': encodeURIComponent(meta.note) } : {}),
+    }, payload);
+    if (status < 200 || status > 299) {
+      throw new PremiumApiError(String(data?.error ?? `Cloud Sync upload failed (HTTP ${status})`), status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
     }
     return data as { snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number };
   }
 
-  async downloadCloudSnapshot(cloudSnapshotId: string): Promise<{ bytes: Buffer; sha256: string; encrypted: boolean; game: 'minecraft' | 'rust' }> {
+  /** Saves the backup to the new file `target`, checked against the digest the service recorded. */
+  async downloadCloudSnapshot(cloudSnapshotId: string, target: string): Promise<{ sha256: string; encrypted: boolean; game: 'minecraft' | 'rust' }> {
     const baseUrl = await this.resolveBaseUrl();
     const token = await this.authToken(baseUrl);
     const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}/download`, {
@@ -486,14 +510,17 @@ export class PremiumClient {
       const data = (await res.json().catch(() => ({}))) as Record<string, any>;
       throw new PremiumApiError(String(data?.error ?? `Cloud Sync download failed (HTTP ${res.status})`), res.status);
     }
-    const bytes = Buffer.from(await res.arrayBuffer());
+    if (!res.body) throw new Error('Cloud Sync sent an empty backup');
+    const hash = createHash('sha256');
+    await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), async function* (source: AsyncIterable<Buffer>) {
+      for await (const chunk of source) { hash.update(chunk); yield chunk; }
+    }, createWriteStream(target, { flags: 'wx', mode: 0o600 }));
     const sha256 = String(res.headers.get('x-seedhost-sha256') ?? '');
-    const actual = createHash('sha256').update(bytes).digest('hex');
+    const actual = hash.digest('hex');
     if (sha256 && actual !== sha256) {
       throw new Error('Downloaded Cloud Sync snapshot failed SHA-256 verification');
     }
     return {
-      bytes,
       sha256: actual,
       encrypted: res.headers.get('x-seedhost-encrypted') !== '0',
       game: res.headers.get('x-seedhost-game') === 'rust' ? 'rust' : 'minecraft',
