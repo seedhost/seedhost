@@ -178,6 +178,7 @@ contextBridge.exposeInMainWorld('seedhost', { pathForFile: file => fixture.dropP
       }
       if (typeof payload.autoRestartOnCrash === 'boolean') next.autoRestartOnCrash = payload.autoRestartOnCrash;
       if (Number.isSafeInteger(payload.backupRetentionCount)) next.backupRetentionCount = payload.backupRetentionCount;
+      if (typeof payload.liveBackups === 'boolean') next.liveBackups = payload.liveBackups;
       if (payload.clearBackupMirrorDir) next.backupMirrorDir = null;
       d.hostingPrefs = next;
       if (fixture.serverMap[payload.id]) fixture.serverMap[payload.id].hostingPrefs = clone(next);

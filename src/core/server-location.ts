@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, statfs, utimes } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, statfs, utimes, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { Transform } from 'node:stream';
@@ -518,6 +518,9 @@ export async function copyServerStore(
       refuse(`A backup record didn’t copy correctly (${snap.id.slice(0, 8)}). Nothing was changed; try again.`);
     }
     await loadManifest(to, snap.id);
+    // A backup's date is its record's: the list shows it and the newest reset backup is found by it.
+    const made = await stat(input);
+    await utimes(output, made.atime, made.mtime);
     doneFiles++;
     onProgress({ doneBytes, doneFiles });
   };

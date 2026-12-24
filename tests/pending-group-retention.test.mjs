@@ -19,9 +19,10 @@ test('a joined group whose world is not downloaded yet does not stop backup clea
   await app.importExisting(source, true);
   const server = (await app.getState()).server;
   app.saved.pendingGroups.push({ fingerprint: 'a'.repeat(64), parkOnStop: false, adoptable: false, relayName: 'Buddy', since: Date.now() });
+  await app.saveServerHostingPrefs(server.id, { backupRetentionCount: 1 });
   for (let n = 1; n <= 4; n++) { await writeFile(path.join(server.serverDir, 'world.dat'), 'v' + n); await app.createSnapshot(); }
   const manifests = (await readdir(path.join(server.storeDir, 'snapshots'))).filter((name) => name.endsWith('.json'));
-  assert.ok(manifests.length <= 2, `clean-up ran (default keeps 1 plus the latest's predecessor at most): ${manifests.length} kept`);
+  assert.ok(manifests.length <= 2, `clean-up ran (keeps 1 plus the latest's predecessor at most): ${manifests.length} kept`);
   const scan = await app.scanStorage({ scope: 'world' });
   const old = scan.categories.find((category) => category.id === 'old-backups');
   assert.ok(!old || !/pending|recovery/i.test(JSON.stringify(old)), JSON.stringify(old));

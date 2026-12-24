@@ -139,7 +139,7 @@ test('cadence: the host publishes about every second while someone watches, and 
 
 test('TPS / MSPT: vanilla tick query, Forge and NeoForge tps are parsed; their lines are recognised for hiding', () => {
   const tick = new TickHealthTracker();
-  const vanilla = ['[12:00:00] [Server thread/INFO]: The game is running normally', '[12:00:00] [Server thread/INFO]: Target tick rate: 20.0 per second.', 'Average time per tick: 23.4ms (Target: 50.0ms)',
+  const vanilla = ['[12:00:00] [Server thread/INFO]: The game is running normally', '[12:00:00] [Server thread/INFO]: System chat: Target tick rate: 20.0 per second.', '[12:00:00] [Server thread/INFO]: Target tick rate: 20.0 per second.', 'Average time per tick: 23.4ms (Target: 50.0ms)',
     '[12:00:00] [Server thread/INFO]: Percentiles: P50: 20.1ms P95: 30.2ms P99: 41.0ms, sample: 100'];
   for (const line of vanilla) { tick.ingestLine(line, 1000); assert.equal(isTickProbeLine(line), true, line); }
   assert.equal(tick.snapshot(true).mspt, 23.4); assert.equal(tick.snapshot(true).tps1m, 20);

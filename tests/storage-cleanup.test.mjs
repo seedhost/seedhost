@@ -33,6 +33,7 @@ async function fixture(t, { appVersion = '0.9.1-beta', worlds = 1 } = {}) {
     await writeFile(path.join(source, 'shared.bin'), Buffer.alloc(40_000, 1 + i));
     await writeFile(path.join(source, 'level.dat'), 'v0-' + i);
     await app.importExisting(source, true);
+    await app.saveServerHostingPrefs((await app.getState()).server.id, { backupRetentionCount: 1 });
   }
   t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
   return { app, root, profile };

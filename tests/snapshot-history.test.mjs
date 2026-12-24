@@ -12,7 +12,7 @@ async function fixture(t){
  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});return {app,root};
 }
 test('snapshot history lists the bounded current revision; deferred retention keeps ancestry',async t=>{
- const {app}=await fixture(t);const initial=(await app.getState()).server;
+ const {app}=await fixture(t);const initial=(await app.getState()).server;await app.saveServerHostingPrefs(initial.id,{backupRetentionCount:1});
  await writeFile(path.join(initial.serverDir,'level.txt'),'second');await app.createSnapshot();
  // Automatic one-backup retention replaces the ordinary revision only after the new backup is durable.
  const bounded=await app.listSnapshots();assert.equal(bounded.length,1);
@@ -57,7 +57,7 @@ test('restore refuses running, pending ownership, unknown history and interrupte
  assert.equal((await app.getState()).server.serverDir,server.serverDir);
 });
 test('retention pruning produces a finite available history instead of breaking the history panel',async t=>{
- const {app}=await fixture(t);const server=(await app.getState()).server;
+ const {app}=await fixture(t);const server=(await app.getState()).server;await app.saveServerHostingPrefs(server.id,{backupRetentionCount:1});
  for(let i=0;i<5;i++){await writeFile(path.join(server.serverDir,'level.txt'),String(i));await app.createSnapshot();}
  await app.cleanUp();const rows=await app.listSnapshots();assert.equal(rows.length,1);assert.equal(rows[0].current,true);
 });

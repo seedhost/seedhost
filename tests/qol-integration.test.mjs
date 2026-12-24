@@ -111,7 +111,9 @@ test('ipc-policy validates all 15 new Wave 4 methods, 6 server loaders, and prel
   // Negative boundary checks
   assert.throws(() => invoke('saveServerHostingPrefs', { id })); // needs at least one field
   assert.throws(() => invoke('saveServerHostingPrefs', { id, backupRetentionCount: 0 }));
-  assert.throws(() => invoke('saveServerHostingPrefs', { id, backupRetentionCount: 4 }), /retention/i); // hard 3-backup cap
+  assert.throws(() => invoke('saveServerHostingPrefs', { id, backupRetentionCount: 21 }), /retention/i);
+  assert.throws(() => invoke('saveServerHostingPrefs', { id, liveBackups: 'yes' }));
+  assert.deepEqual(invoke('saveServerHostingPrefs', { id, liveBackups: false }), { id, liveBackups: false });
   assert.throws(() => invoke('saveServerHostingPrefs', { id, backupRetention: 2 })); // wrong key is refused, not ignored
   assert.throws(() => invoke('saveServerHostingPrefs', { id, protectManualBackups: true })); // retired option
   assert.throws(() => invoke('saveServerHostingPrefs', { id, backupMirrorDir: 'C:/sneaky' })); // mirror path never accepted from renderer
@@ -195,11 +197,11 @@ test('application hosting prefs persist startMinimizedToTray and enforce single-
   assert.equal(reloadedState.servers.find((s) => s.id === serverB.id).autoStart, true);
 });
 
-test('backups are capped at 3 per server, pins count toward the cap and stay listed, and off-PC ZIP mirroring works', async (t) => {
+test('backups stay within the chosen number, pins count toward it and stay listed, and off-PC ZIP mirroring works', async (t) => {
   const { root, app, serverA } = await createAppFixture(t);
   const mirrorDir = path.join(root, 'external-drive-mirror');
   await mkdir(mirrorDir);
-  await assert.rejects(app.saveServerHostingPrefs(serverA.id, { backupRetentionCount: 4 }), /retention/i);
+  await assert.rejects(app.saveServerHostingPrefs(serverA.id, { backupRetentionCount: 21 }), /retention/i);
   await app.saveServerHostingPrefs(serverA.id, { backupRetentionCount: 3 });
   await app.setBackupMirrorDir(serverA.id, mirrorDir);
 
@@ -223,9 +225,8 @@ test('backups are capped at 3 per server, pins count toward the cap and stay lis
   assert.ok(snaps.some((s) => s.id === ids[2] && s.pinned), 'pinned backup is still listed even after its descendants were pruned');
   assert.equal(snaps[0].id, ids[7]);
 
-  // Two pins + latest fills the cap; a third pin is refused with a plain message.
+  // Two pins + latest fill the chosen number.
   await app.pinSnapshot(serverA.id, ids[6], true);
-  await assert.rejects(app.pinSnapshot(serverA.id, ids[7], true), /up to 2/);
   for (let i = 9; i <= 10; i++) ids.push(await snap(`rev-${i}`));
   snaps = await app.listSnapshots();
   assert.equal(snaps.length, 3);

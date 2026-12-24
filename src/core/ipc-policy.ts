@@ -267,13 +267,14 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       return {startMinimizedToTray:p.startMinimizedToTray};
     case 'saveServerHostingPrefs':{
       if(!isServerId(p.id))throw new Error('Invalid server id');
-      const allowed=new Set(['id','autoStart','autoRestartOnCrash','backupRetentionCount','clearBackupMirrorDir']);
+      const allowed=new Set(['id','autoStart','autoRestartOnCrash','backupRetentionCount','clearBackupMirrorDir','liveBackups']);
       const keys=Object.keys(p);
       if(keys.length<2||keys.some(k=>!allowed.has(k)))throw new Error('Invalid server hosting preferences');
       const out:Record<string,unknown>={id:p.id};
       if('autoStart' in p){if(typeof p.autoStart!=='boolean')throw new Error('Invalid autoStart flag');out.autoStart=p.autoStart;}
       if('autoRestartOnCrash' in p){if(typeof p.autoRestartOnCrash!=='boolean')throw new Error('Invalid autoRestartOnCrash flag');out.autoRestartOnCrash=p.autoRestartOnCrash;}
       if('backupRetentionCount' in p){if(typeof p.backupRetentionCount!=='number'||!Number.isInteger(p.backupRetentionCount)||p.backupRetentionCount<MIN_BACKUP_RETENTION||p.backupRetentionCount>MAX_BACKUP_RETENTION)throw new Error('Invalid backup retention count');out.backupRetentionCount=p.backupRetentionCount;}
+      if('liveBackups' in p){if(typeof p.liveBackups!=='boolean')throw new Error('Invalid liveBackups flag');out.liveBackups=p.liveBackups;}
       if('clearBackupMirrorDir' in p){if(p.clearBackupMirrorDir!==true)throw new Error('Invalid clearBackupMirrorDir flag');out.clearBackupMirrorDir=true;}
       return out;
     }

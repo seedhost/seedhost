@@ -21,6 +21,11 @@ export interface SnapshotOptions {
   exclude?: (relativePath: string, size: number) => boolean;
   /** Record the parent's id even when its own record is gone (see createSnapshotRepairing). */
   parentMayBeMissing?: boolean;
+  /**
+   * The server is running (see live-backup.ts). A file that won't hold still is taken from `previous` or left out,
+   * except world data: that must be read whole, or there is no backup.
+   */
+  live?: { previous: SnapshotManifest | null; signal: AbortSignal };
 }
 
 /** On errors about a backup record or file whose bytes are not what they were when it was saved. */
@@ -398,6 +403,21 @@ async function objectPresent(store: string, hash: string, size: number): Promise
 }
 
 interface ScannedSourceFile { relative: string; absolute: string; stat: BigIntStats }
+
+/** World data where a copy from another moment, or none, would corrupt the backup. */
+const WORLD_DATA = /(?:^|\/)(?:level\.dat|[^/]+\.mc[ar])$/i;
+const RUNNING_TRIES = 4;
+const worldMoved = (cause?: unknown) => new Error('The world kept changing while it was being copied, so no backup was made.', { cause });
+/** What a file in use by a running server fails with: changed while read, locked by Java, or gone. */
+const inUse = (error: unknown): boolean => /^Source changed while copying/.test(String((error as Error)?.message)) || ['EBUSY', 'EPERM', 'EACCES', 'ENOENT', 'EAGAIN', 'UNKNOWN'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+
+async function scanRunningSource(source: string, exclude: SnapshotOptions['exclude'], signal: AbortSignal) {
+  for (let left = RUNNING_TRIES; ; left--) {
+    signal.throwIfAborted();
+    try { return await scanSource(source, exclude); }
+    catch (error) { if (left <= 1 || !inUse(error)) throw error; } // Temporary files come and go between listing and reading.
+  }
+}
 
 async function scanSource(source: string, exclude?: SnapshotOptions['exclude']): Promise<{ inventory: string; files: ScannedSourceFile[] }> {
   const inventory: Array<[string, string]> = [];
@@ -901,14 +921,14 @@ export async function importNotes(managedRoot: string): Promise<Array<{ file: st
 /** Damaged backup files are moved here, inside the store, and never deleted by a repair. */
 export const DAMAGED_FOLDER = 'damaged';
 
-async function setAside(store: string, file: string): Promise<void> {
+export async function setAside(store: string, file: string): Promise<void> {
   const folder = path.join(store, DAMAGED_FOLDER);
   await mkdir(folder, { recursive: true });
   await renameRetryingWindowsLock(file, path.join(folder, `${path.basename(file)}.${randomUUID().slice(0, 8)}`));
 }
 
 /** Re-read a whole store and move every file that fails its own checksum into `damaged`. Returns how many moved. */
-async function setAsideDamaged(store: string): Promise<number> {
+export async function setAsideDamaged(store: string): Promise<number> {
   let moved = 0;
   const objectsDir = path.join(store, 'objects'), snapshotsDir = path.join(store, 'snapshots');
   await mapLimit((await readdir(objectsDir)).filter((name) => /^[a-f0-9]{64}$/u.test(name)), IO_CONCURRENCY, async (name) => {
@@ -999,7 +1019,9 @@ export async function createSnapshot(
     if (!options.parentMayBeMissing || error.code !== 'ENOENT') throw error;
   });
   const started = Date.now();
-  const { inventory: before, files: entries } = await scanSource(sourceDir, options.exclude);
+  const { live } = options;
+  const { inventory: before, files: entries } = await (live ? scanRunningSource(sourceDir, options.exclude, live.signal) : scanSource(sourceDir, options.exclude));
+  const earlier = new Map(live?.previous?.files.map((file) => [file.path, file]));
   const store = path.resolve(storeDir);
   const canonicalSource = await canonicalRoot(sourceDir);
   await mkdir(path.join(store, 'objects'), { recursive: true });
@@ -1012,7 +1034,7 @@ export async function createSnapshot(
   const files: SnapshotManifest['files'] = [];
   let published = 0;
   try {
-    await mapLimit(entries, IO_CONCURRENCY, async ({ relative, absolute, stat }) => {
+    const save = async ({ relative, absolute, stat }: ScannedSourceFile) => {
       const key = contentKey(stat);
       const settled = Number(stat.mtimeMs) < started - STAT_CACHE_SETTLE_MS;
       const cached = cache.get(relative);
@@ -1034,8 +1056,30 @@ export async function createSnapshot(
       }
       if (settled) nextCache[relative] = { key, hash: result.hash, size: result.size };
       files.push({ path: relative, size: result.size, hash: result.hash });
+      if (live && WORLD_DATA.test(relative)) world.set(absolute, key);
+    };
+    const world = new Map<string, string>();
+    const saveRunning = async (entry: ScannedSourceFile) => {
+      for (let tries = 1; ; tries++) {
+        live!.signal.throwIfAborted();
+        try { return await save(tries === 1 ? entry : { ...entry, stat: await lstat(entry.absolute, { bigint: true }) }); }
+        catch (error) {
+          if (!inUse(error)) throw error;
+          if (tries < RUNNING_TRIES) { await new Promise((resolve) => setTimeout(resolve, 50 * tries)); continue; }
+          if (WORLD_DATA.test(entry.relative)) throw worldMoved(error);
+          const old = earlier.get(entry.relative);
+          if (old && await objectPresent(store, old.hash, old.size)) files.push({ path: old.path, size: old.size, hash: old.hash });
+          return;
+        }
+      }
+    };
+    await mapLimit(entries, IO_CONCURRENCY, live ? saveRunning : save);
+    // Each file is whole; together they are one world only if none was written since the first was read.
+    await mapLimit([...world], IO_CONCURRENCY, async ([file, key]) => {
+      const now = await lstat(file, { bigint: true }).catch(() => null);
+      if (!now || contentKey(now) !== key) throw worldMoved();
     });
-    if (await sourceInventory(sourceDir, options.exclude) !== before) {
+    if (!live && await sourceInventory(sourceDir, options.exclude) !== before) {
       throw new Error('Source changed during snapshot; a stopped, quiescent server is required');
     }
     // Objects and their directory entries are durable before any manifest can reference them.

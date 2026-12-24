@@ -46,15 +46,15 @@ test('a server can be moved after a manual backup was replaced by newer ones', a
   assert.equal(await readFile(path.join((await f.server()).serverDir, 'world', 'level.dat'), 'utf8'), 'played');
 });
 
-test('the backup made before a reset is still there after playing, even when both pins are used', async t => {
+test('the backup made before a reset is still there after playing, even when every pin is used', async t => {
   const f = await setup(t), server = await f.add('B');
-  for (const text of ['one', 'two']) { await f.edit(text); await f.app.createSnapshot(); await f.app.pinSnapshot(server.id, (await f.server()).snapshotId, true); }
+  for (let i = 0; i < 19; i++) { await f.edit(`pinned ${i}`); await f.app.createSnapshot(); await f.app.pinSnapshot(server.id, (await f.server()).snapshotId, true); }
   await f.edit('years of work');
   const { backupSnapshotId } = await f.app.resetWorld(server.id, { seedMode: 'random' });
   const start = async () => { await f.app.startServer(true); await f.app.stopServer(); };
   await start(); await start();
   assert.ok((await f.app.listSnapshots()).some(row => row.id === backupSnapshotId && row.deleteBlock === null), 'listed, and can be deleted by hand');
-  assert.equal((await f.app.listSnapshots()).length, 4);
+  assert.equal((await f.app.listSnapshots()).length, 21);
   await f.app.restoreSnapshot(backupSnapshotId);
   assert.equal(await readFile(path.join((await f.server()).serverDir, 'world', 'level.dat'), 'utf8'), 'years of work');
 });
@@ -125,6 +125,7 @@ test('deleting one world keeps every backup another world lists', async t => {
 
 test('an import cut off by a crash leaves no backup behind; other worlds keep theirs', async t => {
   const f = await setup(t), kept = await f.add('kept');
+  await f.app.saveServerHostingPrefs(kept.id, { backupRetentionCount: 1 });
   await importServer(await f.source('cut off'), path.join(f.root, 'managed')); // Killed before it reached the library.
   await f.app.close(); f.app = f.make(); await f.app.open();
   assert.deepEqual(await readdir(path.join(kept.storeDir, 'snapshots')), [`${kept.snapshotId}.json`]);
