@@ -1304,11 +1304,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'createServer':{
           const input={...p} as CreateServerInput;
           if(input.eulaAccepted!==true)throw new Error('Explicit Minecraft EULA acceptance is required before creating a server');
-          const defaults=await backend.serverLocationDefaults().catch(()=>null);
-          const defaultPath=defaults?.last && !defaults.last.problem ? defaults.last.folder : undefined;
-          const location=await dialog.showOpenDialog(window,{title:'Choose where to download server files (a separate managed working copy is kept by Seed Hosting)',buttonLabel:'Download here',properties:['openDirectory','createDirectory'],...(defaultPath?{defaultPath}:{})});
-          if(location.canceled||location.filePaths.length!==1)return null;
-          const created=await backend.createServer(input,location.filePaths[0]);
+          const created=await backend.createServer(input);
           try {
             const state=await backend.getState(),server=state.servers.find(entry=>entry.id===created.serverId);
             if(!server)throw new Error("The created server is no longer in the library");

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, realpath, stat, lstat, mkdtemp, mkdir, writeFile, rm, readFile, symlink, readdir } from 'node:fs/promises';
+import { copyFile, cp, rename, realpath, stat, lstat, mkdtemp, mkdir, writeFile, rm, readFile, symlink, readdir } from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
@@ -94,6 +94,8 @@ export function mojangRuntimePlatform(platform: string = process.platform, arch:
 }
 const RUNTIME_LIST = '/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json';
 const RUNTIME_MARKER = '.seedhost-runtime.json';
+/** In the runtimes folder: where this PC's Java lives instead (see `plainRuntimeRoot`). */
+const PLAIN_POINTER = 'plain-folder.json';
 const MAX_RUNTIME_BYTES = 768 * 1024 ** 2;
 const runtimeComponent = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(value);
 function runtimeJavaPath(platform: string): string {
@@ -513,7 +515,8 @@ export class ServerSetupClient {
     return new Promise((resolve, reject) => {
       const env = { ...process.env };
       delete env.JAVA_TOOL_OPTIONS; delete env.JDK_JAVA_OPTIONS; delete env._JAVA_OPTIONS;
-      const child = execFile(javaExecutable, ['-jar', installerJar, '--installServer'], {
+      // Relative, because Java for Windows can't open a jar under a user name outside the system's own letters.
+      const child = execFile(javaExecutable, ['-jar', path.relative(cwd, installerJar), '--installServer'], {
         cwd, shell: false, windowsHide: true, timeout: 300_000, maxBuffer: 32 * 1024 * 1024, env,
       }, (error, _stdout, stderr) => {
         if (error) {
@@ -813,7 +816,7 @@ export class ServerSetupClient {
     if (entries.reduce((total, entry) => total + (entry.type === 'file' ? entry.size : 0), 0) > MAX_RUNTIME_BYTES) throw new Error('Official Java runtime is too large');
     await mkdir(runtimeRoot, { recursive: true });
     const temporary = path.join(runtimeRoot, `.download-${randomUUID()}`);
-    const final = path.join(runtimeRoot, component);
+    let staged = temporary, home = runtimeRoot;
     try {
       await mkdir(temporary);
       for (const entry of entries) if (entry.type === 'directory') await mkdir(path.join(temporary, ...entry.name.split('/')), { recursive: true });
@@ -861,14 +864,25 @@ export class ServerSetupClient {
         await mkdir(path.dirname(target), { recursive: true });
         await symlink(entry.target, target);
       }
-      const java = await probeJava(path.join(temporary, ...javaPath.split('/')), TRUSTED_PROBE_MS);
+      const java = await probeJava(path.join(temporary, ...javaPath.split('/')), TRUSTED_PROBE_MS).catch(async (error) => {
+        const plain = await plainRuntimeRoot(runtimeRoot, true);
+        if (!plain) throw error;
+        home = plain; staged = path.join(plain, path.basename(temporary));
+        await rename(temporary, staged).catch(async (failure) => {
+          if (failure.code !== 'EXDEV') throw failure;
+          await cp(temporary, staged, { recursive: true });
+          await rm(temporary, { recursive: true, force: true });
+        });
+        return probeJava(path.join(staged, ...javaPath.split('/')), TRUSTED_PROBE_MS);
+      });
       if (!fits(java)) throw new Error(`Official runtime reports Java ${java.major}; Minecraft needs Java ${required}`);
-      await writeFile(path.join(temporary, RUNTIME_MARKER), JSON.stringify({ version: 1, component, platform, java: javaPath }) + '\n', { flag: 'wx', mode: 0o644 });
+      await writeFile(path.join(staged, RUNTIME_MARKER), JSON.stringify({ version: 1, component, platform, java: javaPath }) + '\n', { flag: 'wx', mode: 0o644 });
       operation.throwIfAborted();
+      const final = path.join(home, component);
       await rm(final, { recursive: true, force: true }); // Only an unmarked/incompatible leftover of our own runtime folder can be here.
-      await renameRetryingWindowsLock(temporary, final);
+      await renameRetryingWindowsLock(staged, final);
     } catch (error) {
-      await rm(temporary, { recursive: true, force: true });
+      for (const folder of new Set([temporary, staged])) await rm(folder, { recursive: true, force: true });
       throw error;
     }
     const installed = await readManagedRuntime(runtimeRoot, component);
@@ -877,7 +891,42 @@ export class ServerSetupClient {
   }
 }
 
+/**
+ * Java for Windows can't start from a folder whose name has letters outside the system's own code page: every world on
+ * a PC whose user is called Łukasz or Иван failed with "Java probe failed". Its Java then lives in a plainly named
+ * folder outside the user's profile, locked to this user, that `runtimeRoot` points at.
+ */
+export async function plainRuntimeRoot(runtimeRoot: string, create = false): Promise<string | null> {
+  if (process.platform !== 'win32' || !/[^\x00-\x7f]/.test(runtimeRoot)) return null;
+  const pointer = path.join(runtimeRoot, PLAIN_POINTER);
+  const saved = await readFile(pointer, 'utf8').then(text => object(JSON.parse(text)).folder).catch(() => null);
+  if (typeof saved === 'string' && path.isAbsolute(saved) && (await lstat(saved).catch(() => null))?.isDirectory()) return saved;
+  const base = process.env.ProgramData;
+  if (!create || !base || !path.isAbsolute(base) || /[^\x00-\x7f]/.test(base)) return null;
+  // A new, unguessable folder: nobody else on this PC can have prepared it, or add files to it afterwards.
+  const folder = path.join(base, `SeedHost-Java-${randomUUID()}`);
+  const system = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+  const run = (file: string, args: string[]) => new Promise<string>((resolve, reject) => execFile(path.join(system, file), args, { windowsHide: true, timeout: 30_000 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+  try {
+    await mkdir(folder);
+    const user = /S-1-[\d-]+/.exec(await run('whoami.exe', ['/user', '/fo', 'csv', '/nh']))?.[0];
+    if (!user) throw new Error('Unknown Windows user');
+    await run('icacls.exe', [folder, '/inheritance:r', '/grant:r', ...[user, 'S-1-5-18', 'S-1-5-32-544'].map(sid => `*${sid}:(OI)(CI)F`)]);
+    await mkdir(runtimeRoot, { recursive: true });
+    await writeFile(pointer, JSON.stringify({ version: 1, folder }) + '\n');
+    return folder;
+  } catch {
+    await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+    return null;
+  }
+}
+
 async function readManagedRuntime(runtimeRoot: string, component: string): Promise<JavaRuntime | null> {
+  const plain = await plainRuntimeRoot(runtimeRoot);
+  return (plain && await readRuntimeIn(plain, component)) || readRuntimeIn(runtimeRoot, component);
+}
+
+async function readRuntimeIn(runtimeRoot: string, component: string): Promise<JavaRuntime | null> {
   try {
     const marker = object(JSON.parse(await readFile(path.join(runtimeRoot, component, RUNTIME_MARKER), 'utf8')));
     if (marker.component !== component || typeof marker.java !== 'string') return null;
@@ -905,7 +954,8 @@ export function requiredJavaMajor(gameVersion: string): number {
 export async function discoverJava(runtimeRoot?: string): Promise<JavaRuntime[]> {
   const managed: JavaRuntime[] = [];
   if (runtimeRoot && path.isAbsolute(runtimeRoot)) {
-    const names = await readdir(runtimeRoot).catch(() => [] as string[]);
+    const plain = await plainRuntimeRoot(runtimeRoot);
+    const names = [...new Set((await Promise.all([runtimeRoot, plain].map(dir => dir ? readdir(dir).catch(() => [] as string[]) : []))).flat())];
     for (const name of names.filter(runtimeComponent).slice(0, 16)) {
       const runtime = await readManagedRuntime(runtimeRoot, name);
       if (runtime) managed.push(runtime);

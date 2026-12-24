@@ -29,20 +29,20 @@ const CONFIG = `-Dlog4j.configurationFile=${LOG_CONFIG_FILE}`, FLAG = '-Dlog4j2.
 test('old Mojang server jars start with the published Log4Shell fix for the Log4j they carry', async t => {
   for (const [key, guard, text] of [['beta', CONFIG, /RegexFilter regex="\.\*\\\$\\\{\[\^}\]\*\\\}\.\*"/], ['old', CONFIG, /%msg\{nolookups\}/], ['v1165', CONFIG, /%msg\{nolookups\}/], ['v1171', FLAG], ['v118', FLAG], ['v1181', null], ['none', null]]) {
     const dir = await temp(t); await jar(dir, 'server.jar', jars[key]);
-    assert.deepEqual(await withLaunchGuards(dir, plan('server.jar')), [...(guard ? [guard] : []), ...plan('server.jar')], key);
+    assert.deepEqual(await withLaunchGuards(dir, plan('server.jar')), [TERMINAL, ...(guard ? [guard] : []), ...plan('server.jar')], key);
     assert.deepEqual((await readdir(dir)).sort(), guard === CONFIG ? [LOG_CONFIG_FILE, 'server.jar'] : ['server.jar'], key);
     if (text) assert.match(await readFile(path.join(dir, LOG_CONFIG_FILE), 'utf8'), text, key);
   }
 });
 
-test('Paper, Purpur, Forge and NeoForge are told there is no terminal; others and own choices are left alone', async t => {
+test('every server is told there is no terminal, whatever its jar is called; own choices are left alone', async t => {
   const dir = await temp(t);
-  for (const name of ['paper-server.jar', 'paper-1.20.4-499.jar', 'forge-1.16.5-36.2.34.jar']) assert.deepEqual(await withLaunchGuards(dir, plan(name)), [TERMINAL, ...plan(name)]);
+  // An imported Paper server is often just server.jar: it hung on Stop when only its name was checked.
+  for (const name of ['server.jar', 'my server.jar', 'fabric-server-launch.jar', 'paper-server.jar', 'paper-1.20.4-499.jar', 'forge-1.16.5-36.2.34.jar']) assert.deepEqual(await withLaunchGuards(dir, plan(name)), [TERMINAL, ...plan(name)]);
   const args = ['-Xmx1024M', '@libraries/net/neoforged/neoforge/21.1.268/win_args.txt', 'nogui'];
   assert.deepEqual(await withLaunchGuards(dir, args), [TERMINAL, ...args]);
-  assert.deepEqual(await withLaunchGuards(dir, plan('fabric-server-launch.jar')), plan('fabric-server-launch.jar'));
   const own = ['-Dterminal.jline=true', ...plan('paper-server.jar')]; assert.deepEqual(await withLaunchGuards(dir, own), own);
-  const set = ['-Dlog4j.configurationFile=mine.xml', '-jar', 'server.jar', 'nogui']; assert.deepEqual(await withLaunchGuards(dir, set), set);
+  const set = ['-Dlog4j.configurationFile=mine.xml', '-jar', 'server.jar', 'nogui']; assert.deepEqual(await withLaunchGuards(dir, set), [TERMINAL, ...set]);
 });
 
 const POM = 'META-INF/maven/org.apache.logging.log4j/log4j-core/pom.properties';

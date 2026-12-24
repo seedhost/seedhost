@@ -54,7 +54,6 @@
 .world-preview .world-preview-ready { grid-column: 3; max-width: 22ch; text-align: center; }
 .setup-body .world-preview + .form-section { border: none; }
 .setup-body .setup-create-actions { padding-block: var(--s-6); margin-block: var(--s-5) 0; border-top: 1px solid var(--c-border); gap: var(--s-6); }
-.setup-body #setup-download-note { line-height: var(--lh-body); }
 .setup-body #setup-eula-note { margin-top: var(--s-3); }
 .setup-dialog .setup-body .select-large { padding-inline: var(--s-6); border-radius: var(--r-md); }
 .setup-rules-row label.setup-rule-field { margin: 0; }
