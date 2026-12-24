@@ -12,6 +12,7 @@ const plan = { agent: 'agent_starter', cloudSync: 'none' };
 const metadata = { seedhost_username: 'river', selection: JSON.stringify(plan) };
 const end = Math.floor(Date.now() / 1000) + 86400 * 23;
 async function fixture(t) {
+  let self;
   const root = await mkdtemp(path.join(process.env.TMPDIR || tmpdir(), 'premium-checkout-'));
   const webhookSecret = randomUUID();
   const sub = { id: 'sub_current', customer: 'cus_1', status: 'active', metadata,
@@ -29,6 +30,7 @@ async function fixture(t) {
     const route = `${req.method} ${req.url.split('?')[0]}`;
     calls.push({ route, form, key: req.headers['idempotency-key'], version: req.headers['stripe-version'] });
     let reply;
+    if (self?.fail) { res.statusCode = 503; res.end('{"error":{"message":"unavailable"}}'); return; }
     switch (route) {
       case 'POST /v1/checkout/sessions': reply = { id: session.id, url: 'https://checkout.stripe.com/c/pay/test' }; break;
       case 'GET /v1/checkout/sessions/cs_test_current': reply = session; break;
@@ -59,7 +61,7 @@ async function fixture(t) {
       headers: { 'stripe-signature': buildStripeSignatureHeaderForTest(body, webhookSecret) } });
   };
   const verify = () => post('verify-checkout', { sessionId: session.id }).then(r => r.json());
-  return { sub, session, baseUrl, event, post, store, calls, verify, charge, dispute, token };
+  return self = { sub, session, baseUrl, event, post, store, calls, verify, charge, dispute, token };
 }
 
 test('completed but unpaid Checkout cannot unlock Premium or claim success in the browser', async t => {
@@ -297,4 +299,20 @@ test('a dispute that arrives before the checkout webhook (real Stripe ordering) 
   await f.verify();
   assert.equal(f.store.getEntitlements('river').active, false);
   assert.equal((await snapshot(f)).paused, 'dispute');
+});
+
+test('a Checkout that Stripe never opened blocks neither another plan nor a later try', async t => {
+  const f = await fixture(t);
+  const pro = { agent: 'agent_pro', cloudSync: 'none' };
+  f.session.status = 'open'; f.session.payment_status = 'unpaid';
+  f.fail = true;
+  assert.equal((await f.post('checkout', { selection: plan })).status >= 500, true);
+  f.fail = false;
+  assert.equal((await f.post('checkout', { selection: pro })).status, 200, 'another plan right after the outage');
+  f.store.db.exec('DELETE FROM checkout_attempts');
+  f.fail = true; await f.post('checkout', { selection: plan }); f.fail = false;
+  f.store.db.exec('UPDATE checkout_attempts SET created_at = created_at - 90000000');
+  assert.equal((await f.post('checkout', { selection: plan })).status, 200, 'the same plan a day later');
+  const keys = f.calls.filter(c => c.route === 'POST /v1/checkout/sessions').map(c => c.key);
+  assert.equal(new Set(keys).size, keys.length, 'a new try never reuses an old key');
 });

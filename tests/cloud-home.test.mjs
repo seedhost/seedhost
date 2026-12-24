@@ -43,8 +43,11 @@ test('a restarted cloud service serves the same groups and addresses again', asy
   const taking = cloud.takeOver({ invite: (await f.owner.createInvite()).code, label: 'moss-island', owner: 'angel' });
   await f.approveWhenAsked(cloud.fingerprint);
   await taking;
+  await cloud.renameOwner('angel', 'angel2'); // The owner changed their SeedHost username.
   for (const c of f.closers.splice(0)) await c.close();
   const again = await f.openCloud();
+  assert.equal((await again.cloud.ownerGroups('angel2')).length, 1);
+  assert.equal((await again.cloud.ownerGroups('angel')).length, 0);
   assert.ok(again.cloud.resolve('moss-island'));
   const idle = await talk(again.routerPort, Buffer.concat([handshake('moss-island.play.seedhost.org', 1), packet(0, Buffer.alloc(0))]), 'description');
   assert.match(idle, /Nobody is hosting/);

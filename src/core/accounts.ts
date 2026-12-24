@@ -189,7 +189,13 @@ export class AccountService {
       -- these tables, and a foreign key would then refuse that rename. Rows are cleaned up by this code instead.
       CREATE TABLE IF NOT EXISTS profiles(username TEXT PRIMARY KEY, color TEXT, bio TEXT NOT NULL DEFAULT '', photo TEXT, photo_data BLOB, updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS group_links(relay TEXT NOT NULL, username TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','member')), PRIMARY KEY(relay,username));
-      CREATE INDEX IF NOT EXISTS group_links_user ON group_links(username);`);
+      CREATE INDEX IF NOT EXISTS group_links_user ON group_links(username);
+      -- An account's permanent ID, and the names it used before: nobody else can take those (Premium plans, backups and
+      -- friends would follow the name). Separate tables, because older directory code inserts accounts by position.
+      CREATE TABLE IF NOT EXISTS account_ids(username TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE);
+      CREATE TABLE IF NOT EXISTS retired_names(username TEXT PRIMARY KEY, id TEXT NOT NULL, retired INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS retired_names_id ON retired_names(id);
+      INSERT OR IGNORE INTO account_ids(username,id) SELECT username,lower(hex(randomblob(16))) FROM accounts;`);
     // The Seed Hosting version each signed-in PC reports (NULL: an app that never reports, so older than 0.8.2), and the
     // sender's version on each hosting invitation. Added in place to databases from earlier directories.
     for (const table of ['sessions', 'requests']) {
@@ -204,6 +210,16 @@ export class AccountService {
       // cap is generous, while sockets that have not finished TLS stay tightly capped against handshake floods.
       this.listener = await listenPeer(this.identity, [], (socket, fp) => { void this.handle(socket, fp); }, { ...options, maxConnections, maxHandshakes, authorizeCertificate: async () => 'trusted' });
     } catch (e) { this.statements.clear(); this.db.close(); this.db = undefined; throw e; }
+  }
+  /** Taken = in use, or used before by another account. `id` is the account asking, which may take its own name back. */
+  private nameTaken(username: string, id?: string): boolean {
+    if (this.stmt('SELECT 1 FROM accounts WHERE username=?').get(username)) return true;
+    const retired = this.stmt('SELECT id FROM retired_names WHERE username=?').get(username);
+    return Boolean(retired) && retired!.id !== id;
+  }
+  private accountId(username: string): string {
+    this.stmt('INSERT OR IGNORE INTO account_ids(username,id) VALUES(?,?)').run(username, randomBytes(16).toString('hex'));
+    return this.stmt('SELECT id FROM account_ids WHERE username=?').get(username)!.id as string;
   }
   private limit(category: RateCategory, key: string, max: number) {
     const now = Date.now();
@@ -369,7 +385,7 @@ export class AccountService {
       // Account-scoped attempt budget: unlike the per-IP cap, this binds even when guesses come from many source addresses.
       if(op==='login')this.limit('account','auth-account:'+username,10);
       const secret=op==='login'?accountSignInPassword(p.password):accountPassword(p.password);
-      if(op==='register' && this.stmt('SELECT 1 FROM accounts WHERE username=?').get(username))throw new Error('That username is taken');
+      if(op==='register' && this.nameTaken(username))throw new Error('That username is taken');
       if(op==='register' && Number(this.stmt('SELECT COUNT(*) AS n FROM accounts').get()!.n)>=100000)throw new Error('Service is full');
       const { row, salt, hashed } = await this.withHashSlot(ip, async () => {
         if (!this.db) throw new Error('Service is busy; try again shortly');
@@ -386,8 +402,9 @@ export class AccountService {
       }
       if(op==='register') {
         // Recheck after asynchronous hashing: concurrent registrations cannot steal or overwrite a name.
-        if(this.stmt('SELECT 1 FROM accounts WHERE username=?').get(username))throw new Error('That username is taken');
+        if(this.nameTaken(username))throw new Error('That username is taken');
         this.stmt('INSERT INTO accounts VALUES(?,?,?)').run(username,salt,hashed.toString('hex'));
+        this.stmt('INSERT OR REPLACE INTO account_ids(username,id) VALUES(?,?)').run(username,randomBytes(16).toString('hex'));
       }
       this.stmt('DELETE FROM sessions WHERE expires<=?').run(Date.now());
       this.stmt('DELETE FROM sessions WHERE username=? AND fingerprint=?').run(username,fp);
@@ -403,7 +420,9 @@ export class AccountService {
       const ticket=key?this.tickets.get(key):undefined;
       if(key)this.tickets.delete(key);
       if(!ticket||ticket.audience!==p.audience||ticket.expires<=Date.now()||!this.stmt('SELECT 1 FROM accounts WHERE username=?').get(ticket.username))throw new Error('Ticket is invalid or expired');
-      return {username:ticket.username};
+      const account=this.accountId(ticket.username);
+      const previous=this.stmt('SELECT username FROM retired_names WHERE id=? ORDER BY retired DESC LIMIT 20').all(account).map(r=>r.username as string);
+      return {username:ticket.username,account,previous};
     }
     const username=this.session(p.token,fp);
     if(op==='service-ticket') {
@@ -518,7 +537,8 @@ export class AccountService {
         const current=this.stmt('SELECT salt,hash FROM accounts WHERE username=?').get(username);
         if(!current||current.salt!==row.salt||current.hash!==row.hash)throw new Error('Account changed; sign in again');
         if(nextUsername!==username) {
-          if(this.stmt('SELECT 1 FROM accounts WHERE username=?').get(nextUsername))throw new Error('That username is taken');
+          const id=this.accountId(username);
+          if(this.nameTaken(nextUsername,id))throw new Error('That username is taken');
           // Insert before moving the session foreign keys; the original credentials and device bindings remain intact.
           this.stmt('INSERT INTO accounts VALUES(?,?,?)').run(nextUsername,row.salt as string,row.hash as string);
           this.stmt('UPDATE sessions SET username=? WHERE username=?').run(nextUsername,username);
@@ -534,6 +554,10 @@ export class AccountService {
           this.stmt('DELETE FROM group_links WHERE username=?').run(nextUsername);
           this.stmt('UPDATE group_links SET username=? WHERE username=?').run(nextUsername,username);
           this.stmt('DELETE FROM accounts WHERE username=?').run(username);
+          this.stmt('DELETE FROM account_ids WHERE username IN (?,?)').run(username,nextUsername);
+          this.stmt('INSERT INTO account_ids(username,id) VALUES(?,?)').run(nextUsername,id);
+          this.stmt('DELETE FROM retired_names WHERE username=?').run(nextUsername);
+          this.stmt('INSERT OR REPLACE INTO retired_names(username,id,retired) VALUES(?,?,?)').run(username,id,Date.now());
         }
         if(newSecret!==undefined) {
           this.stmt('UPDATE accounts SET salt=?,hash=? WHERE username=?').run(salt,hash,nextUsername);

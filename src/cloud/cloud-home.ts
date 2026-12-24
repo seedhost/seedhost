@@ -123,6 +123,15 @@ export class CloudHome {
     return this.statusOf(job);
   }
 
+  /** The owner changed their SeedHost username: their groups, and any takeover under way, stay theirs. */
+  async renameOwner(from: string, to: string): Promise<void> {
+    for (const job of this.jobs.values()) if (job.owner === from) job.owner = to;
+    const mine = this.records.filter(r => r.owner === from);
+    if (!mine.length) return;
+    for (const record of mine) record.owner = to;
+    await this.saveRecords();
+  }
+
   /** What an owner sees: their groups in SeedHost Cloud plus any takeover in progress or failed. */
   async ownerGroups(owner: string): Promise<CloudGroupStatus[]> {
     const out: CloudGroupStatus[] = [];
@@ -226,7 +235,7 @@ export class CloudHome {
           await new Promise(resolve => setTimeout(resolve, 500));
         }
       }
-      const record: CloudGroupRecord = { group, label, owner: String(input.owner ?? '').slice(0, 64), root, since: Date.now() };
+      const record: CloudGroupRecord = { group, label, owner: String(this.jobs.get(group)?.owner ?? input.owner ?? '').slice(0, 64), root, since: Date.now() };
       // From here the move may already be committed: the record must survive so a restart finishes serving it.
       this.records.push(record);
       await this.saveRecords();

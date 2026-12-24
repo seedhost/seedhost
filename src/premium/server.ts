@@ -166,6 +166,18 @@ function formatAiQuota(periodYm: string, usage: AiUsageRecord, budgetMicroUsd: n
   };
 }
 
+/** Who the directory says is signing in. An older directory sends no permanent ID or earlier names. */
+interface AccountIdentity { username: string; account?: string; previous?: string[] }
+
+const USERNAME = /^[a-z0-9_]{3,24}$/;
+function accountIdentity(reply: Record<string, any> | null | undefined): AccountIdentity | null {
+  const username = String(reply?.username ?? '');
+  if (!USERNAME.test(username)) return null;
+  if (!/^[a-f0-9]{32}$/.test(String(reply?.account ?? ''))) return { username };
+  const previous = Array.isArray(reply!.previous) ? reply!.previous.filter((name: unknown): name is string => typeof name === 'string' && USERNAME.test(name)).slice(0, 20) : [];
+  return { username, account: reply!.account, previous };
+}
+
 /**
  * Companion SeedHost Premium HTTP(S) service:
  * - Authenticates SeedHost accounts and issues bearer tokens
@@ -258,36 +270,40 @@ export class PremiumService {
     this.listeningAddress = null;
   }
 
-  private async verifyCredentials(username: string, password: string): Promise<boolean> {
+  private async verifyCredentials(username: string, password: string): Promise<AccountIdentity | null> {
     const cleanUser = username.trim().toLowerCase();
     if (!/^[a-z0-9_]{3,24}$/.test(cleanUser) || password.length < 4 || password.length > 128) {
-      return false;
+      return null;
     }
     if (this.options.verifyAccountCredentials) {
-      return this.options.verifyAccountCredentials(cleanUser, password);
+      return await this.options.verifyAccountCredentials(cleanUser, password) ? { username: cleanUser } : null;
     }
     if (this.options.accountEndpoint && this.authIdentity) {
       const client = new AccountClient(this.authIdentity, this.options.accountEndpoint);
       try {
         const login = await client.call('login', { username: cleanUser, password });
+        // The same ticket the app sends, so a password sign-in is tied to the account and not only to its name.
+        const identity = await client.call('service-ticket', { token: login.token, audience: 'premium' })
+          .then(reply => client.call('redeem-service-ticket', { ticket: reply.ticket, audience: 'premium' })).then(accountIdentity).catch(() => null);
         // Premium only needs the credential check. Do not leave a directory device slot
         // occupied for 30 days each time the service restarts with a new peer identity.
         await client.call('logout', { token: login.token });
-        return login.username === cleanUser;
+        if (login.username !== cleanUser) return null;
+        return identity?.username === cleanUser ? identity : { username: cleanUser };
       } catch {
-        return false;
+        return null;
       } finally {
         client.close();
       }
     }
     if (this.options.devMock) {
-      return true;
+      return { username: cleanUser };
     }
     throw new HttpError(503, 'Account authentication directory is not configured on this Premium server');
   }
 
   /** Asks the account directory which account a single-use ticket belongs to. Null for a bad, used or expired ticket. */
-  private async redeemAccountTicket(ticket: string): Promise<string | null> {
+  private async redeemAccountTicket(ticket: string): Promise<AccountIdentity | null> {
     if (!/^[a-f0-9]{64}$/.test(ticket)) return null;
     if (!this.options.accountEndpoint || !this.authIdentity) {
       throw new HttpError(503, 'Account authentication directory is not configured on this Premium server');
@@ -295,13 +311,30 @@ export class PremiumService {
     const client = new AccountClient(this.authIdentity, this.options.accountEndpoint);
     try {
       const reply = await client.call('redeem-service-ticket', { ticket, audience: 'premium' });
-      const username = String(reply?.username ?? '');
-      return /^[a-z0-9_]{3,24}$/.test(username) ? username : null;
+      return accountIdentity(reply);
     } catch {
       return null;
     } finally {
       client.close();
     }
+  }
+
+  private linking: Promise<void> = Promise.resolve();
+
+  /** A changed username: the plan, usage, backups, open sessions and cloud groups move to the new name first. */
+  private linkIdentity(identity: AccountIdentity): Promise<void> {
+    const { account, username, previous = [] } = identity;
+    if (!account) return Promise.resolve();
+    const run = this.linking.then(async () => {
+      for (const move of this.store.accountMoves({ account, username, previous })) {
+        // Each step can be repeated, so an interruption here is finished by the next sign-in.
+        await this.options.cloud?.renameOwner(move.from, move.to);
+        this.store.moveAccount(move);
+      }
+      this.store.linkAccount(account, username);
+    });
+    this.linking = run.catch(() => undefined);
+    return run;
   }
 
   private requireAuth(req: IncomingMessage): string {
@@ -398,8 +431,12 @@ export class PremiumService {
   }
 
   private applyCheckout(session: Record<string, any>, expectedUsername?: string): string | null {
-    const username = String(session.metadata?.seedhost_username ?? '').trim().toLowerCase();
-    if (!username || (session.mode && session.mode !== 'subscription')) return null;
+    const named = String(session.metadata?.seedhost_username ?? '').trim().toLowerCase();
+    if (!named || (session.mode && session.mode !== 'subscription')) return null;
+    // The name on the Checkout is the one the account had when it opened.
+    const username = (session.subscription?.id && this.store.findUsernameByStripeSubscription(session.subscription.id))
+      || (session.id && this.store.checkoutUsername(session.id))
+      || (session.metadata?.seedhost_account && this.store.usernameOfAccount(String(session.metadata.seedhost_account))) || named;
     if (expectedUsername && username !== expectedUsername.toLowerCase()) {
       throw new HttpError(403, 'Checkout session belongs to another account');
     }
@@ -433,6 +470,7 @@ export class PremiumService {
     if (this.openingCheckout.has(username)) throw new HttpError(409, 'Checkout is already opening. Please wait.');
     this.openingCheckout.add(username);
     try {
+      this.store.dropUnopenedCheckout(username);
       let attempt = this.store.checkoutAttempt(username, selection);
       if (attempt.session_id) {
         const previous = await retrieveStripeCheckoutSession(stripe, attempt.session_id);
@@ -452,15 +490,11 @@ export class PremiumService {
         this.store.finishCheckout(attempt.session_id);
         attempt = this.store.checkoutAttempt(username, selection);
       }
-      // Stripe can discard idempotency keys after 24 hours; never replay an uncertain charge beyond that.
-      if (attempt.created_at <= Date.now() - 24 * 60 * 60 * 1000 || attempt.selection_json !== JSON.stringify(selection)) {
-        throw new HttpError(409, 'Retry the original plan or contact support to check an unresolved Checkout.');
-      }
       const user = this.store.getUser(username);
       if (user.stripeSubscriptionId) throw new HttpError(409, 'Refresh your existing subscription before continuing.');
       const base = this.address!.baseUrl;
       const checkout = await createStripeModularCheckout(stripe, {
-        username, customerId: user.stripeCustomerId, selection, idempotencyKey: attempt.attempt_id,
+        username, accountId: this.store.accountIdOf(username), customerId: user.stripeCustomerId, selection, idempotencyKey: attempt.attempt_id,
         successUrl: `${base}/premium/success`, cancelUrl: `${base}/premium/cancel`,
       });
       this.store.linkCheckout(attempt.attempt_id, checkout.sessionId);
@@ -530,7 +564,7 @@ export class PremiumService {
     }
     if (method === 'POST' && pathname === '/v1/auth/session') {
       const body = await readJsonBody(req);
-      let username: string;
+      let identity: AccountIdentity;
       if (typeof body.ticket === 'string') {
         // The app is already signed in to its SeedHost account: it sends a one-time ticket instead of the password.
         const redeemed = await this.redeemAccountTicket(body.ticket);
@@ -538,21 +572,24 @@ export class PremiumService {
           sendJson(res, 401, { error: 'Your SeedHost sign-in could not be confirmed. Sign in to SeedHost again.' });
           return;
         }
-        username = redeemed;
+        identity = redeemed;
       } else {
-        username = String(body.username ?? '').trim().toLowerCase();
         const password = String(body.password ?? '');
-        const ok = await this.verifyCredentials(username, password);
+        const ok = await this.verifyCredentials(String(body.username ?? ''), password);
         if (!ok) {
           sendJson(res, 401, { error: 'Invalid SeedHost username or password' });
           return;
         }
+        identity = ok;
       }
+      await this.linkIdentity(identity);
+      const { username } = identity;
       const session = this.store.createSession(username);
       sendJson(res, 200, {
         token: session.token,
         expiresAt: session.expiresAt,
         subscription: this.subscriptionSnapshot(username),
+        previousUsernames: identity.previous ?? [],
       });
       return;
     }

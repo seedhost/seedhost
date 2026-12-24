@@ -221,7 +221,8 @@ export class PremiumClient {
     await durableWriteJson(this.syncKeyFile(session.baseUrl, session.username), key, { ensureDir: true, mode: 0o600 });
   }
 
-  private async loadSyncKey(baseUrl: string, username: string): Promise<Pick<StoredPremiumSession, 'encryptedSyncKey' | 'plainSyncKey'>> {
+  /** `previous`: names this same account used before, whose key opens the backups made under them. */
+  private async loadSyncKey(baseUrl: string, username: string, previous: string[] = []): Promise<Pick<StoredPremiumSession, 'encryptedSyncKey' | 'plainSyncKey'>> {
     const file = this.syncKeyFile(baseUrl, username);
     try {
       const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -234,6 +235,7 @@ export class PremiumClient {
       } finally { await handle.close(); }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (previous.length) return this.loadSyncKey(baseUrl, previous[0]!, previous.slice(1));
       const key = this.encodeSecret(randomBytes(32).toString('hex'));
       return { encryptedSyncKey: key.encrypted, plainSyncKey: key.plain };
     }
@@ -323,9 +325,10 @@ export class PremiumClient {
     }
     const tokenEnc = this.encodeSecret(String(data.token));
     const account = String(data.subscription?.username ?? username);
-    if (!/^[a-z0-9_]{3,24}$/.test(account) || (credentials.ticket && username && data.subscription?.username !== username)) throw new PremiumApiError('SeedHost Premium sent an invalid sign-in reply', 502);
+    const previous: string[] = Array.isArray(data.previousUsernames) ? data.previousUsernames.filter((name: unknown) => typeof name === 'string' && /^[a-z0-9_]{3,24}$/.test(name)) : [];
+    if (!/^[a-z0-9_]{3,24}$/.test(account) || (credentials.ticket && username && account !== username && !previous.includes(username))) throw new PremiumApiError('SeedHost Premium sent an invalid sign-in reply', 502);
     await this.keepSyncKey(prev);
-    const key = await this.loadSyncKey(baseUrl, account);
+    const key = await this.loadSyncKey(baseUrl, account, previous);
     await this.writeSession({
       version: 1,
       baseUrl,
@@ -334,7 +337,7 @@ export class PremiumClient {
       plainToken: tokenEnc.plain,
       expiresAt: Number(data.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000),
       ...key,
-      autoSyncOnStop: Boolean(prev?.baseUrl === baseUrl && prev.username === account && prev.autoSyncOnStop),
+      autoSyncOnStop: Boolean(prev?.baseUrl === baseUrl && (prev.username === account || previous.includes(prev.username)) && prev.autoSyncOnStop),
     });
     this.baseUrlOverride = baseUrl;
     return data.subscription as PremiumSubscriptionView;

@@ -256,6 +256,8 @@ export async function createStripeModularCheckout(
   config: StripeConfig,
   input: {
     username: string;
+    /** The directory's permanent account ID, so a payment finds its account after a username change. */
+    accountId?: string | null;
     customerId?: string | null;
     selection: ModularSelection;
     successUrl: string;
@@ -285,6 +287,10 @@ export async function createStripeModularCheckout(
   params.set('metadata[seedhost_username]', input.username);
   params.set('metadata[selection]', JSON.stringify(quote.selection));
   params.set('subscription_data[metadata][seedhost_username]', input.username);
+  if (input.accountId) {
+    params.set('metadata[seedhost_account]', input.accountId);
+    params.set('subscription_data[metadata][seedhost_account]', input.accountId);
+  }
   params.set('subscription_data[metadata][selection]', JSON.stringify(quote.selection));
   if (input.customerId) {
     params.set('customer', input.customerId);
