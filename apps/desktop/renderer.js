@@ -62,6 +62,7 @@
     'disbandGroup: taking the world back': 'Taking the world back from the always-on PC before disbanding…',
     groupHandback: 'Handing the group’s world back so anyone in the group can start it…',
     'groupHandback: handing back': 'Handing the group’s world back so anyone in the group can start it…',
+    'startGroup: getting Java ready': 'Getting the right Java for this world…',
     'startGroup: handing back': 'The server didn’t start, so the world is going back to the group…',
     'startGroup: waiting for hand-back': 'Another PC has the world without hosting it. Getting it back from that PC…',
     'groupEdit: waiting for hand-back': 'Another PC has the world without hosting it. Getting it back from that PC before making your change…',

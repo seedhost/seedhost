@@ -68,7 +68,7 @@ import { friendName, fingerprintOK } from './relay-friends-store.js';
 import { initializeOnboardingScope, readOnboarding, saveOnboarding, validateOnboarding, onboardingChecks, type SetupConfiguration } from './onboarding.js';
 import { readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
-import { ServerSetupClient, probeJava, setupNameForExistingServer, SUPPORTED_SERVER_LOADERS, type CreateServerInput, type ServerLoader } from './server-setup.js';
+import { ServerSetupClient, discoverJava, probeJava, setupNameForExistingServer, SUPPORTED_SERVER_LOADERS, type CreateServerInput, type ServerLoader } from './server-setup.js';
 import { validateSimpleProfileInput, validateCustomJavaArgs, withCustomJavaArgs, withoutJvmHeapArgs, type SimpleProfileInput } from './java-arguments.js';
 import { findAlwaysOnPC, normalizePairingCode, pairingInvite, type FoundAlwaysOn } from './always-on.js';
 import { readGameGateway, saveGameGatewayConfig, validateGameGateway } from './game-gateway-config.js';
@@ -101,6 +101,7 @@ import { currentModIssues, issueKey, runModPreflight, refusedChangeMessage, type
 import { captureModSet, restoreModSet, rememberWorkingMods, workingModsUndo, LAST_WORKING_DIR } from './mod-guard.js';
 import { describeBlockingIssues } from './mod-preflight.js';
 import { readTextTail } from './fabric-loader.js';
+import { defaultServerMemoryMiB, resolveGroupLaunch } from './group-launch.js';
 import { detectServer, extractZip, findServerRoot, type DetectedServer, type ZipLimits } from './server-zip.js';
 import { mirrorSnapshotToFolder, validateMirrorDir, type MirrorResult } from './backup-mirror.js';
 import { buildOperatorPlayerCommand, buildRoutinePlayerCommand, editOfflineOperatorList, editOfflinePlayerList, isOperatorPlayerAction, isRoutinePlayerAction, parsePlayerLogLine, readServerPlayerLists, requiresPlayerName, sanitizePlayerReason } from './player-admin.js';
@@ -320,21 +321,7 @@ function afterAck<T>(work: () => Promise<T>): Promise<T> {
   });
 }
 
-export async function groupJavaLaunchArgs(serverDir: string, localArgs: string[] = []): Promise<string[]> {
-  const launcher = localArgs.indexOf('-jar');
-  if (localArgs.length && launcher < 0) throw new Error('Unsupported local Java launch plan; configure a supported JAR plan for this group');
-  const prefix = localArgs.slice(0, Math.max(0, launcher));
-  const heap = prefix.filter(arg => /^-Xm[sx]\d+[MG]$/i.test(arg));
-  const custom = validateCustomJavaArgs(prefix.filter(arg => !heap.includes(arg)));
-  const entries = await readdir(serverDir, { withFileTypes: true });
-  if (entries.some(e => e.isFile() && /\.(?:sh|bat|cmd|ps1)$/i.test(e.name))) throw new Error('Group Start does not support a scripted server or launcher argument files; only unambiguous Vanilla/Fabric JAR plans are supported.');
-  const candidates = entries.filter(e => e.isFile() && /^(?:server|minecraft_server[._][\w.+-]+|fabric-server-launch|paper-server|purpur-server)\.jar$/i.test(e.name));
-  const allJars = entries.filter(e => e.isFile() && /\.jar$/i.test(e.name));
-  const fabric = candidates.find(e => e.name === 'fabric-server-launch.jar');
-  const jar = fabric && allJars.every(e => e.name === 'server.jar' || e.name === fabric.name) ? fabric.name : allJars.length === 1 && candidates.length === 1 ? candidates[0]!.name : undefined;
-  if (!jar) throw new Error('Group Start requires an unambiguous Vanilla/Fabric/Paper/Purpur server JAR; unsupported layouts cannot use Group Start.');
-  return [...heap, ...custom, '-jar', jar, 'nogui'];
-}
+export { groupJavaLaunchArgs, resolveGroupLaunch } from './group-launch.js';
 
 const isStoppedState = (state: string | undefined) => state === undefined || state === 'offline' || state === 'failed';
 
@@ -4311,10 +4298,7 @@ export class SeedHostApplication {
     if (!detected.gameVersion || !isGameVersion(detected.gameVersion)) throw new Error(from === 'zip' ? 'Couldn’t tell which Minecraft version this server runs. Include the server .jar in the zip.' : 'Couldn’t tell which Minecraft version this server runs. Make sure the server .jar is in the folder.');
     this.reportZipImport({ phase: 'java' });
     const java = await (this.options.serverSetup ?? new ServerSetupClient()).javaForRelease(detected.gameVersion, path.join(this.root, 'runtimes'));
-    const total = systemMemoryMiB();
-    const preferred = memoryMiB ?? (detected.mods > 0 && detected.loader !== 'paper' && detected.loader !== 'purpur' ? 4096 : 2048);
-    const memory = memoryMiB ?? (total > 0 ? Math.max(1024, Math.min(preferred, Math.floor(total / 2 / 512) * 512)) : preferred);
-    return { detected, java, memoryMiB: memory };
+    return { detected, java, memoryMiB: defaultServerMemoryMiB(detected, systemMemoryMiB(), memoryMiB) };
   }
 
   /**
@@ -5123,12 +5107,12 @@ export class SeedHostApplication {
         if (this.options.resolveGroupLaunchProfile) {
           server.profile = validateLaunchProfile(await this.options.resolveGroupLaunchProfile(server.serverDir, Object.freeze({ ...server.profile, args: [...server.profile.args] })));
         } else {
-          if (!server.profile.executable) throw new Error('Configure an approved local Java runtime and launch profile before starting this group');
-          const [, args] = await Promise.all([
-            probeJava(server.profile.executable),
-            groupJavaLaunchArgs(server.serverDir, server.profile.args),
-          ]);
-          server.profile = validateLaunchProfile({ ...server.profile, args });
+          this.setBusy('startGroup: getting Java ready');
+          const setup = this.options.serverSetup ?? new ServerSetupClient();
+          server.profile = validateLaunchProfile(await resolveGroupLaunch(server.serverDir, server.profile, {
+            runtimeRoot: path.join(this.root, 'runtimes'), probe: probeJava, discover: discoverJava, systemMemoryMiB: systemMemoryMiB(),
+            javaForRelease: (gameVersion, runtimeRoot) => setup.javaForRelease(gameVersion, runtimeRoot),
+          }));
         }
         if (JSON.stringify(server.profile) !== beforeProfile) await this.persist();
         this.setBusy('startGroup: starting');

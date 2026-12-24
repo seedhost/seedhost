@@ -363,7 +363,7 @@ export async function detectServer(root: string, from: 'zip' | 'folder' = 'zip')
     if (vanillaJar) { const v = await jarVersion(path.join(root, vanillaJar)) ?? versionInName(vanillaJar); if (v) return v; }
     for (const dir of [path.join(root, '.fabric', 'server'), path.join(root, 'versions'), path.join(root, 'libraries', 'net', 'minecraft', 'server')]) {
       for (const entry of await entriesOf(dir)) {
-        const v = versionInName(entry.name) ?? (GAME_VERSION.test(entry.name) ? entry.name : null) ?? (/^(\d+\.\d+(?:\.\d+)?)-server\.jar$/.exec(entry.name)?.[1] ?? null);
+        const v = (GAME_VERSION.test(entry.name) ? entry.name : null) ?? versionInName(entry.name) ?? (/^(\d+\.\d+(?:\.\d+)?)-server\.jar$/.exec(entry.name)?.[1] ?? null);
         if (v) return v;
       }
     }

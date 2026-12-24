@@ -23,11 +23,7 @@ test('group launch metadata derives only an unambiguous relative Java JAR plan',
   await rm(path.join(dir, 'peer-helper.jar'));
   await writeFile(path.join(dir, 'fabric-server-launch.jar'), 'synthetic Fabric layout');
   assert.deepEqual(await application.groupJavaLaunchArgs(dir), ['-jar', 'fabric-server-launch.jar', 'nogui']);
+  // A script that came with the world is never run, so it doesn't stand in the way of the plan above.
   await writeFile(path.join(dir, 'run.bat'), 'synthetic unapproved script');
-  await assert.rejects(application.groupJavaLaunchArgs(dir), error => {
-    assert.match(error.message, /scripted server/);
-    assert.match(error.message, /Group Start/);
-    assert.doesNotMatch(error.message, /advanced Launch profile/i);
-    return true;
-  });
+  assert.deepEqual(await application.groupJavaLaunchArgs(dir), ['-jar', 'fabric-server-launch.jar', 'nogui']);
 });

@@ -11,7 +11,7 @@ import { setPeerRouteFallback } from '../../src/core/peer-transport.js';
 import { PlayitIntegration } from '../../src/core/playit.js';
 import { playitApi, probeMinecraft, probeMinecraftDetailed } from '../../src/core/playit-network.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SeedHostApplication, groupJavaLaunchArgs } from '../../src/core/application.js';
+import { SeedHostApplication } from '../../src/core/application.js';
 import { readServerPort } from '../../src/core/network-info.js';
 import { loadIdentity } from '../../src/core/identity-store.js';
 import { validateCall } from '../../src/core/ipc-policy.js';
@@ -545,14 +545,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     const bootReady=(async()=>{
       identity=await loadIdentity(root,{encrypt:v=>safeStorage.encryptString(v),decrypt:v=>safeStorage.decryptString(v)});
       traceRoot=root;
-      backend=new SeedHostApplication(root,identity,{appVersion:app.getVersion(),resolveGroupLaunchProfile:async(serverDir,local)=>{
-        // Discover LOCAL Java only. Shared files choose a bounded relative JAR plan, never an OS executable.
-        const args=await groupJavaLaunchArgs(serverDir,local.args);
-        const runtimes=local.executable?[await probeJava(local.executable)]:await discoverJava(path.join(root,'runtimes'));
-        if(runtimes.length!==1)throw new Error('Choose an approved local Java runtime in this server’s settings, then retry Start. Missing or ambiguous local runtime setup cannot be guessed.');
-        const hasHeap=args.some(arg=>/^-Xm[sx]\d+[MG]$/i.test(arg));
-        return {...local,executable:runtimes[0]!.executable,args:hasHeap?args:['-Xms512M','-Xmx2048M',...args]};
-      },beforeServerStart:async server=>{
+      backend=new SeedHostApplication(root,identity,{appVersion:app.getVersion(),beforeServerStart:async server=>{
         if(!publicAddress)throw new Error('Public route ownership guard is not ready; server launch refused');
         await publicAddress.assertCanStart(server);
       },chooseServerPort:async(id,occupied)=>{
