@@ -26,6 +26,7 @@ test('desktop reserves active and inactive managed Minecraft ports before restor
   await writeFile(bootstrap,`import {AlwaysOnHost} from ${JSON.stringify(roleUrl)};\nconst restore=AlwaysOnHost.prototype.restore;\nAlwaysOnHost.prototype.restore=function(...args){globalThis.__reservedBeforeRestore=[...(this.options.reservedGamePorts??[])];return restore.apply(this,args);};\nconst enable=AlwaysOnHost.prototype.enable;\nAlwaysOnHost.prototype.enable=function(...args){globalThis.__reservedBeforeEnable=[...(args[1]??[])];return enable.apply(this,args);};\nawait import(${JSON.stringify(mainUrl)});\n`);
   const launch=desktopArtifactLaunch(process.cwd(),profile);launch.args[0]=bootstrap;
   app=await electron.launch({...launch,env});page=await app.firstWindow();await page.bringToFront();await page.waitForFunction(()=>typeof window.seedhost?.call==='function');
+  for(let i=0;i<200&&!await app.evaluate(()=>globalThis.__reservedBeforeRestore);i++)await new Promise(resolve=>setTimeout(resolve,50)); // The helper is restored after the window appears.
   assert.deepEqual((await app.evaluate(()=>globalThis.__reservedBeforeRestore)).sort((a,b)=>a-b),expected,'helper must receive every managed game port before restoration');
   const state=await page.evaluate(()=>window.seedhost.call('getState'));assert.equal(state.servers.length,2);
   assert.deepEqual(state.servers.map(s=>s.playerPort).sort((a,b)=>a-b),expected);

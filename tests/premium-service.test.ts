@@ -206,7 +206,9 @@ test('PremiumService enforces auth, Stripe webhooks, DeepSeek $1.50/$3.00 spend 
     assert.ok(aiJson.quota.spendMicroUsd > 0);
 
     // 5. Simulate heavy usage exhausting the $1.50 Standard API cap -> next call returns 429!
-    nextUsage = { prompt_tokens: 4_000_000, completion_tokens: 2_000_000, total_tokens: 6_000_000 };
+    // Peak hours cost twice as much: half the tokens keep this at $1.80 (over Starter, under Pro) at any time of day.
+    const share = isDeepSeekPeakUtc() ? 2 : 1;
+    nextUsage = { prompt_tokens: 4_000_000 / share, completion_tokens: 2_000_000 / share, total_tokens: 6_000_000 / share };
     const heavyRes = await fetch(`${baseUrl}/v1/agent/chat`, {
       method: 'POST',
       headers: authHeaders,

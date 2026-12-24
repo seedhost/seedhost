@@ -1,7 +1,8 @@
-import { mkdir, readFile, writeFile, link, rm, access } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, link, rm, access, copyFile, constants } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, createPrivateKey, randomUUID, X509Certificate } from 'node:crypto';
 import { createIdentity, type PeerIdentity } from './peer-transport.js';
+import { NO_HARD_LINK_CODES } from './atomic-fs.js';
 export interface IdentityVault {encrypt:(value:string)=>Buffer;decrypt:(value:Buffer)=>string}
 /** Read-only: the certificate fingerprint stored in `root`, or null when that root has no identity. Never decrypts the
  *  key and never creates an identity (unlike loadIdentity). */
@@ -31,7 +32,7 @@ export async function loadIdentity(root:string,vault:IdentityVault):Promise<Peer
   const temporary=file+'.'+randomUUID()+'.tmp';
   try{
     await writeFile(temporary,JSON.stringify({version:1,certPem:identity.certPem,fingerprint:identity.fingerprint,encryptedKey}),{flag:'wx',mode:0o600});
-    try{await link(temporary,file);}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
+    try{await link(temporary,file).catch(e=>{if(!NO_HARD_LINK_CODES.has(e.code))throw e;return copyFile(temporary,file,constants.COPYFILE_EXCL);});}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
   }finally{await rm(temporary,{force:true});}
   return read();
 }

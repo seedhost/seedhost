@@ -1,12 +1,12 @@
 import { mkdir, mkdtemp, readFile, writeFile, readdir, lstat, realpath, open, rename, rm, copyFile, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import type { TLSSocket } from 'node:tls';
 import { defaultSettings, validateSettings, type Settings } from './settings.js';
 import { PhaseTimer } from './phase-timer.js';
-import { importServer, createSnapshot, folderMatchesSnapshot, materializeSnapshot, readSnapshot, assertSafeStore, loadManifest, pruneStore, pruneBackupHistory, planBackupHistory, readStoreUsage, objectsFreedBy, unreferencedObjects, deleteSnapshots, syncDirectory, isEphemeralServerFile, guardOversizedServerLog, type SnapshotManifest, type SnapshotOptions, type StoreUsage } from './snapshots.js';
+import { DAMAGED_FOLDER, STORE_DAMAGED, importNotes, importServer, createSnapshotRepairing as createSnapshot, folderMatchesSnapshot, loadStoreManifests, wasSetAside, materializeSnapshot, readSnapshot, assertSafeStore, loadManifest, pruneStore, pruneBackupHistory, planBackupHistory, readStoreUsage, objectsFreedBy, unreferencedObjects, deleteSnapshots, syncDirectory, isEphemeralServerFile, guardOversizedServerLog, type SnapshotManifest, type SnapshotOptions, type StoreUsage } from './snapshots.js';
 import {
   buildRustLaunchArgs,
   defaultRustConfig,
@@ -48,6 +48,7 @@ import { LEFTOVER_AGE_MS, STORAGE_CATEGORIES, entriesOf, isStorageCategory, isSt
 import { compareVersions } from './updater.js';
 import { warmWindowsProbe } from './windows-probe.js';
 import { resolveJavaAotArgs } from './java-aot.js';
+import { withLaunchGuards } from './launch-guards.js';
 import { ServerProcess } from './launcher.js';
 import { preflightMinecraftPort } from './port-preflight.js';
 import { readAdmission, saveAdmission, type AdmissionJournal } from './recovery-journal.js';
@@ -58,14 +59,15 @@ import { receiveSnapshot, requireFreeSpaceFor, sendSnapshotToPeer } from './tran
 import { listenPeer, connectPeer, wrongPeerAnswered, type PeerIdentity } from './peer-transport.js';
 import { addMods, addModBatch, exportClientPack, isModKind, isModName, listMods, modsDirectory, ordinaryDirectory, removeMod, type ModKind } from './mods.js';
 import { ModrinthClient, assertModTarget, isGameVersion, isModLoader, isPluginLoader, isProjectKey, type ModLoader, type ModSearchFilters, type ModSide, type ModSort } from './modrinth.js';
-import { indexedMods, modTarget, readModIndex, writeModIndex, type ModVerificationCache } from './mod-index.js';
-import { installMod, assertModInstallComplete, type InstallModInput } from './mod-install.js';
+import { adoptInstalledMods, indexedMods, modTarget, readModIndex, writeModIndex, type ModVerificationCache } from './mod-index.js';
+import { installMod, assertModInstallComplete, repairModInstall, type InstallModInput } from './mod-install.js';
 import { openRelayOperation, relayRequest, relayStatus, relayTransferVersion, relayInitialPublish, relayHostState, relayWithdrawOffer, relayRecoveryStatus, openRelayHostSession, relayLiveStats, relayHostConsole, relayHostConsoleCommand, HOST_CONSOLE_RING_MAX, HOST_CONSOLE_MIN_ASK_MS, HOST_CONSOLE_DEMAND_MS, validateConsoleCommand, type RelayConsoleCommandRequest, relayInvite, relayInviteFor, relayRemoveFriend, relayRecoverCheckout, relayRecoverStuckHosting, relayFriends, relaySetServerName, relaySetMembersCanResetWorld, relayDisbandGroup, relayDisbandStatus, relayDisbandNotice, relayLeaveGroup, RelayMembershipEnded, deniedByRelay, joinRelayInvite, validHostEndpoint, type RelayStatus, type RelayCustody, relayPublic, relaySharedAddress, relaySharedAddressKey, relaySetSharedAddress, type RelayHostSession, relayReleaseIdle, RelayTooOld, type RelayIdleRelease } from './relay-client.js';
 import { decodeInvite, type Invite } from './invites.js';
 import { relayAlwaysOnStatus, relayAlwaysOnYield, type AlwaysOnView } from './keep-online.js';
 import { friendName, fingerprintOK } from './relay-friends-store.js';
 import { initializeOnboardingScope, readOnboarding, saveOnboarding, validateOnboarding, onboardingChecks, type SetupConfiguration } from './onboarding.js';
 import { readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
+import { renameRetryingWindowsLock } from './atomic-fs.js';
 import { ServerSetupClient, probeJava, setupNameForExistingServer, SUPPORTED_SERVER_LOADERS, type CreateServerInput, type ServerLoader } from './server-setup.js';
 import { validateSimpleProfileInput, validateCustomJavaArgs, withCustomJavaArgs, withoutJvmHeapArgs, type SimpleProfileInput } from './java-arguments.js';
 import { findAlwaysOnPC, normalizePairingCode, pairingInvite, type FoundAlwaysOn } from './always-on.js';
@@ -86,7 +88,7 @@ import { ServerMetrics } from './server-metrics.js';
 import { HOST_STATS_DEMAND_MS, HOST_STATS_INTERVAL_MS, HOST_STATS_MIN_ASK_MS, TICK_PROBE_INTERVAL_MS, MachineCpu, liveStatsRecord, logicalCores, machineMemory, parseMaxHeapMiB, serverCpuShare, type LiveStats } from './host-stats.js';
 import { queryLocalMinecraft, type MinecraftStatusResult } from './minecraft-status.js';
 import { announcement, welcome, idleSince, countdown, computeNextScheduleRun, createSchedule, readScheduleSnapshot, writeSchedules, validateScheduleInput, type ServerSchedule } from './server-scheduler.js';
-import { worldPreset, applyGenerator, newServerProperties, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
+import { worldPreset, applyGenerator, newServerProperties, propertiesForVersion, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
 import { LIBRARY_MOD_IDS, PERFORMANCE_MODS, applyJvmPlan, applyPaperChanges, describeHardware, hardwareTier, javaOptionsCollector, optimizedJvmFlags, planMemory, planPaperConfig, planPerformanceMods, planProperties, summarizeBenchmark, PAPER_CONFIG_FILES, type BenchmarkReading, type JavaCollector, type MemoryPlan, type OptimizeHardware, type PaperChange, type PlannedMod, type PropertyChange } from './server-optimize.js';
 import { changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWorld, writePcRecord, writeWorldUndo, SPRINT_SINCE, UNDO_DIR } from './optimize-service.js';
 import { readServerMods } from './mod-preflight.js';
@@ -166,6 +168,39 @@ function assertMemoryFitsThisPC(memoryMiB: unknown): void {
   if (typeof memoryMiB !== 'number' || !Number.isFinite(memoryMiB) || total <= 0 || memoryMiB <= total) return;
   const gb = total % 1024 === 0 ? String(total / 1024) : (total / 1024).toFixed(1);
   throw new Error(`This PC has ${gb} GB of memory. Choose ${gb} GB or less for this server.`);
+}
+/** The name shown for a new world: anything printable, without surrounding spaces. */
+function newServerName(name: unknown): string {
+  const cleaned = typeof name === 'string' ? name.trim() : '';
+  if (!cleaned || cleaned.length > 100 || /[\x00-\x1f\x7f]/.test(cleaned)) throw new Error('Enter a server name of up to 100 characters');
+  return cleaned;
+}
+/** A failure that says nothing about the file asked for: no connection, a timeout, or the service being down. */
+function isConnectionProblem(error: unknown): boolean {
+  for (let cause = error, depth = 0; cause && depth < 5; cause = (cause as { cause?: unknown }).cause, depth++) {
+    const { name, message, code } = cause as { name?: string; message?: string; code?: unknown };
+    if (name === 'TimeoutError' || /^(?:ECONN|ENOTFOUND|ETIMEDOUT|EAI_|UND_ERR)/.test(String(code ?? '')) || /fetch failed|timed? ?out|HTTP 5\d\d|stalled|network|connection/i.test(message ?? '')) return true;
+  }
+  return false;
+}
+/** A session this PC played while its group had already gone on without it, kept as a backup. */
+const APART_BACKUP = 'Played here without the group';
+const GROUP_WENT_ON = 'GROUP_WENT_ON';
+const groupWentOnError = (kept: boolean): Error => Object.assign(new Error(kept
+  ? `The server stopped. The group went on without this PC while it was out of contact, so what was played here could not be shared. It is kept as a backup, “${APART_BACKUP}”, in Backups. Press Start to play the group’s newest copy.`
+  : 'The group went on without this PC and has a newer copy of this world, so there is nothing to give back. Press Start to play the group’s newest copy.'), { code: GROUP_WENT_ON });
+/** How long Start waits for the always-on PC to save, stop and store a big world. */
+const ALWAYS_ON_HANDOVER_MS = 15 * 60_000;
+/** How much longer than the stop timeout a scheduled stop lets a big world finish saving. */
+const SCHEDULED_STOP_GRACE_MS = 3 * 60_000;
+/** A daily stop or restart this late (the PC slept) is skipped: it was meant for the night, not for whoever plays now. */
+const MISSED_DAILY_MS = 2 * 3600_000;
+/** The note on the backup taken before a world is reset. The newest one is kept until it is deleted by hand. */
+const RESET_BACKUP = 'Before resetting world';
+/** A launch profile for a server whose folder moved: a program kept inside the old folder is used from the new one. */
+function profileInFolder(profile: LaunchProfile, from: string, to: string): LaunchProfile {
+  if (!profile.executable || !within(profile.executable, from)) return profile;
+  return { ...profile, executable: path.join(to, path.relative(path.resolve(from), path.resolve(profile.executable))) };
 }
 interface ApplicationOptions {
   /** Fail-closed route ownership check, inside the ordinary launch operation lock. */
@@ -326,7 +361,7 @@ interface OptimizePlanInternal {
 /** Write a file through a temporary file and a rename, so a crash never leaves it half written. */
 async function atomicReplace(file: string, text: string): Promise<void> {
   const temporary = `${file}.seedhost-${randomUUID()}.tmp`;
-  try { await writeFile(temporary, text, 'utf8'); await rename(temporary, file); }
+  try { await writeFile(temporary, text, 'utf8'); await renameRetryingWindowsLock(temporary, file); }
   finally { await rm(temporary, { force: true }).catch(() => undefined); }
 }
 
@@ -578,6 +613,8 @@ export class SeedHostApplication {
     }
     try { await this.sweepGroupAddresses(); }
     catch { this.log('A leftover copy of a hosting group’s playit key could not be deleted yet; it is never used and is retried at the next start.'); }
+    try { await this.sweepUnfinishedImports(); }
+    catch (error) { this.log('What an unfinished import left behind could not be tidied up yet; it is retried next time. ' + String((error as Error).message).slice(0, 200)); }
     this.legacyOnboardingScope = null;
     try {
       const active = this.activeServer();
@@ -921,7 +958,7 @@ export class SeedHostApplication {
   }
 
   /** Every revision any server sharing `storeDir` (or all servers if omitted) still needs. */
-  private async retainedRevisions(storeDir?: string): Promise<string[]> {
+  private async retainedRevisions(storeDir?: string, { listed = false } = {}): Promise<string[]> {
     const keep: string[] = [];
     for (const entry of this.saved.servers) {
       if (storeDir !== undefined && !samePath(entry.storeDir, storeDir)) continue;
@@ -933,7 +970,7 @@ export class SeedHostApplication {
       } catch { /* an unreadable ledger keeps its recorded revision, nothing more is assumed */ }
       if (storeDir !== undefined) {
         const prefs = this.serverHostingPrefs(entry.id);
-        for (const snapId of prefs.pinnedSnapshots) {
+        for (const snapId of [...prefs.pinnedSnapshots, ...await this.resetBackups(entry), ...(listed ? prefs.releasedSnapshots : [])]) {
           if (await stat(path.join(entry.storeDir, 'snapshots', `${snapId}.json`)).then(s => s.isFile()).catch(() => false)) keep.push(snapId);
         }
       }
@@ -1037,6 +1074,7 @@ export class SeedHostApplication {
         // Our own pins count toward the retention cap; another server sharing this store keeps its pins outright.
         if (exists) (entry === server ? pinned : keep).push(snapId);
       }
+      (entry === server ? pinned : keep).push(...await this.resetBackups(entry));
     }
     return { keep: [...new Set(keep)], pinned: [...new Set(pinned)] };
   }
@@ -1203,7 +1241,7 @@ export class SeedHostApplication {
       try { await rm(entry.storeDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }); }
       catch { leftover.push(entry.storeDir); }
     } else {
-      try { pruned = await pruneStore(entry.storeDir, { keep: await this.retainedRevisions(entry.storeDir), ancestors: CLEANUP_ANCESTORS }); }
+      try { pruned = await pruneStore(entry.storeDir, { keep: await this.retainedRevisions(entry.storeDir, { listed: true }), ancestors: CLEANUP_ANCESTORS }); }
       catch (error) { this.log('Deleted ' + entry.name + ', but its backups could not be pruned: ' + String((error as Error).message)); }
     }
     if (leftover.length) this.log('Removed ' + entry.name + ' from the app, but some files could not be deleted: ' + leftover.join(', '));
@@ -1553,9 +1591,10 @@ export class SeedHostApplication {
    * saving on the group's host PC first so every member picks it up automatically.
    */
   async renameServer(id: string, name: unknown): Promise<{ serverId: string; name: string }> {
-    if (typeof name !== 'string' || !name.trim() || name.length > 100 || Buffer.byteLength(name.trim()) > 100 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('Enter a server name of up to 100 characters');
-    const title = name.trim();
+    const title = newServerName(name);
     const server = this.selectedServer(id);
+    // The group keeps its world's name in 100 bytes.
+    if (server.group && Buffer.byteLength(title) > 100) throw new Error('That name is too long for a group world. Accented letters, emoji and Asian characters take more room: use a shorter one.');
     return this.operation('renameServer', async () => {
       const group = server.group;
       if (group) {
@@ -1681,7 +1720,12 @@ export class SeedHostApplication {
         throw new Error('Only the group owner can reset this world. The owner can allow members in Group settings.');
       }
     }
-    const BACKUP_NAME = 'Before resetting world';
+    if (selected.game === 'rust') {
+      if (seedMode === 'custom' && !/^\d{1,10}$/.test(customSeed)) throw new Error('A Rust seed is a whole number, such as 12345.');
+      const wiped = await this.wipeRustServer(id, { mode: 'map', ...(seedMode === 'random' ? { seed: 'random' as const } : seedMode === 'custom' ? { seed: Number(customSeed) } : {}) });
+      return { serverId: id, backupSnapshotId: wiped.safetySnapshotId, backupName: 'Before map Rust wipe', seedMode, removedFolders: wiped.removedFiles };
+    }
+    const BACKUP_NAME = RESET_BACKUP;
     return this.operation('resetWorld', token => this.editGroupWorld(token, async () => {
       this.cancelPendingCrashRestart();
       const server = await this.editableServer(id);
@@ -1692,7 +1736,8 @@ export class SeedHostApplication {
       const propsText = propsRead?.text ?? '';
       const propVals = readPropertyValues(propsText, ['level-name', 'level-seed']);
       const rawLevelName = (propVals['level-name'] ?? 'world').trim();
-      const levelName = /^[A-Za-z0-9._ -]{1,64}$/.test(rawLevelName) && rawLevelName !== '.' && rawLevelName !== '..' ? rawLevelName : 'world';
+      // A world can have any folder name, also one inside another folder (level-name=saves/world).
+      const levelName = rawLevelName.length <= 200 && !/[\x00-\x1f\\:*?"<>|]/.test(rawLevelName) && rawLevelName.split('/').every(part => part && !/^\.+$/.test(part)) ? rawLevelName : 'world';
       const existingSeed = (propVals['level-seed'] ?? '').trim();
 
       // Decide the seed before backing up or deleting anything: "Same seed" never silently becomes a random one.
@@ -1727,6 +1772,8 @@ export class SeedHostApplication {
         let resolved: string;
         try { resolved = await resolveServerPath(this.root, server.serverDir, folder, true); }
         catch { continue; }
+        // A folder that also holds other things (plugins/…, saves/…) goes only when it really is a world.
+        if ((folder.includes('/') || PROTECTED.has(folder.toLowerCase())) && !await stat(path.join(resolved, 'level.dat')).then(info => info.isFile(), () => false)) continue;
         await rm(resolved, { recursive: true, force: true });
         removedFolders.push(folder);
       }
@@ -1749,7 +1796,7 @@ export class SeedHostApplication {
         server.snapshotId = after.id;
         await this.persist();
       }
-      this.log(`Reset world for ${server.name} (${seedMode === 'random' ? 'new random seed' : seedMode === 'same' ? 'same seed' : 'custom seed'}). Backup “${BACKUP_NAME}” is pinned in Backups.`, server.id);
+      this.log(`Reset world for ${server.name} (${seedMode === 'random' ? 'new random seed' : seedMode === 'same' ? 'same seed' : 'custom seed'}). Backup “${BACKUP_NAME}” is kept in Backups until you delete it.`, server.id);
       this.emitStateEvent();
       return { serverId: server.id, backupSnapshotId: safety.id, backupName: BACKUP_NAME, seedMode, removedFolders };
     }));
@@ -2145,7 +2192,8 @@ export class SeedHostApplication {
     const handle = await open(temporary, 'wx', 0o600);
     try { await handle.writeFile(JSON.stringify(this.saved)); await handle.sync(); }
     finally { await handle.close(); }
-    try { await rename(temporary, file); }
+    // Antivirus or the search indexer may hold the file for a moment; a create or a Stop must not fail over that.
+    try { await renameRetryingWindowsLock(temporary, file); }
     finally { await rm(temporary, { force: true }); }
     await syncDirectory(this.root);
   }
@@ -2434,8 +2482,52 @@ export class SeedHostApplication {
       if (state?.offer?.snapshotId) roots.push(state.offer.snapshotId);
     } catch { /* readable roots still included */ }
     const prefs = this.serverHostingPrefs(server.id);
-    roots.push(...prefs.pinnedSnapshots, ...prefs.manualSnapshots, ...prefs.releasedSnapshots);
+    // Those lists also remember backups that newer ones replaced: only what is still there counts.
+    for (const id of [...prefs.pinnedSnapshots, ...prefs.manualSnapshots, ...prefs.releasedSnapshots, ...await this.resetBackups(server)]) if (await this.hasBackup(server, id)) roots.push(id);
+    if (server === this.activeServer()) roots.push(...(await this.listSnapshots().catch(() => [])).map((row) => row.id));
     return [...new Set(roots)];
+  }
+
+  private hasBackup(server: SavedServer, id: string): Promise<boolean> {
+    return stat(path.join(server.storeDir, 'snapshots', `${id}.json`)).then((info) => info.isFile(), () => false);
+  }
+
+  /** The newest backup made before a world reset, and of a session played apart from the group: the only copies, so clean-up never takes them. */
+  private async resetBackups(server: SavedServer): Promise<string[]> {
+    const notes = (await readBackupNotes(this.root).catch(() => ({} as Awaited<ReturnType<typeof readBackupNotes>>)))[server.id] ?? {};
+    const newest = new Map<string, { id: string; at: number }>();
+    for (const [id, note] of Object.entries(notes)) {
+      const kind = note === APART_BACKUP ? 'apart' : note === RESET_BACKUP || /^Before (?:map|full) Rust wipe$/.test(note) ? 'reset' : null;
+      if (!kind) continue;
+      const info = await stat(path.join(server.storeDir, 'snapshots', `${id}.json`)).catch(() => null);
+      if (info?.isFile() && info.mtimeMs > (newest.get(kind)?.at ?? 0)) newest.set(kind, { id, at: info.mtimeMs });
+    }
+    return [...newest.values()].map(({ id }) => id);
+  }
+
+  /** Remove the backup of an import that never reached the library (the app was closed or it failed half-way). */
+  private async sweepUnfinishedImports(): Promise<void> {
+    const managed = path.join(this.root, 'managed'), notes = await importNotes(managed);
+    if (!notes.length || this.saved.activation) return;
+    const store = sharedDefaultStore(this.root), manifests = await loadStoreManifests(store), used = new Set<string>();
+    for (const entry of this.saved.servers) {
+      if (!samePath(entry.storeDir, store)) continue;
+      const state = await new OwnershipLedger(entry.ledgerFile, this.identity.fingerprint).statusOrNull(); // Unreadable: leave everything.
+      const prefs = this.serverHostingPrefs(entry.id);
+      for (const id of [entry.snapshotId, state?.snapshotId, state?.offer?.snapshotId, ...prefs.pinnedSnapshots, ...prefs.manualSnapshots, ...prefs.releasedSnapshots, ...await this.resetBackups(entry)]) {
+        for (let cursor = id ?? null; cursor && !used.has(cursor); cursor = manifests.get(cursor)?.parentId ?? null) {
+          // Behind a damaged record there may be good older backups nobody can be matched to: leave everything.
+          if (!manifests.has(cursor) && await wasSetAside(store, cursor)) return;
+          used.add(cursor);
+        }
+      }
+    }
+    const left = notes.map((note) => note.snapshotId).filter((id): id is string => id !== null && manifests.has(id) && !used.has(id));
+    if (left.length) {
+      const removed = await deleteSnapshots(store, [...new Set(left)]);
+      this.log(`Removed what an unfinished import left behind (${formatBytes(removed.bytesFreed)}).`);
+    }
+    for (const note of notes) await rm(note.file, { force: true });
   }
 
   /** A new folder for another copy of this server, next to its current one (in the folder the user keeps it in). */
@@ -2752,14 +2844,17 @@ export class SeedHostApplication {
       if (this.activeServer() !== server || !samePath(server.serverDir, from) || !samePath(server.storeDir, fromStore)) {
         throw new Error('The server changed while its files were being copied.' + unchanged);
       }
+      const profile = server.profile;
       server.serverDir = to;
       server.storeDir = toStore;
+      server.profile = profileInFolder(profile, from, to);
       try { await this.persist(); }
       catch (error) {
         // The save may or may not have reached the disk: put the old paths back, and keep both copies (and the journal)
         // unless that is saved for certain. The next start sorts out whichever one the library points at.
         server.serverDir = from;
         server.storeDir = fromStore;
+        server.profile = profile;
         try { await this.persist(); } catch { keepCopies = true; }
         throw error;
       }
@@ -2976,6 +3071,7 @@ export class SeedHostApplication {
       const next = previous ? this.schedules.map(old => old === previous ? job : old) : [...this.schedules, job];
       await this.persistSchedules(next);
       this.schedules = next;
+      this.endScheduleCountdown(id);
       return this.schedules.filter(job => job.serverId === id).map(job => ({ ...job }));
     }));
   }
@@ -3198,6 +3294,7 @@ export class SeedHostApplication {
       const next = this.schedules.filter(job => job.id !== scheduleId || job.serverId !== id);
       await this.persistSchedules(next);
       this.schedules = next;
+      this.endScheduleCountdown(id);
       return this.schedules.filter(job => job.serverId === id).map(job => ({ ...job }));
     }));
   }
@@ -3218,7 +3315,14 @@ export class SeedHostApplication {
           const online=await this.knownPlayers(job.serverId);
           this.emptySince=idleSince(this.emptySince,online,now);
           if(this.emptySince===null || now-this.emptySince<job.intervalMinutes*60000 || this.busy || this.closing || !this.schedules.includes(job))continue;
-        } else if(job.nextRunAt>now)continue;
+        } else if(job.nextRunAt>now){
+          // The clock was ahead when this was planned: an hourly job must not wait for the wrong hour.
+          if(!job.dailyTime&&job.nextRunAt>Date.now()+job.intervalMinutes*60000+60000&&now>=Date.now()-60000)await this.skipSchedule(job,now,null).catch(()=>undefined);
+          continue;
+        } else if(job.dailyTime&&(job.action==='stop'||job.action==='restart')&&now-job.nextRunAt>MISSED_DAILY_MS){
+          await this.skipSchedule(job,now,'Skipped: this PC was asleep or Seed Hosting was closed at that time').catch(()=>undefined);
+          continue;
+        }
         if (job.action==='announce' && (active?.id!==job.serverId||this.process?.state!=='running'))continue;
         try { await this.runSchedule(job, now); }
         catch (error) {
@@ -3228,6 +3332,44 @@ export class SeedHostApplication {
       }
     })();
     try { await this.scheduleTick; } finally { this.scheduleTick = undefined; }
+  }
+
+  /** The schedule whose warning countdown is running. */
+  private countdownJob?: ServerSchedule;
+  private scheduleStillWanted(job: ServerSchedule): boolean {
+    return this.schedules.some(now => now.id === job.id && now.enabled && now.nextRunAt === job.nextRunAt);
+  }
+  /** A schedule was edited or deleted: a countdown it started ends now. */
+  private endScheduleCountdown(serverId: string): void {
+    if (this.countdownJob?.serverId === serverId && !this.scheduleStillWanted(this.countdownJob)) this.cancelCountdown(serverId);
+  }
+
+  private async skipSchedule(job: ServerSchedule, now: number, lastOutcome: string | null, nextRunAt = computeNextScheduleRun(job, now)): Promise<void> {
+    await this.operation('runServerSchedule', async () => {
+      await this.checkScheduleRevision();
+      const skipped = { ...job, nextRunAt, ...(lastOutcome === null ? {} : { lastRunAt: now, lastOutcome }) };
+      this.schedules = this.schedules.map(old => old.id === job.id ? skipped : old);
+      await this.persistSchedules(this.schedules);
+    });
+  }
+
+  /** Stop for a schedule. Nobody is there to press anything, so a save that takes longer than the stop timeout is waited for. */
+  private async stopForSchedule(server: SavedServer): Promise<void> {
+    try { await this.stopServerInsideOperation(); }
+    catch (error) {
+      const late = this.failedStop?.process;
+      if (!late || late !== this.process || server.group) throw error;
+      this.log('Saving is taking longer than the stop timeout. Waiting for it to finish.', server.id);
+      this.controlledProcess = late;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const closed = await Promise.race([late.whenClosed().then(() => true), new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), SCHEDULED_STOP_GRACE_MS); })]);
+        if (!closed) throw error;
+        this.failedStop = undefined;
+        if (late.state !== 'offline') throw error;
+      } finally { clearTimeout(timer); this.controlledProcess = undefined; }
+      await this.recoverStoppedInside(server);
+    }
   }
 
   private async runRestartCountdown(serverId: string, totalSeconds: number, warning?: string, expectedProcess?: ServerProcess): Promise<boolean> {
@@ -3274,22 +3416,21 @@ export class SeedHostApplication {
     if (this.scheduleError) throw new Error(this.scheduleError);
     // Run any warning countdown OUTSIDE the global operation lock so console commands and manual Stop stay responsive.
     let countdownDone = false;
+    let restartFailed: SavedServer | undefined;
     if ((job.action === 'restart' || job.action === 'stop') && job.warnSeconds && job.warnSeconds > 0) {
       const server = this.saved.servers.find(entry => entry.id === job.serverId);
       const proc = this.process;
       if (server && server.id === this.saved.activeServerId && proc?.state === 'running') {
         if (job.action === 'restart' && job.skipEmpty && !(await this.knownPlayers(server.id))) {
-          await this.operation('runServerSchedule', async () => {
-            await this.checkScheduleRevision();
-            const running = { ...job, lastRunAt: now, nextRunAt: computeNextScheduleRun(job, now), lastOutcome: 'Skipped: no players confirmed online' };
-            this.schedules = this.schedules.map(old => old.id === job.id ? running : old);
-            await this.persistSchedules(this.schedules);
-          });
+          await this.skipSchedule(job, now, 'Skipped: no players confirmed online');
           return;
         }
-        const proceeded = await this.runRestartCountdown(server.id, job.warnSeconds, job.warning, proc);
-        if (!proceeded) {
-          this.log(`Scheduled ${job.action} cancelled because the server stopped during the warning countdown.`, server.id);
+        this.countdownJob = job;
+        const finished = await this.runRestartCountdown(server.id, job.warnSeconds, job.warning, proc).finally(() => { this.countdownJob = undefined; });
+        const wanted = this.scheduleStillWanted(job);
+        if (!finished || !wanted) {
+          this.log(`Scheduled ${job.action} cancelled because ${wanted ? 'the server stopped during the warning countdown' : 'the schedule was changed or deleted'}.`, server.id);
+          if (!wanted && this.process === proc && proc.state === 'running') try { proc.sendCommand(`say The scheduled ${job.action} was cancelled.`); } catch { /* only a courtesy */ }
           return;
         }
         countdownDone = true;
@@ -3324,7 +3465,7 @@ export class SeedHostApplication {
         } else if (job.action==='idle') {
           if (owner.state!=='hosting' || await this.knownPlayers(server.id)!==0 || this.emptySince===null || now-this.emptySince<job.intervalMinutes*60000)throw new Error('Waiting for a confirmed empty server.');
           this.log(`Nobody online for ${job.intervalMinutes} minutes. Saving and stopping.`,server.id);
-          await this.stopServerInsideOperation();
+          await this.stopForSchedule(server);
           running.lastOutcome='Stopped after inactivity';
         } else if (job.action === 'command') {
           if (server.id !== this.saved.activeServerId || this.process?.state !== 'running' || owner.state !== 'hosting') throw new Error('Command schedule requires this server running on this PC');
@@ -3345,7 +3486,7 @@ export class SeedHostApplication {
         } else if (job.action === 'stop') {
           if (server.id !== this.saved.activeServerId || this.process?.state !== 'running' || owner.state !== 'hosting') throw new Error('Stop schedule requires this server running on this PC');
           if (!countdownDone && job.warnSeconds && job.warnSeconds > 0) await this.runRestartCountdown(server.id, job.warnSeconds);
-          await this.stopServerInsideOperation();
+          await this.stopForSchedule(server);
           running.lastOutcome = 'Completed graceful stop and final local backup';
         } else if (job.action === 'restart') {
           if (server.id !== this.saved.activeServerId || this.process?.state !== 'running' || owner.state !== 'hosting') throw new Error('Restart schedule requires this server running on this PC');
@@ -3354,7 +3495,7 @@ export class SeedHostApplication {
             await this.persistSchedules(this.schedules); return;
           }
           if (!countdownDone && job.warnSeconds && job.warnSeconds > 0) await this.runRestartCountdown(server.id, job.warnSeconds,job.warning);
-          await this.stopServerInsideOperation();
+          await this.stopForSchedule(server);
           if (server.group) await this.claimBoundServer(this.requireRelay(), token);
           this.clearServerLogs(server.id);
           // Bring the group's shared address back with the server, exactly like Start does; the Stop above shut it down.
@@ -3367,6 +3508,8 @@ export class SeedHostApplication {
             await this.launchInsideOperation(async () => true, server.group ? () => { groupAddress ??= startGroupAddress(); } : undefined);
           } catch (error) {
             if (groupAddress) { await groupAddress; await this.stopGroupSharedAddress().catch(() => undefined); }
+            // Down and nobody watching: tell the person, and try again like after a crash.
+            if (!server.group && (this.process?.state as string | undefined) === 'failed') restartFailed = server;
             throw error;
           }
           if (server.group && this.process?.pid !== undefined) {
@@ -3379,7 +3522,7 @@ export class SeedHostApplication {
       } catch (error) { failure = error; running.lastOutcome = 'Failed: ' + String((error as Error).message).slice(0, 290); }
       await this.persistSchedules(this.schedules);
       if (failure) throw failure;
-    });
+    }).finally(() => { if (restartFailed) void this.handleUnexpectedCrash(restartFailed.id, restartFailed.serverDir, false).catch(() => undefined); });
   }
 
   async runServerSchedule(id: string, scheduleId: string) {
@@ -3399,11 +3542,13 @@ export class SeedHostApplication {
     // The setup guide's world choices (difficulty, Hardcore) are written into server.properties here; the download
     // itself only sees the server-setup fields.
     const { difficulty, hardcore, seed, worldType, ...setupInput } = { ...input }; // Capture consent before the lock's first asynchronous fence.
+    const name = newServerName(input.name);
     if (difficulty !== undefined && !['peaceful', 'easy', 'normal', 'hard'].includes(difficulty)) throw new Error('Choose Peaceful, Easy, Normal or Hard difficulty');
     if (hardcore !== undefined && typeof hardcore !== 'boolean') throw new Error('Invalid Hardcore choice');
     const preset = worldPreset(input.gameVersion, worldType);
     if (seed !== undefined) patchLevelSeed('',seed);
-    input = setupInput;
+    // The setup step only labels its own folder; any ordinary name is fine for the world itself.
+    input = { ...setupInput, name: setupNameForExistingServer(name) };
     const worldChoices: Record<string, string | boolean> = { ...(difficulty !== undefined ? { difficulty } : {}), ...(hardcore !== undefined ? { hardcore } : {}) };
     return this.operation('createServer', async () => {
       this.assertCapacity(1);
@@ -3420,44 +3565,58 @@ export class SeedHostApplication {
         parent = actual;
       }
       const staging = await mkdtemp(path.join(parent, 'server-setup-'));
-      const prepared = await (this.options.serverSetup ?? new ServerSetupClient()).prepare(staging, input, { runtimeRoot: path.join(this.root, 'runtimes') });
-      if (prepared.loader !== 'vanilla' && isModLoader(prepared.loader)) {
+      const stagingId = await lstat(staging);
+      let copied: string | null = null, ledgerFile: string | null = null, added = false;
+      try {
+        const prepared = await (this.options.serverSetup ?? new ServerSetupClient()).prepare(staging, input, { runtimeRoot: path.join(this.root, 'runtimes') });
+        if (prepared.loader !== 'vanilla' && isModLoader(prepared.loader)) {
+          await prepared.assertSource();
+          const index = await readModIndex(prepared.sourceDir);
+          await prepared.assertSource();
+          await writeModIndex(prepared.sourceDir, { ...index, target: { loader: prepared.loader, gameVersion: prepared.gameVersion } });
+        }
+        const serverId = newServerId();
+        const occupied = await Promise.all(this.saved.servers.map(server => readServerPort(server.serverDir)));
+        let port = 25565;
+        if (this.options.chooseServerPort) port = await this.options.chooseServerPort(serverId, occupied);
+        else while (occupied.includes(port) && port < 65535) port++;
+        if (!Number.isInteger(port) || port < 1 || port > 65535 || occupied.includes(port)) throw new Error('No distinct Minecraft port is available for this server');
         await prepared.assertSource();
-        const index = await readModIndex(prepared.sourceDir);
+        {
+          // Only our new, verified stopped source is changed; no existing world or external route is touched. Every new
+          // world gets its own port and starts with the whitelist off, so friends can join as soon as it starts.
+          const file = path.join(prepared.sourceDir, 'server.properties');
+          const previous = await readFile(file, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
+          const portChoice: Record<string, number> = port !== await readServerPort(prepared.sourceDir) ? { 'server-port': port } : {};
+          await prepared.assertSource();
+          const handle = await open(file, 'wx');
+          try { await handle.writeFile(propertiesForVersion(applyGenerator(newServerProperties(previous, { ...portChoice, ...worldChoices }), seed, preset), input.gameVersion)); await handle.sync(); } finally { await handle.close(); }
+        }
         await prepared.assertSource();
-        await writeModIndex(prepared.sourceDir, { ...index, target: { loader: prepared.loader, gameVersion: prepared.gameVersion } });
+        const result = await importServer(prepared.sourceDir, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
+        copied = result.serverDir;
+        ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
+        await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(result.snapshot.id);
+        added = true; // From here a failure may already be saved: keep everything and fence it instead.
+        this.addServer({
+          id: serverId, name, serverDir: result.serverDir, storeDir: result.storeDir, snapshotId: result.snapshot.id,
+          profile: validateLaunchProfile(prepared.profile), ledgerFile, group: null,
+        });
+        try { await this.persist(); }
+        catch (error) { await new OwnershipLedger(ledgerFile, this.identity.fingerprint).markUncertain(); throw error; }
+        if (downloadParent === undefined) await rm(staging, { recursive: true, force: true });
+        else await writeLastLocation(this.root, parent).catch(() => undefined);
+        this.log(downloadParent === undefined ? 'Created a verified managed server. Nothing was started.' : 'Downloaded verified server files into the selected folder and created a separate managed working copy. Nothing was started.');
+        return { serverId };
+      } catch (error) {
+        if (!added) {
+          await this.undoImport(copied, ledgerFile, false);
+          // Only the folder made above, never one a replaced parent now points at.
+          const now = await lstat(staging).catch(() => null);
+          if (now?.isDirectory() && now.dev === stagingId.dev && now.ino === stagingId.ino) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        }
+        throw error;
       }
-      const serverId = newServerId();
-      const occupied = await Promise.all(this.saved.servers.map(server => readServerPort(server.serverDir)));
-      let port = 25565;
-      if (this.options.chooseServerPort) port = await this.options.chooseServerPort(serverId, occupied);
-      else while (occupied.includes(port) && port < 65535) port++;
-      if (!Number.isInteger(port) || port < 1 || port > 65535 || occupied.includes(port)) throw new Error('No distinct Minecraft port is available for this server');
-      await prepared.assertSource();
-      {
-        // Only our new, verified stopped source is changed; no existing world or external route is touched. Every new
-        // world gets its own port and starts with the whitelist off, so friends can join as soon as it starts.
-        const file = path.join(prepared.sourceDir, 'server.properties');
-        const previous = await readFile(file, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
-        const portChoice: Record<string, number> = port !== await readServerPort(prepared.sourceDir) ? { 'server-port': port } : {};
-        await prepared.assertSource();
-        const handle = await open(file, 'wx');
-        try { await handle.writeFile(applyGenerator(newServerProperties(previous, { ...portChoice, ...worldChoices }), seed, preset)); await handle.sync(); } finally { await handle.close(); }
-      }
-      await prepared.assertSource();
-      const result = await importServer(prepared.sourceDir, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
-      const ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
-      await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(result.snapshot.id);
-      this.addServer({
-        id: serverId, name: input.name, serverDir: result.serverDir, storeDir: result.storeDir, snapshotId: result.snapshot.id,
-        profile: validateLaunchProfile(prepared.profile), ledgerFile, group: null,
-      });
-      try { await this.persist(); }
-      catch (error) { await new OwnershipLedger(ledgerFile, this.identity.fingerprint).markUncertain(); throw error; }
-      if (downloadParent === undefined) await rm(staging, { recursive: true, force: true });
-      else await writeLastLocation(this.root, parent).catch(() => undefined);
-      this.log(downloadParent === undefined ? 'Created a verified managed server. Nothing was started.' : 'Downloaded verified server files into the selected folder and created a separate managed working copy. Nothing was started.');
-      return { serverId };
     });
   }
 
@@ -3510,10 +3669,7 @@ export class SeedHostApplication {
     },
   ): Promise<{ serverId: string; config: PublicRustServerConfig }> {
     this.assertStopped();
-    if (!input || typeof input.name !== 'string' || !input.name.trim() || input.name.length > 100 || /[\x00-\x1f\x7f<>:"/\\|?*]/.test(input.name)) {
-      throw new Error('Choose a valid Rust server name (1–100 characters, no path symbols)');
-    }
-    const serverName = input.name.trim();
+    const serverName = newServerName(input?.name);
     return this.operation('createRustServer', async () => {
       this.assertCapacity(1);
       const existingRustConfigs = await Promise.all(
@@ -3550,54 +3706,63 @@ export class SeedHostApplication {
       const serverId = newServerId();
       const serverDir = path.join(defaultServerContainer(this.root), `rust-${serverId}`);
       const storeDir = sharedDefaultStore(this.root);
-      await mkdir(serverDir, { recursive: true });
-      await writeRustConfig(serverDir, config);
+      // The install needs about 12 GB; find that out now rather than after a long download.
+      if (installNow !== false && !this.options.rustInstaller) await requireFreeSpaceFor(serverDir, 12 * 1024 ** 3);
+      let ledgerFile: string | null = null, added = false;
+      try {
+        await mkdir(serverDir, { recursive: true });
+        await writeRustConfig(serverDir, config);
 
-      const platform = this.options.rustInstaller?.platform ?? process.platform;
-      const exePath = path.join(serverDir, rustExecutableName(platform));
+        const platform = this.options.rustInstaller?.platform ?? process.platform;
+        const exePath = path.join(serverDir, rustExecutableName(platform));
 
-      if (installNow !== false) {
-        await installOrUpdateRustServer({
-          serverDir,
-          steamCmdDir: this.steamCmdDir(),
-          validate: true,
-          onProgress,
-          testOnly: this.options.rustInstaller,
-        });
-        if (config.modFramework === 'oxide') {
-          await installOrUpdateOxide({
+        if (installNow !== false) {
+          await installOrUpdateRustServer({
             serverDir,
+            steamCmdDir: this.steamCmdDir(),
+            validate: true,
             onProgress,
             testOnly: this.options.rustInstaller,
           });
+          if (config.modFramework === 'oxide') {
+            await installOrUpdateOxide({
+              serverDir,
+              onProgress,
+              testOnly: this.options.rustInstaller,
+            });
+          }
         }
+
+        const snapshot = await createSnapshot(serverDir, storeDir, null, snapshotOptionsFor({ game: 'rust' }));
+        ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
+        await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(snapshot.id);
+        const profile = validateLaunchProfile({
+          executable: exePath,
+          args: buildRustLaunchArgs(config),
+          startTimeoutSeconds: 600,
+          stopTimeoutSeconds: 180,
+        });
+
+        added = true;
+        this.addServer({
+          id: serverId,
+          name: serverName,
+          game: 'rust',
+          serverDir,
+          storeDir,
+          snapshotId: snapshot.id,
+          profile,
+          ledgerFile,
+          group: null,
+        });
+        try { await this.persist(); }
+        catch (error) { await new OwnershipLedger(ledgerFile, this.identity.fingerprint).markUncertain(); throw error; }
+        this.log(`Created Rust server "${serverName}" (${config.modFramework === 'oxide' ? 'Oxide/uMod' : 'Vanilla'}, seed ${config.seed}, size ${config.worldSize}).`, serverId);
+        return { serverId, config: redactRustConfigForUi(config) };
+      } catch (error) {
+        if (!added) await this.undoImport(serverDir, ledgerFile, false);
+        throw error;
       }
-
-      const snapshot = await createSnapshot(serverDir, storeDir, null, snapshotOptionsFor({ game: 'rust' }));
-      const ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
-      await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(snapshot.id);
-      const profile = validateLaunchProfile({
-        executable: exePath,
-        args: buildRustLaunchArgs(config),
-        startTimeoutSeconds: 600,
-        stopTimeoutSeconds: 180,
-      });
-
-      this.addServer({
-        id: serverId,
-        name: serverName,
-        game: 'rust',
-        serverDir,
-        storeDir,
-        snapshotId: snapshot.id,
-        profile,
-        ledgerFile,
-        group: null,
-      });
-      try { await this.persist(); }
-      catch (error) { await new OwnershipLedger(ledgerFile, this.identity.fingerprint).markUncertain(); throw error; }
-      this.log(`Created Rust server "${serverName}" (${config.modFramework === 'oxide' ? 'Oxide/uMod' : 'Vanilla'}, seed ${config.seed}, size ${config.worldSize}).`, serverId);
-      return { serverId, config: redactRustConfigForUi(config) };
     });
   }
 
@@ -3867,10 +4032,11 @@ export class SeedHostApplication {
     this.assertStopped();
     if (!input || input.eulaAccepted !== true) throw new Error('Explicit Minecraft EULA acceptance is required before creating a server');
     assertMemoryFitsThisPC(input.memoryMiB);
-    const captured = { ...input };
+    const captured = { ...input, name: newServerName(input.name) };
     return this.operation('createServerFromMrpack', async () => {
       this.assertCapacity(1);
       const staging = await mkdtemp(path.join(this.root, 'mrpack-setup-'));
+      let copied: string | null = null, ledgerFile: string | null = null, added = false;
       try {
         let archivePath: string;
         if (captured.source === 'modrinth') {
@@ -3891,13 +4057,13 @@ export class SeedHostApplication {
         };
         const serverStage = await mkdtemp(path.join(staging, 'server-'));
         const prepared = await (this.options.serverSetup ?? new ServerSetupClient()).prepare(serverStage, {
-          name: captured.name,
+          name: setupNameForExistingServer(captured.name),
           loader: parsed.loader,
           gameVersion: parsed.gameVersion,
           javaExecutable: captured.javaExecutable,
           memoryMiB: captured.memoryMiB,
           eulaAccepted: true,
-        }, { runtimeRoot: path.join(this.root, 'runtimes') });
+        }, { runtimeRoot: path.join(this.root, 'runtimes'), loaderVersion: parsed.loaderVersion });
         const filesInstalled = await populateServerDirFromMrpack(parsed, prepared.sourceDir);
         if (prepared.loader !== 'vanilla' && isModLoader(prepared.loader)) {
           const index = await readModIndex(prepared.sourceDir);
@@ -3914,11 +4080,13 @@ export class SeedHostApplication {
           const file = path.join(prepared.sourceDir, 'server.properties');
           const previous = await readFile(file, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
           const portChoice: Record<string, number> = port !== await readServerPort(prepared.sourceDir) ? { 'server-port': port } : {};
-          await writeFile(file, newServerProperties(previous, portChoice), 'utf8');
+          await writeFile(file, propertiesForVersion(newServerProperties(previous, portChoice), parsed.gameVersion), 'utf8');
         }
         const result = await importServer(prepared.sourceDir, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
-        const ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
+        copied = result.serverDir;
+        ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
         await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(result.snapshot.id);
+        added = true;
         this.addServer({
           id: serverId, name: captured.name, serverDir: result.serverDir, storeDir: result.storeDir, snapshotId: result.snapshot.id,
           profile: validateLaunchProfile(prepared.profile), ledgerFile, group: null,
@@ -3927,6 +4095,9 @@ export class SeedHostApplication {
         catch (error) { await new OwnershipLedger(ledgerFile, this.identity.fingerprint).markUncertain(); throw error; }
         this.log(`Created modpack server "${captured.name}" (${parsed.loader} ${parsed.gameVersion}): ${filesInstalled.serverFiles} server file(s), ${filesInstalled.clientMods} client mod(s), ${filesInstalled.overridesApplied} override(s).`, serverId);
         return { serverId, inspection, filesInstalled };
+      } catch (error) {
+        if (!added) await this.undoImport(copied, ledgerFile, false);
+        throw error;
       } finally {
         await rm(staging, { recursive: true, force: true }).catch(() => undefined);
       }
@@ -3988,6 +4159,8 @@ export class SeedHostApplication {
       server.snapshotId = safety.id;
       await this.persist();
       await this.pinNamedBackup(server, safety.id, backupName);
+      // Mods from a modpack or copied in by hand switch too, like the preview says.
+      if (input.updateMods) await adoptInstalledMods(server.serverDir, this.options.modrinth ?? new ModrinthClient()).catch(() => undefined);
 
       const xmxMatch = server.profile.args.find((a) => /^-Xmx(\d+)([mMgG])$/.exec(a));
       const parsedXmx = xmxMatch ? /^-Xmx(\d+)([mMgG])$/.exec(xmxMatch) : null;
@@ -4028,7 +4201,10 @@ export class SeedHostApplication {
             byProject.set(mod.source.projectId, list);
           }
           const canUpdate = targetLoader !== 'vanilla' && isModLoader(targetLoader);
-          for (const [projectId, items] of byProject.entries()) {
+          // A mod may need the new build of another one first, so what was refused is tried again while others succeed.
+          const queue = [...byProject.entries()];
+          for (let sinceProgress = 0, next = queue.shift(); next; next = queue.shift()) {
+            const [projectId, items] = next;
             const itemNames = new Set(items.map(i => i.name));
             const fallbackTitle = prevIndex.mods.find(m => m.source.projectId === projectId)?.source.title ?? items[0]?.name ?? projectId;
             let latest: Awaited<ReturnType<ModrinthClient['compatibleVersion']>> | null = null;
@@ -4037,7 +4213,7 @@ export class SeedHostApplication {
               catch (error) {
                 const reason = String((error as Error).message);
                 // No build for the new version: turn it off. Anything else (Modrinth unreachable) stops the switch.
-                if (!/has no version for/.test(reason)) throw new Error(`Couldn’t update ${fallbackTitle}: ${reason.slice(0, 180)}`, { cause: error });
+                if (!/has no version for/.test(reason) && (error as { code?: unknown })?.code !== 'ENOENT') throw new Error(`Couldn’t update ${fallbackTitle}: ${reason.slice(0, 180)}`, { cause: error });
               }
             }
             if (latest) {
@@ -4057,8 +4233,10 @@ export class SeedHostApplication {
                 }, value => value.installed.find(m => m.projectId === projectId)?.title ?? fallbackTitle,
                 { restoreOnRefusal: true, restoreOnError: true, excludeFromKnownFiles: itemNames });
                 modsUpdated.push(`${installed.installed[0]?.title ?? fallbackTitle} → ${latest.versionNumber}`);
+                sinceProgress = 0;
                 continue;
               } catch (error) {
+                if (sinceProgress++ < queue.length) { queue.push(next); continue; }
                 // The new build was refused (its jar disagrees with the server) and the old one is back: turn it off.
                 modsFailed.push({ name: items[0]?.name ?? projectId, reason: String((error as Error).message).slice(0, 180) });
               }
@@ -4118,8 +4296,7 @@ export class SeedHostApplication {
 
   /** The name, EULA choice and memory an import was asked for, checked before any work starts. */
   private importInput(input: { name: string; eulaAccepted: boolean; memoryMiB?: number }): { name: string; eulaAccepted: boolean; memoryMiB: number | undefined } {
-    const name = typeof input?.name === 'string' ? input.name.trim() : '';
-    if (!name || Buffer.byteLength(name) > 100 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('Enter a server name of up to 100 characters');
+    const name = newServerName(input?.name);
     if (typeof input.eulaAccepted !== 'boolean') throw new Error('Invalid EULA choice');
     if (input.memoryMiB !== undefined && (!Number.isInteger(input.memoryMiB) || input.memoryMiB < 512 || input.memoryMiB > 1048576)) throw new Error('Choose 512 MiB or more memory');
     assertMemoryFitsThisPC(input.memoryMiB);
@@ -4193,6 +4370,7 @@ export class SeedHostApplication {
     }
     if (serverDir) await rm(serverDir, { recursive: true, force: true }).catch(() => undefined);
     if (ledgerFile) await rm(ledgerFile, { force: true }).catch(() => undefined);
+    await this.sweepUnfinishedImports().catch(() => undefined);
   }
 
   /**
@@ -4318,7 +4496,7 @@ export class SeedHostApplication {
     catch (error) { return { ok: false, skipped: String((error as Error)?.message ?? error).slice(0, 300) }; }
     const since = Date.now();
     const launched = new ServerProcess({
-      executable: server.profile.executable, args: [...server.profile.args], cwd: server.serverDir,
+      executable: server.profile.executable, args: await withLaunchGuards(server.serverDir, server.profile.args), cwd: server.serverDir,
       startTimeoutMs: server.profile.startTimeoutSeconds * 1000, stopTimeoutMs: server.profile.stopTimeoutSeconds * 1000,
     });
     launched.on('line', (line: string) => this.log(line, server.id));
@@ -4341,7 +4519,7 @@ export class SeedHostApplication {
     const restoredDir = this.newServerDirBeside(server);
     await materializeSnapshot(server.storeDir, backupId, restoredDir);
     const broken = server.serverDir;
-    this.replaceActive({ ...server, serverDir: restoredDir, snapshotId: backupId, profile: previousProfile });
+    this.replaceActive({ ...server, serverDir: restoredDir, snapshotId: backupId, profile: profileInFolder(previousProfile, broken, restoredDir) });
     await this.persist();
     this.modDetailsCache = null;
     this.modVerificationCache.clear();
@@ -5112,7 +5290,7 @@ export class SeedHostApplication {
           if (bedrock?.enabled && !bedrockServable) this.log('Bedrock players are switched on, but Geyser can’t run on this server type, so Bedrock players can’t join. Turn the Bedrock switch off and on again after choosing a Paper, Purpur, Fabric or NeoForge server.', server.id);
           const wantedBedrockPort = preferredBedrockPort(await readServerPort(approval.serverDir).catch(() => null));
           bedrockPort = bedrockServable ? await chooseBedrockPort(this.options.bedrockPortFree, wantedBedrockPort) : null;
-          launchArgs = withBedrockPort(aot.args, bedrockPort, approval.profile.executable);
+          launchArgs = await withLaunchGuards(approval.serverDir, withBedrockPort(aot.args, bedrockPort, approval.profile.executable));
           if (bedrockPort !== null) this.log(`Bedrock players can join on UDP port ${bedrockPort}${bedrockPort === wantedBedrockPort ? '' : ` (${wantedBedrockPort} is in use on this PC)`}.`, server.id);
         }
         revalidate();
@@ -5272,6 +5450,11 @@ export class SeedHostApplication {
       this.log(`Auto-restart skipped: ${diagnosis.headline} needs attention before restarting${diagnosis.category === 'world-corrupt' ? ' (restarting could make world damage worse; restore a backup from the Backups tab)' : ''}.`, serverId);
       return;
     }
+    this.scheduleCrashRestart(serverId);
+  }
+
+  /** Restart after a short wait, at most a few times in ten minutes. */
+  private scheduleCrashRestart(serverId: string): void {
     const now = Date.now();
     const recent = (this.crashRestartTimes.get(serverId) ?? []).filter(ts => now - ts < CRASH_RESTART_WINDOW_MS);
     if (recent.length >= MAX_CRASH_RESTARTS_WINDOW) {
@@ -5307,6 +5490,9 @@ export class SeedHostApplication {
           this.log('Auto-restart succeeded.', serverId);
         } catch (error) {
           this.log(`Auto-restart failed: ${String((error as Error).message).slice(0, 220)}`, serverId);
+          // It started and died again: use the attempts that are left, unless trying again can't help.
+          const category = diagnoseConsoleLines(this.serverLogs(serverId))?.category;
+          if (this.opened && !this.closing && this.process?.state === 'failed' && !['port-conflict', 'java-version', 'world-corrupt'].includes(category ?? '')) this.scheduleCrashRestart(serverId);
         }
       })();
     }, backoffMs);
@@ -5332,6 +5518,7 @@ export class SeedHostApplication {
       this.log('An unacknowledged hosting admission was cancelled locally: the relay never received it.', serverId);
       return;
     }
+    if (await this.settleIfGroupWentOn(reservation)) return;
     throw new Error('A previous hosting admission for this server is unresolved; finish it with explicit Stop or confirmed stopped-process recovery before starting again');
   }
 
@@ -5348,6 +5535,23 @@ export class SeedHostApplication {
     } catch { return false; }
   }
 
+  /**
+   * The group took the world back while this PC was out of contact, and its generation moved on: this PC's stopped
+   * session can never be handed over any more. Keep it as a named backup and let the next Start adopt the group's copy.
+   */
+  private async settleIfGroupWentOn(reservation: AdmissionJournal): Promise<boolean> {
+    const relay = this.relayPeer(), snapshotId = reservation.recoverySnapshot;
+    if (!relay || relay.fingerprint !== reservation.relayFingerprint || !reservation.stopped || !snapshotId) return false;
+    const status = await relayStatus(this.identity, relay, { retries: 0 }).catch(() => null);
+    if (!status || status.generation <= reservation.revision.generation) return false;
+    await saveBackupNote(this.root, reservation.serverId, snapshotId, APART_BACKUP);
+    reservation.phase = 'cancelled';
+    await saveAdmission(this.root, reservation);
+    if (this.groupHostReservation?.serverId === reservation.serverId) this.groupHostReservation = undefined;
+    this.log(`The group went on without this PC while it was out of contact. What was played here is kept in Backups as “${APART_BACKUP}”.`, reservation.serverId);
+    return true;
+  }
+
   /** Called only after graceful Stop or explicit stopped-process confirmation AND durable final snapshot. */
   private async finishGroupHostReservation(serverId: string): Promise<void> {
     const reservation = this.groupHostReservation ?? await readAdmission(this.root, serverId);
@@ -5359,7 +5563,10 @@ export class SeedHostApplication {
       if (peer.fingerprint !== reservation.relayFingerprint) throw new Error('Hosting admission relay mismatch');
       await relayHostState(this.identity, peer, 'host-stopped', reservation.revision);
     }
-    catch (error) { throw new Error('Group relay unreachable or stopped admission unresolved; final snapshot is retained. Retry Stop to resolve the exact reservation and publish.', { cause: error }); }
+    catch (error) {
+      if (await this.settleIfGroupWentOn(reservation)) throw groupWentOnError(true);
+      throw new Error('Group relay unreachable or stopped admission unresolved; final snapshot is retained. Retry Stop to resolve the exact reservation and publish.', { cause: error });
+    }
     reservation.phase = 'stopped';
     await saveAdmission(this.root, reservation);
     this.groupHostReservation = undefined;
@@ -5408,10 +5615,16 @@ export class SeedHostApplication {
    * never as "nothing was changed".
    */
   private async publishStoppedGroupWorld(server: SavedServer, verifiedSnapshotId?: string): Promise<void> {
+    let settled = false;
     try {
       await this.timed('group records', () => this.finishGroupHostReservation(server.id));
+      settled = true;
       await this.park(verifiedSnapshotId);
     } catch (error) {
+      if ((error as { code?: string })?.code === GROUP_WENT_ON) {
+        if (!settled) throw error; // Said once, when the session is set aside; a later Stop or Quit has nothing left to do.
+        return;
+      }
       const reason = String((error as Error)?.message ?? error).slice(0, 300);
       throw Object.assign(new Error(`The server stopped and the world is saved on this PC, but the hand-off to the always-on PC did not finish: ${reason} Press Stop again to retry the hand-off.`), { code: GROUP_PUBLISH_PENDING, cause: error });
     }
@@ -5566,26 +5779,46 @@ export class SeedHostApplication {
     const rows: SnapshotRow[] = [];
     const seen = new Set<string>();
     let id: string | null = server.snapshotId;
+    let cutOff = false; // A damaged record hides everything before it: look for those backups directly.
     while (id && rows.length < 1000) {
       if (seen.has(id)) throw new Error('Snapshot history contains a cycle');
       seen.add(id);
       let manifest: SnapshotManifest;
       try { manifest = await loadManifest(server.storeDir, id); }
-      catch (error) { if (rows.length && (error as NodeJS.ErrnoException).code === 'ENOENT') break; throw error; }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === STORE_DAMAGED || code === 'ENOENT' && await wasSetAside(server.storeDir, id)) { cutOff = true; break; }
+        if (rows.length && code === 'ENOENT') break;
+        throw error;
+      }
       rows.push(row(id, manifest, pinnedSet.has(id)));
       id = manifest.parentId;
     }
     // Retention, or deleting a backup by hand, can remove an intermediate revision, which ends the parent walk early.
     // Pinned backups and older ones cut off that way (released) are still retained and restorable, so list them too.
-    for (const extraId of [...prefs.pinnedSnapshots, ...prefs.releasedSnapshots]) {
+    for (const extraId of [...prefs.pinnedSnapshots, ...await this.resetBackups(server), ...prefs.releasedSnapshots, ...(cutOff ? await this.cutOffBackups(server) : [])]) {
       if (seen.has(extraId)) continue;
       let manifest: SnapshotManifest;
       try { manifest = await loadManifest(server.storeDir, extraId); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+      catch (error) { if (['ENOENT', STORE_DAMAGED].includes((error as NodeJS.ErrnoException).code ?? '')) continue; throw error; }
       seen.add(extraId);
       rows.push(row(extraId, manifest, pinnedSet.has(extraId)));
     }
     return rows;
+  }
+
+  /** Every readable backup in this world's store that no other world's history reaches, newest first. */
+  private async cutOffBackups(server: SavedServer): Promise<string[]> {
+    const found: Array<{ id: string; at: number }> = [], parents = new Map<string, string | null>(), folder = path.join(server.storeDir, 'snapshots');
+    for (const name of await readdir(folder)) {
+      const id = /^([a-f0-9]{64})\.json$/.exec(name)?.[1], manifest = id ? await loadManifest(server.storeDir, id).catch(() => null) : null;
+      if (!id || !manifest) continue;
+      parents.set(id, manifest.parentId);
+      found.push({ id, at: (await stat(path.join(folder, name))).mtimeMs });
+    }
+    const elsewhere = new Set<string>();
+    for (const root of await this.otherWorldRevisions(server)) for (let cursor: string | null = root; cursor && !elsewhere.has(cursor); cursor = parents.get(cursor) ?? null) elsewhere.add(cursor);
+    return found.filter(({ id }) => !elsewhere.has(id)).sort((a, b) => b.at - a.at).map(({ id }) => id);
   }
 
   /** Revisions other worlds sharing `server`'s store still use: their current and recorded revisions and their pins. */
@@ -5593,7 +5826,7 @@ export class SeedHostApplication {
     const out: string[] = [];
     for (const entry of this.saved.servers) {
       if (entry === server || !samePath(entry.storeDir, server.storeDir)) continue;
-      out.push(entry.snapshotId, ...this.serverHostingPrefs(entry.id).pinnedSnapshots);
+      out.push(entry.snapshotId, ...this.serverHostingPrefs(entry.id).pinnedSnapshots, ...await this.resetBackups(entry));
       const state = await new OwnershipLedger(entry.ledgerFile, this.identity.fingerprint).statusOrNull().catch(() => null);
       if (state) out.push(state.snapshotId, ...(state.offer ? [state.offer.snapshotId] : []));
     }
@@ -5783,7 +6016,7 @@ export class SeedHostApplication {
       const candidates: string[] = [];
       if (!settling) {
         for (const storeDir of stores(worlds)) for (const name of await entriesOf(storeDir)) {
-          if (/^\.(?:staging|transfer)-/u.test(name)) candidates.push(path.join(storeDir, name));
+          if (/^\.(?:staging|transfer)-/u.test(name) || name === DAMAGED_FOLDER) candidates.push(path.join(storeDir, name));
         }
         for (const container of owned) {
           for (const name of await entriesOf(container)) {
@@ -5923,7 +6156,9 @@ export class SeedHostApplication {
         server.snapshotId = safety.id;
         await this.persist();
         await ledger.updateSnapshot(restored.id);
-        this.replaceActive({ ...server, serverDir, snapshotId: restored.id });
+        const profile = profileInFolder(server.profile, server.serverDir, serverDir);
+        // A backup from before that program was there still starts with the copy it has now.
+        this.replaceActive({ ...server, serverDir, snapshotId: restored.id, profile: profile.executable && existsSync(profile.executable) ? profile : server.profile });
         await this.persist();
         this.modVerificationCache.clear();
         this.log('Restored world into a separate folder. Previous world and safety revision retained: ' + safety.id);
@@ -6232,13 +6467,14 @@ export class SeedHostApplication {
   }
 
   /** Mods change the world's files, so they follow the same rule as snapshots: stopped, and owned by this PC. */
-  private async requireEditableServer(): Promise<SavedServer> {
+  private async requireEditableServer(repair?: (server: SavedServer) => Promise<void>): Promise<SavedServer> {
     const server = this.activeServer();
     if (!server) throw new Error('No server imported');
     const ownership = await this.ledger().status();
     if (ownership.state !== 'owned' || ownership.owner !== this.identity.fingerprint) {
       throw new Error('Mods can only change while this PC safely holds ownership of the stopped server');
     }
+    await repair?.(server);
     // Fail closed for mod mutations, but never make optional metadata a lifecycle dependency.
     await assertModInstallComplete(server.serverDir);
     const index = await readModIndex(server.serverDir);
@@ -6353,6 +6589,8 @@ export class SeedHostApplication {
       await rm(serverDir, { recursive: true, force: true }).catch(() => undefined);
       throw new Error('The world changed while its copy was refreshed; this PC’s copy was not changed.');
     }
+    const profile = profileInFolder(server.profile, server.serverDir, serverDir);
+    if (profile.executable && existsSync(profile.executable)) server.profile = profile;
     server.serverDir = serverDir;
     server.snapshotId = received.id;
     await this.persist();
@@ -6494,16 +6732,24 @@ export class SeedHostApplication {
         await this.persist();
         await saveBackupNote(this.root, server.id, safety.id, 'Before updating mods').catch(() => undefined);
         this.log(`Saved backup “Before updating mods” (${safety.id}).`, server.id);
-        for (const [i, mod] of pending.entries()) {
-          const title = mod.title ?? mod.name;
-          this.setBusy(`updateAllMods: updating ${title} (${i + 1} of ${pending.length})`);
-          try {
-            const result = await this.updateOneMod(server, { kind: mod.kind, name: mod.name });
-            if (result.updated && result.to) updated.push({ title: result.title, from: result.from, to: result.to });
-            else failed.push({ title: result.title, reason: 'No newer version for this Minecraft version.' });
-          } catch (error) {
-            failed.push({ title, reason: String((error as Error)?.message ?? error).slice(0, 300) });
+        // A new version may need another update from this list first, so what failed is tried again while others succeed.
+        for (let round = pending, progress = true; round.length && progress;) {
+          progress = false; failed.length = 0;
+          const again: typeof pending = [], refusedBefore = new Set(this.modUpdatesRefused.get(server.id));
+          for (const mod of round) {
+            const title = mod.title ?? mod.name;
+            this.setBusy(`updateAllMods: updating ${title} (${updated.length + 1} of ${pending.length})`);
+            try {
+              const result = await this.updateOneMod(server, { kind: mod.kind, name: mod.name });
+              if (result.updated && result.to) { updated.push({ title: result.title, from: result.from, to: result.to }); progress = true; }
+              else failed.push({ title: result.title, reason: 'No newer version for this Minecraft version.' });
+            } catch (error) {
+              failed.push({ title, reason: String((error as Error)?.message ?? error).slice(0, 300) });
+              again.push(mod);
+            }
           }
+          round = again;
+          if (progress && again.length) this.modUpdatesRefused.set(server.id, refusedBefore);
         }
         this.log(`Updated ${updated.length} of ${pending.length} mods.${failed.length ? ` Not updated: ${failed.map(f => f.title).join(', ')}.` : ''}`, server.id);
         return { updated, failed };
@@ -6513,6 +6759,7 @@ export class SeedHostApplication {
 
   private async updateOneMod(server: SavedServer, input: { kind: ModKind; name: string }): Promise<{ updated: boolean; from: string | null; to: string | null; title: string }> {
     const client = this.options.modrinth ?? new ModrinthClient();
+    await adoptInstalledMods(server.serverDir, client).catch(() => undefined);
     const index = await readModIndex(server.serverDir);
     const target = await modTarget(server.serverDir, index);
     assertModTarget(target);
@@ -6561,10 +6808,12 @@ export class SeedHostApplication {
             throw new Error('The mod update failed and the previous version could not be put back. Open the Mods tab, remove the broken files and reinstall the mod.', { cause: new AggregateError([error, restoreError]) });
           }
         }
-        // Don't keep offering a version that can't be installed here.
-        const refused = this.modUpdatesRefused.get(server.id) ?? new Set<string>();
-        refused.add(latest.id);
-        this.modUpdatesRefused.set(server.id, refused);
+        // Don't keep offering a version that can't be installed here; a dropped connection says nothing about it.
+        if (!isConnectionProblem(error)) {
+          const refused = this.modUpdatesRefused.get(server.id) ?? new Set<string>();
+          refused.add(latest.id);
+          this.modUpdatesRefused.set(server.id, refused);
+        }
         if ((error as { code?: unknown })?.code === 'MOD_CHANGE_REFUSED') throw error;
         throw new Error(`Kept the old version. ${(error as Error).message}`, { cause: error });
       }
@@ -6576,6 +6825,8 @@ export class SeedHostApplication {
 
   private async modSafetyView(server: SavedServer, loader: ModLoader | null) {
     const undo = await workingModsUndo(server.serverDir, loader).catch(() => ({ available: false, savedAt: null, server: [] as string[] }));
+    const interrupted = await assertModInstallComplete(server.serverDir).then(() => null, error => String((error as Error).message));
+    if (interrupted) return { undo: { ...undo, available: true }, notice: { at: Date.now(), fixes: [], problem: interrupted } };
     return { undo, notice: this.modNotices.get(server.id) ?? null };
   }
 
@@ -6618,6 +6869,7 @@ export class SeedHostApplication {
     try {
       await captureModSet(server.serverDir, stash, target.loader);
       const before = await currentModIssues(server.serverDir, server.profile.executable || null).catch(() => []);
+      const namesBefore = new Set((await listMods(server.serverDir, 'server', target.loader)).map(mod => mod.name));
       const known = new Set(before.filter(issue => !options.excludeFromKnownFiles?.has(issue.file)).map(issueKey));
       let value: T;
       try { value = await change(); }
@@ -6628,7 +6880,8 @@ export class SeedHostApplication {
         }
         throw error;
       }
-      const report = await runModPreflight(this.preflightDeps(server, phase !== 'remove', busyPrefix));
+      const added = new Set((await listMods(server.serverDir, 'server', target.loader)).map(mod => mod.name).filter(name => !namesBefore.has(name)));
+      const report = await runModPreflight({ ...this.preflightDeps(server, phase !== 'remove', busyPrefix), added });
       if (!report) return value;
       const introduced = report.blocking.filter(issue => !known.has(issueKey(issue)) && !issue.retryAtStart);
       if (introduced.length) {
@@ -6672,9 +6925,19 @@ export class SeedHostApplication {
   async undoModChange(): Promise<{ restored: string[] }> {
     this.assertStopped();
     return this.operation('undoModChange', token => this.editGroupWorld(token, async () => {
-      const server = await this.requireEditableServer();
+      let interrupted: string[] | null = null;
+      const server = await this.requireEditableServer(async held => { interrupted = await repairModInstall(held.serverDir); });
+      if (interrupted) {
+        const moved = interrupted as string[];
+        const message = moved.length ? `Cleaned up the interrupted mod install (${moved.join(', ')} moved to mods-turned-off)` : 'Cleaned up the interrupted mod install';
+        this.modDetailsCache = null;
+        this.modNotices.set(server.id, { at: Date.now(), fixes: [message], problem: null });
+        this.log(`${message}. Add the mod again if you still want it.`, server.id);
+        return { restored: [] };
+      }
       const target = await modTarget(server.serverDir, await readModIndex(server.serverDir));
       const undo = await workingModsUndo(server.serverDir, target.loader);
+      if (undo.madeFor) throw new Error(`The mods that last worked were made for Minecraft ${undo.madeFor} or another mod loader, so they can’t be used now. To go back, restore the backup from before the switch in Backups.`);
       if (!undo.savedAt) throw new Error('There is no saved set of mods for this world yet: it hasn’t started with mods on this version of Seed Hosting.');
       if (!undo.available) throw new Error('The mods are already the ones that last worked.');
       const manifest = await restoreModSet(server.serverDir, path.join(server.serverDir, LAST_WORKING_DIR), target.loader);
@@ -7923,6 +8186,7 @@ export class SeedHostApplication {
       // Fencing is only worth it if the relay can actually take the server right now.
       if (relay) {
         const status = await this.reachRelay(peer, 'The server stays on this PC; nothing was changed.');
+        if (status && status.generation > state.generation && !(status.state === 'transferred' && status.owner === this.identity.fingerprint)) throw groupWentOnError(false);
         if (status && status.pendingStart !== false) throw new Error('Group hosting Start admission is pending or unknown; resolve the exact reservation before Park. Nothing was changed.');
         // Publish the owner-authored canonical title only after local safety checks and a confirmed
         // reachable relay, so unreachable relays keep the wrapped refusal above instead of leaking
@@ -8026,6 +8290,7 @@ export class SeedHostApplication {
       const canonicalName = (await relayFriends(this.identity, relay)).serverMetadata?.name;
       // The group stores exactly the revision this PC handed over: if the folder still holds it, no copy is made.
       const held = this.activeServer();
+      if (held) await this.keepBeforeAdopting(held, status);
       this.claimReuse = held && !held.installPending && status.state === 'owned' && status.snapshotId === held.snapshotId && await this.folderHolds(held)
         ? { serverId: held.id, snapshotId: held.snapshotId } : undefined;
       const socket = await openRelayOperation(this.identity, relay, transferOp('claim', relayTransferVersion(relay.fingerprint)));
@@ -8067,7 +8332,9 @@ export class SeedHostApplication {
   private async waitForGroupWorld(relay: SavedPeer, initial: RelayStatus, purpose: 'host' | 'edit'): Promise<RelayStatus> {
     const me = this.identity.fingerprint;
     const unchanged = purpose === 'edit' ? ' Nothing was changed.' : ' Nothing was started.';
-    const deadline = Date.now() + this.groupHandbackWaitMs;
+    let deadline = Date.now() + this.groupHandbackWaitMs;
+    const handoverDeadline = Date.now() + ALWAYS_ON_HANDOVER_MS;
+    let stillHandingOver = false;
     let status: RelayStatus | null = initial;
     let release: RelayIdleRelease | null = null;
     let oldRelay = false;
@@ -8080,16 +8347,21 @@ export class SeedHostApplication {
         if (!status) throw new Error('The group’s always-on PC no longer has a copy of the world.' + unchanged);
         if (status.state !== 'transferred' || status.owner === me) return status;
         const name = status.ownerName ?? 'Another member';
-        if (status.hosting && !yielded) {
+        if (status.hosting && (!yielded || (stillHandingOver && Date.now() < handoverDeadline))) {
           // "Address + server": the always-on PC runs the world only while nobody else does; it hands it over now.
           const keep = await relayAlwaysOnStatus(this.identity, relay).catch(() => null);
           if (keep?.alwaysOn?.mode === 'server' && keep.alwaysOn.device === status.owner) {
             this.setBusy(`${purpose === 'edit' ? 'groupEdit' : 'startGroup'}: waiting for the always-on PC`);
+            // Asked before and still at it: an always-on PC with an older version answers at once, so don't hurry it.
+            if (yielded) await new Promise(resolve => setTimeout(resolve, 1000));
             yielded = true;
             await relayAlwaysOnYield(this.identity, relay).catch((error) => {
+              // Its answer is only that 90 seconds have passed: a big world is still being saved and stored.
+              if (/hand the world over in time/.test(String((error as Error)?.message ?? error)) && Date.now() < handoverDeadline) { stillHandingOver = true; return; }
               throw new Error(`The always-on PC couldn’t hand the world over (${String((error as Error)?.message ?? error).replace(/^Relay refused: /, '')}).${unchanged}`, { cause: error });
             });
             status = await this.reachRelay(relay, unchanged.trim());
+            deadline = Date.now() + this.groupHandbackWaitMs;
             continue;
           }
         }
@@ -8813,6 +9085,21 @@ export class SeedHostApplication {
     return decision;
   }
 
+  /**
+   * This PC still counted as the world's holder while the group went on without it, so its folder may hold changes no
+   * backup has. Taking the group's newer copy replaces that folder (now for Rust, at a later claim for Minecraft).
+   */
+  private async keepBeforeAdopting(server: SavedServer, status: RelayStatus): Promise<void> {
+    if (server.installPending || !existsSync(server.serverDir)) return;
+    const mine = await this.ledger().statusOrNull();
+    if (mine?.state !== 'owned' || mine.owner !== this.identity.fingerprint || status.generation <= mine.generation || await this.folderHolds(server)) return;
+    let id: string;
+    try { id = (await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server))).id; }
+    catch (error) { throw new Error(`This PC has changes to this world that the group doesn’t have, and they could not be backed up (${String((error as Error)?.message ?? error).slice(0, 300)}). Nothing was changed.`, { cause: error }); }
+    await saveBackupNote(this.root, server.id, id, APART_BACKUP);
+    this.log(`The group has a newer copy of this world. What was changed only on this PC is kept in Backups as “${APART_BACKUP}”.`, server.id);
+  }
+
   /** Whether a stopped world's folder still holds exactly its own latest revision (read-only re-check). */
   private async folderHolds(server: SavedServer): Promise<boolean> {
     try { return await folderMatchesSnapshot(server.serverDir, server.storeDir, await loadManifest(server.storeDir, server.snapshotId), snapshotOptionsFor(server)); }
@@ -8891,6 +9178,9 @@ export class SeedHostApplication {
     track(activation);
     return decision;
   }
+
+  /** Whether ending this app now could lose something: a server that runs, or work that is not finished. */
+  get needsSafeStop(): boolean { return this.process?.pid !== undefined || this.busy !== null; }
 
   async close(): Promise<void> {
     this.closing = true;

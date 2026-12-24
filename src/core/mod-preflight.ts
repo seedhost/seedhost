@@ -1,7 +1,7 @@
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  bufferSource, centralDirectory, compareFabricVersions, entryData, fabricVersionSatisfies, joinNames, withFileSource,
+  bufferSource, centralDirectory, compareFabricVersions, entryData, fabricVersionSatisfies, joinNames, parseModJson, withFileSource,
   type ZipEntryRef, type ZipSource,
 } from './fabric-loader.js';
 
@@ -25,6 +25,8 @@ export interface PlatformModMeta {
   breaks: ModDependency[];
   /** Ids this jar makes available: itself, `provides`, and every nested module (with versions). */
   provides: Array<{ id: string; version: string }>;
+  /** Nested players'-game-only modules: switched off on a server, yet they still satisfy a Fabric dependency. */
+  clientModules?: string[];
 }
 export interface ModInfo extends PlatformModMeta {
   file: string;
@@ -38,11 +40,15 @@ export interface PreflightContext {
   gameVersion: string | null;
   loaderVersion: string | null;
   javaMajor: number | null;
+  /** Jars this change just added: one made for another Minecraft version is refused, never quietly dropped as a second copy. */
+  added?: ReadonlySet<string>;
 }
 
 export type IssueKind = 'wrong-loader' | 'duplicate' | 'client-only' | 'loader' | 'minecraft' | 'java' | 'missing' | 'dependency-version' | 'breaks';
 export interface PreflightIssue {
   kind: IssueKind;
+  /** A second copy that goes because it is made for another Minecraft version, not because it is older. */
+  misfit?: boolean;
   /** The jar the problem is about (the one to remove or replace). */
   file: string;
   modName: string;
@@ -87,7 +93,7 @@ async function text(source: ZipSource, entries: Map<string, ZipEntryRef>, name: 
 }
 const json = (value: string | null): Record<string, unknown> | null => {
   if (value === null) return null;
-  try { const parsed = JSON.parse(value) as unknown; return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null; } catch { return null; }
+  try { const parsed = parseModJson(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null; } catch { return null; }
 };
 const obj = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const str = (value: unknown, max = 128) => typeof value === 'string' ? value.slice(0, max) : '';
@@ -152,7 +158,7 @@ interface PartialJar {
   platforms: ModPlatform[];
   perPlatform: Partial<Record<ModPlatform, PlatformModMeta>>;
   id: string; name: string; version: string; environment: ModInfo['environment'];
-  depends: ModDependency[]; breaks: ModDependency[]; provides: Array<{ id: string; version: string }>;
+  depends: ModDependency[]; breaks: ModDependency[]; provides: Array<{ id: string; version: string }>; clientModules?: string[];
 }
 
 async function readJar(source: ZipSource, depth: number, budget: { nested: number }): Promise<PartialJar | null> {
@@ -234,7 +240,26 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
     };
     if (jarjarFiles.length) nestedByPlatform[platform] = [...jarjarFiles];
   }
-  if (!platforms.length) return null;
+  if (!platforms.length) {
+    // Some jars only carry their real mod inside: Sinytra Connector (a launcher service whose manifest names it) and
+    // library jars such as Kotlin for Forge (jar-in-jar).
+    const manifest = (await text(source, entries, 'META-INF/MANIFEST.MF'))?.replace(/\r?\n /g, '') ?? '';
+    const named = /^Embedded-Dependencies-Mod:[ \t]*(\S+)/m.exec(manifest)?.[1];
+    let merged: PartialJar | null = null;
+    for (const file of named ? [named] : /^FMLModType:/m.test(manifest) ? jarjarFiles : []) {
+      const entry = entries.get(file);
+      if (!entry || depth >= 3 || budget.nested-- <= 0) continue;
+      const inner = await entryData(source, entry, MAX_NESTED).then((data) => readJar(bufferSource(data), depth + 1, budget)).catch(() => null);
+      if (!inner) continue;
+      if (!merged) { merged = inner; continue; }
+      for (const platform of inner.platforms) {
+        const into = merged.perPlatform[platform], from = inner.perPlatform[platform]!;
+        if (!into) { merged.platforms.push(platform); merged.perPlatform[platform] = from; continue; }
+        into.provides.push(...from.provides); into.depends.push(...from.depends); into.breaks.push(...from.breaks);
+      }
+    }
+    return merged;
+  }
   if (depth < 3) {
     const cache = new Map<string, PartialJar | null>();
     for (const platform of platforms) {
@@ -252,7 +277,8 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
         const innerMeta = inner.perPlatform[platform] ?? (platform === 'quilt' ? inner.perPlatform.fabric : undefined) ?? inner.perPlatform[inner.platforms[0]!];
         if (!innerMeta) continue;
         // Dedicated servers disable nested client-only modules before dependency resolution (Fabric: SERVER environment disabled).
-        if (innerMeta.environment === 'client' && outer.environment !== 'client') continue;
+        if (innerMeta.environment === 'client' && outer.environment !== 'client') { (outer.clientModules ??= []).push(...innerMeta.provides.map((entry) => entry.id)); continue; }
+        if (innerMeta.clientModules) (outer.clientModules ??= []).push(...innerMeta.clientModules);
         outer.provides.push(...innerMeta.provides);
         outer.depends.push(...innerMeta.depends);
         outer.breaks.push(...innerMeta.breaks);
@@ -305,18 +331,52 @@ export function mavenRangeSatisfies(version: string | null, range: string): bool
   }
   return anyKnown ? false : null;
 }
-function compareMaven(a: string, b: string): number | null {
-  const split = (v: string) => v.split('+')[0]!.split(/[.\-]/).filter(Boolean);
-  const pa = split(a), pb = split(b);
-  if (!pa.length || !pb.length) return null;
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? '0', y = pb[i] ?? '0';
-    const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
-    if (nx && ny) { const d = Number(x) - Number(y); if (d) return Math.sign(d); continue; }
-    if (nx !== ny) return nx ? 1 : -1; // 1.0 > 1.0-beta
-    if (x !== y) return x < y ? -1 : 1;
+/** Maven's ComparableVersion, which Forge and NeoForge use: "-" and a digit/letter change open a nested list. */
+type MavenItem = number | string | MavenItem[];
+const MAVEN_QUALIFIERS = ['alpha', 'beta', 'milestone', 'rc', 'snapshot', '', 'sp'];
+const MAVEN_ALIASES: Record<string, string> = { ga: '', final: '', release: '', cr: 'rc' };
+function parseMaven(version: string): MavenItem[] {
+  const root: MavenItem[] = [], lists = [root];
+  let list = root;
+  const nest = () => { const inner: MavenItem[] = []; list.push(inner); list = inner; lists.push(inner); };
+  for (const [index, group] of version.split('+')[0]!.toLowerCase().split('-').entries()) {
+    if (index) nest();
+    for (const part of group.split('.')) {
+      const runs = part.match(/\d+|\D+/g) ?? ['0'];
+      runs.forEach((run, at) => {
+        if (at) nest();
+        if (/^\d/.test(run)) { list.push(Number(run)); return; }
+        const short = at + 1 < runs.length ? ({ a: 'alpha', b: 'beta', m: 'milestone' } as Record<string, string>)[run] : undefined;
+        list.push(short ?? MAVEN_ALIASES[run] ?? run);
+      });
+    }
   }
+  // Trailing zeros and empty parts mean nothing: 1.0 = 1.0.0 = 1.
+  for (const items of lists.reverse()) {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]!;
+      if (item === 0 || item === '' || (Array.isArray(item) && !item.length)) items.splice(i, 1);
+      else if (!Array.isArray(item)) break;
+    }
+  }
+  return root;
+}
+function compareMavenItems(a: MavenItem | undefined, b: MavenItem | undefined): number {
+  if (a === undefined) return b === undefined ? 0 : -compareMavenItems(b, undefined);
+  if (typeof a === 'number') return typeof b === 'number' ? Math.sign(a - b) : b === undefined ? Math.sign(a) : 1;
+  if (typeof a === 'string') {
+    if (b !== undefined && typeof b !== 'string') return -1;
+    const rank = (qualifier: string) => { const known = MAVEN_QUALIFIERS.indexOf(qualifier); return known < 0 ? MAVEN_QUALIFIERS.length : known; };
+    const other = b ?? '';
+    return Math.sign(rank(a) - rank(other)) || (a < other ? -1 : a > other ? 1 : 0);
+  }
+  if (typeof b === 'number') return -1;
+  if (typeof b === 'string') return 1;
+  for (let i = 0; i < Math.max(a.length, b?.length ?? 0); i++) { const order = compareMavenItems(a[i], b?.[i]); if (order) return order; }
   return 0;
+}
+function compareMaven(a: string, b: string): number | null {
+  return /[a-z0-9]/i.test(a) && /[a-z0-9]/i.test(b) ? compareMavenItems(parseMaven(a), parseMaven(b)) : null;
 }
 
 export function rangeSatisfies(version: string | null, dep: ModDependency): boolean | null {
@@ -364,6 +424,8 @@ const javaVersion = (major: number) => String(major);
 export function checkMods(context: PreflightContext, mods: readonly ModInfo[]): PreflightIssue[] {
   const issues: PreflightIssue[] = [];
   const hasConnector = mods.some((other) => other.provides.some((p) => p.id === 'connectormod' || p.id === 'connector'));
+  // Connector supplies Fabric Loader and its API under other names and checks these mods' needs itself.
+  const viaConnector = (mod: ModInfo | null): ModInfo | null => mod && (context.platform === 'forge' || context.platform === 'neoforge') ? { ...mod, depends: [], breaks: [] } : null;
   const viewForPlatform = (mod: ModInfo): ModInfo | null => {
     const pick = (platform: ModPlatform): ModInfo | null => {
       if (!mod.platforms.includes(platform)) return null;
@@ -373,7 +435,7 @@ export function checkMods(context: PreflightContext, mods: readonly ModInfo[]): 
     return pick(context.platform)
       ?? (context.platform === 'quilt' ? pick('fabric') : null)
       ?? (context.platform === 'neoforge' && Boolean(context.gameVersion && compareFabricVersions(context.gameVersion, '1.20.5') < 0) ? pick('forge') : null)
-      ?? (context.platform === 'neoforge' && hasConnector ? pick('fabric') : null);
+      ?? (hasConnector ? viaConnector(pick('fabric')) : null);
   };
   const loadable: ModInfo[] = [];
   for (const mod of mods) {
@@ -383,37 +445,43 @@ export function checkMods(context: PreflightContext, mods: readonly ModInfo[]): 
     issues.push({ kind: 'wrong-loader', file: mod.file, modName: mod.name, fixable: false,
       message: `${label(mod)} is a ${kind} mod; this server runs ${PLATFORM_NAME[context.platform]}` });
   }
-  // Two copies of one mod: the older one can go.
+  // Two copies of one mod: the older one can go, but one made for another Minecraft version goes first.
   const byId = new Map<string, ModInfo[]>();
   for (const mod of loadable) byId.set(mod.id, [...(byId.get(mod.id) ?? []), mod]);
   const dropped = new Set<string>();
   for (const copies of byId.values()) {
     if (copies.length < 2) continue;
-    const sorted = [...copies].sort((a, b) => compareFabricVersions(b.version || '0', a.version || '0'));
+    const fits = (mod: ModInfo) => Number(Boolean(context.added?.has(mod.file)) || !mod.depends.some((dep) => dep.id === 'minecraft' && rangeSatisfies(context.gameVersion, dep) === false));
+    const sorted = [...copies].sort((a, b) => fits(b) - fits(a) || compareFabricVersions(b.version || '0', a.version || '0'));
     for (const older of sorted.slice(1)) {
       dropped.add(older.file);
-      issues.push({ kind: 'duplicate', file: older.file, olderFile: older.file, modName: older.name, fixable: true,
+      issues.push({ kind: 'duplicate', file: older.file, olderFile: older.file, modName: older.name, fixable: true, ...(fits(older) ? {} : { misfit: true }),
         message: `There are two copies of ${older.name} (${older.version || older.file} and ${sorted[0]!.version || sorted[0]!.file})` });
     }
   }
   const active = loadable.filter((mod) => !dropped.has(mod.file));
   // Players'-game-only mods can't run on a server: they belong in the players' mods.
+  // Fabric switches them off by itself, and accepts them as another mod's dependency: such a mod has to stay.
   const clientOnly = new Set<string>();
+  const switchedOff = new Set<string>();
+  const switchesOff = context.platform === 'fabric' || context.platform === 'quilt';
+  const needed = new Set(active.flatMap((mod) => mod.environment === 'client' ? [] : mod.depends.map((dep) => dep.id)));
   for (const mod of active) {
+    if (switchesOff) for (const id of mod.clientModules ?? []) switchedOff.add(id);
     if (mod.environment !== 'client') continue;
     clientOnly.add(mod.file);
+    if (switchesOff && mod.provides.some((entry) => needed.has(entry.id))) { for (const entry of mod.provides) switchedOff.add(entry.id); continue; }
     issues.push({ kind: 'client-only', file: mod.file, modName: mod.name, fixable: true, message: `${mod.name} only runs in the players' game, not on a server` });
   }
   const running = active.filter((mod) => !clientOnly.has(mod.file));
-  const provided = new Map<string, string>();
+  // Every copy counts, newest first: mods bundle different versions of one library and the loader picks one that fits.
+  const provided = new Map<string, string[]>();
   for (const mod of running) {
     for (const entry of mod.provides) {
-      const existing = provided.get(entry.id);
-      if (existing === undefined || (!existing && entry.version) || (entry.version && compareFabricVersions(entry.version, existing) > 0)) {
-        provided.set(entry.id, entry.version);
-      }
+      provided.set(entry.id, [...(provided.get(entry.id) ?? []), entry.version]);
     }
   }
+  for (const versions of provided.values()) versions.sort((a, b) => compareFabricVersions(b || '0', a || '0'));
   const builtins = new Set(BUILTIN[context.platform]);
   const loaderIds = new Set(LOADER_IDS[context.platform]);
   for (const mod of running) {
@@ -441,19 +509,20 @@ export function checkMods(context: PreflightContext, mods: readonly ModInfo[]): 
       if (builtins.has(dep.id)) continue;
       if (dep.id === 'fabric' && provided.has('fabric-api')) continue; // the old name of Fabric API
       if (!provided.has(dep.id)) {
+        if (switchedOff.has(dep.id)) continue;
         issues.push({ kind: 'missing', file: mod.file, modName: mod.name, dependency: dep, fixable: true,
           message: `${label(mod)} needs ${dep.id}${dep.ranges[0] && dep.ranges[0] !== '*' ? ` ${describeRange(dep)}` : ''}, which isn’t installed` });
         continue;
       }
-      if (rangeSatisfies(provided.get(dep.id) || null, dep) === false) {
+      if (provided.get(dep.id)!.every((version) => rangeSatisfies(version || null, dep) === false)) {
         const holder = running.find((other) => other.provides.some((p) => p.id === dep.id));
         issues.push({ kind: 'dependency-version', file: mod.file, modName: mod.name, dependency: dep, fixable: false,
-          message: `${label(mod)} needs ${holder?.id === dep.id ? holder.name : dep.id} ${describeRange(dep)}; this server has ${provided.get(dep.id)}` });
+          message: `${label(mod)} needs ${holder?.id === dep.id ? holder.name : dep.id} ${describeRange(dep)}; this server has ${provided.get(dep.id)![0]}` });
       }
     }
     for (const dep of mod.breaks) {
       if (builtins.has(dep.id) || !provided.has(dep.id)) continue;
-      if (rangeSatisfies(provided.get(dep.id) || null, dep) !== true) continue;
+      if (!provided.get(dep.id)!.every((version) => rangeSatisfies(version || null, dep) === true)) continue;
       const other = running.find((candidate) => candidate !== mod && candidate.provides.some((p) => p.id === dep.id));
       if (!other) continue;
       issues.push({ kind: 'breaks', file: mod.file, modName: mod.name, dependency: dep, fixable: false,

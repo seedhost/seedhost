@@ -7,6 +7,8 @@ import { sanitizeRustLogLine } from './rust-config.js';
 import { RustWebRconClient, type RustRconSocketLike } from './rust-rcon.js';
 
 const MAX_LINE_BYTES = 32 * 1024;
+/** Minecraft 1.6 and older write their whole log, "Done" included, to stderr in this format. */
+const LEGACY_STDERR_READY = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[INFO\] Done \(/;
 
 /**
  * Streaming line splitter that splits on `\r\n`, `\n`, and standalone `\r` while strictly capping
@@ -472,7 +474,9 @@ export class ServerProcess extends EventEmitter {
         }
       });
       attachBoundedLineReader(child.stderr, (line: string) => {
-        if (this.launch === launch) captureLine(line);
+        if (this.launch !== launch) return;
+        captureLine(line);
+        if (LEGACY_STDERR_READY.test(line)) markReady();
       });
       if (this.profile.rustRcon) {
         const rconCfg = this.profile.rustRcon;

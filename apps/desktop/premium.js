@@ -2,6 +2,7 @@
 'use strict';
 (() => {
   const $ = (id) => document.getElementById(id);
+  const errorText = (error) => String(error?.message || error).replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '');
   const api = () => window.seedhost;
   const toast = (msg, kind = 'info') => window.seedToast?.(msg, kind, 3600);
 
@@ -19,6 +20,8 @@
   let activeSubTab = 'builder';
   let accountDrawerOpen = false;
   let cloudSnapshots = [];
+  let cloudUsage = null; // The last answer about this account's cloud storage.
+  let deletingSnapshot = null; // The cloud backup whose Delete was pressed once.
   let agentState = { autoApproveSafeFixes: false, quota: null, messages: [], pendingProposals: [] };
   let agentPendingPrompt = null; // Optimistic user bubble while waiting for DeepSeek
   let pendingCheckoutSessionId = null;
@@ -142,7 +145,8 @@
       if (switched) {
         stopStripeSyncPoll();
         draftSelection = { agent: 'none', cloudSync: 'none' };
-        cloudSnapshots = [];
+        cloudSnapshots = []; cloudUsage = null; deletingSnapshot = null;
+        renderCloudSync(null);
       }
       // Do not drop a free user's pick when their account connects or a slow refresh lands.
       const hadPlan = premiumData?.subscription?.hasActiveSubscription;
@@ -166,11 +170,11 @@
     if (!premiumData?.signedIn) return;
     try {
       const res = await api().call('cloudSyncList', {});
-      cloudSnapshots = res?.snapshots || [];
+      cloudSnapshots = res?.snapshots || []; cloudUsage = res;
       renderCloudSync(res);
     } catch (err) {
       const fb = $('cloud-sync-feedback');
-      if (fb) fb.textContent = err?.message || String(err);
+      if (fb) fb.textContent = errorText(err);
     }
   }
 
@@ -525,9 +529,11 @@
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'button button-small button-stop';
-      delBtn.textContent = 'Delete';
+      const asked = deletingSnapshot === snap.id;
+      delBtn.textContent = asked ? 'Delete for good?' : 'Delete';
       delBtn.disabled = busy;
-      delBtn.addEventListener('click', () => runPremiumAction(async () => {
+      delBtn.addEventListener('click', () => !asked ? (deletingSnapshot = snap.id, renderCloudSync(cloudUsage)) : runPremiumAction(async () => {
+        deletingSnapshot = null;
         await api().call('cloudSyncDelete', { cloudSnapshotId: snap.id });
         toast('Deleted cloud backup.', 'info');
         await refreshCloudSync();
@@ -910,11 +916,12 @@
     try {
       await fn();
     } catch (err) {
-      toast(err?.message || String(err), 'error');
+      toast(errorText(err), 'error');
     } finally {
       busy = false;
       renderModularBuilder();
       renderAgentDrawer();
+      if (premiumData) renderCloudSync(cloudUsage);
     }
   }
 
@@ -1086,7 +1093,7 @@
 
   window.addEventListener('seedhost-state-read', (ev) => {
     appState = ev.detail || null;
-    if (premiumData) renderPremium();
+    if (premiumData) { renderPremium(); renderCloudSync(cloudUsage); }
     renderAgentContextBar();
     renderAgentStarters();
   });

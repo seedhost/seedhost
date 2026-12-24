@@ -318,6 +318,30 @@ async function quit():Promise<boolean>{
   }catch(e){show();appNotice='Could not quit safely: '+String(e).slice(0,300);return false;}
   finally{quitting=false;}
 }
+/**
+ * Windows is shutting down, restarting or signing out while a server runs. Without this it ends Minecraft at once and
+ * everything since the last autosave is lost. Windows is asked to wait (it shows that Seed Hosting is still closing),
+ * the world is saved like with Quit, and the shutdown goes on by itself when the app has closed.
+ */
+let savingForShutdown=false;
+async function saveForShutdown():Promise<void>{
+  if(savingForShutdown)return;savingForShutdown=true;
+  try{
+    // A start, a backup or a copy that is running finishes first; Quit refuses while one does.
+    for(let waited=0;!quitAllowed&&waited<600;waited++){
+      if(!quitting&&!(await backend.getState()).busy){if(await quit())return;if(!(await backend.getState()).busy)return;}
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+  }catch(error){console.error('Saving for the Windows shutdown failed',error);}
+  finally{savingForShutdown=false;}
+}
+/** Alt+F4 and the taskbar's Close do what the close button is set to; only the window knows that setting. */
+let closeAnswer:NodeJS.Timeout|undefined;
+function closeRequested():void{
+  clearTimeout(closeAnswer);
+  closeAnswer=setTimeout(()=>{if(!window.isDestroyed())window.hide();},1500); // The window does not answer: keep running in the tray.
+  window.webContents.send('seedhost:event',{type:'close-requested'});
+}
 /** Move the entire profile to another drive only while idle, verify the copy, then reopen from the new folder. */
 let movingData=false;
 async function moveDataLocation():Promise<{started:true}|null>{
@@ -375,7 +399,12 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     });
     window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
     window.webContents.on('will-navigate',event=>event.preventDefault());
-    window.on('close',event=>{if(!quitAllowed){event.preventDefault();window.hide();}});
+    window.on('close',event=>{if(!quitAllowed){event.preventDefault();closeRequested();}});
+    if(process.platform==='win32')window.on('query-session-end',event=>{
+      if(quitAllowed||!backend?.needsSafeStop)return;
+      event.preventDefault();show(); // Windows only waits for an app whose window can be seen.
+      void saveForShutdown();
+    });
     let rendererRecoveryAttempted = false, startupCompleted = false;
     window.webContents.on('did-finish-load',()=>{rendererRecoveryAttempted=false;});
     window.webContents.on('render-process-gone',(_event,details)=>{
@@ -1277,7 +1306,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const selected=await dialog.showOpenDialog(window,{title:'Choose an installed Java executable (java or java.exe)',properties:['openFile'],...(process.platform==='win32'?{filters:[{name:'Java executable',extensions:['exe']}]}:{})});
           if(selected.canceled||!selected.filePaths[0])return null;
 
-          return probeJava(selected.filePaths[0]);
+          return probeJava(selected.filePaths[0],30_000);
         }
         case 'createServer':{
           const input={...p} as CreateServerInput;
@@ -1571,6 +1600,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           // 2. Post-install deferred handoff: if the friend downloaded from seedhost.org/join, the page copied a
           // valid checksummed SeedHost group invite link. Never expose arbitrary clipboard text to the renderer,
           // and never prompt the owner or an already-joined member.
+          if(process.env.SEEDHOST_TEST_LOOPBACK==='1')return null; // Automated checks: whatever the person running them copied is not theirs.
           let clip='';
           try{clip=String(await clipboard.readText()??'');}catch{return null;}
           const parsed=parseGroupJoinLink(clip);
@@ -1677,8 +1707,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'windowMinimize':if(process.platform==='linux' && process.env.WAYLAND_DISPLAY)window.hide();else window.minimize();return windowState();
         case 'windowToggleMaximize':if(windowState().fullScreen)window.setFullScreen(false);else if(window.isMaximized())window.unmaximize();else window.maximize();return windowState();
         case 'windowToggleFullscreen':window.setFullScreen(!windowState().fullScreen);return windowState();
-        case 'windowClose':window.close();return;
-        case 'quitApp':void quit();return;
+        case 'windowClose':clearTimeout(closeAnswer);window.hide();return;
+        case 'quitApp':clearTimeout(closeAnswer);void quit();return;
         case 'dataLocationInfo':return {current:root,defaultPath:defaultRoot};
         case 'relocateDataLocation':return await moveDataLocation();
         // Recovery consent is scoped to the captured world and this selection epoch. The check runs here,
@@ -1741,7 +1771,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'reloadRustPlugin':return backend.reloadRustPlugin(p.id as string,p.pluginName as string);
         case 'rustPlayerList':return backend.rustPlayerList(p.id as string);
         case 'rustAdminAction':return backend.rustAdminAction(p.id as string,p as any);
-        case 'rustPublicAddressStatus':return publicAddress.rustStatus(p.id as string);
+        case 'rustPublicAddressStatus':{
+          if(!['pending','error'].includes(publicAddress.rustStatus(p.id as string).state))return publicAddress.rustStatus(p.id as string);
+          const entry=(await backend.getState()).servers.find(s=>s.id===p.id);
+          return entry?publicAddress.refreshRust(entry):publicAddress.rustStatus(p.id as string);
+        }
         case 'rustPublicAddressEnable':{
           const state=await backend.getState();
           const entry=state.servers.find(s=>s.id===p.id);
@@ -1835,7 +1869,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             // Rust save-only restore: create a Rust library entry from the decrypted saves/cfg
             const cfgPath=path.join(staging,'seedhost-rust.json');
             const rawCfg=JSON.parse(await readFile(cfgPath,'utf8'));
-            const created=await backend.createRustServer({name:`${rawCfg?.config?.hostname||'Restored Rust'} (Cloud)`,...rawCfg?.config,installNow:false});
+            const created=await backend.createRustServer({name:`${String(rawCfg?.config?.hostname||'Restored Rust').slice(0,90)} (Cloud)`,...rawCfg?.config,installNow:false});
             const after=await backend.getState();
             const restoredSrv=after.server;
             if(restoredSrv){

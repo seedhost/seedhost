@@ -170,7 +170,7 @@ test('invalid explicit bind addresses remain errors with their original cause', 
   const root = await directory(t);
   await properties(root, 48674, '2001:db8::1234');
   await assert.rejects(ports.preflightMinecraftPort(root), error => {
-    assert.match(error.message, /unavailable/);
+    assert.match(error.message, /2001:db8::1234.*server-ip/); // Names the setting to clear, not another program.
     assert.ok(error.cause instanceof Error);
     return true;
   });

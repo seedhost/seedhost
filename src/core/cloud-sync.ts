@@ -43,7 +43,7 @@ export async function packSnapshotToZipBuffer(storeDir: string, snapshotId: stri
       expected: file,
       file: path.join(storeDir, 'objects', file.hash),
     }));
-    await writeZip(tmpFile, entries);
+    await writeZip(tmpFile, entries, { maxArchiveBytes: 2 ** 31 - 1 }); // It is read into memory next.
     const zipBytes = await readFile(tmpFile);
     return { zipBytes, fileCount: manifest.files.length };
   } finally {

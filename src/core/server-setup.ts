@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, realpath, stat, lstat, mkdtemp, mkdir, writeFile, rm, rename, readFile, symlink, readdir } from 'node:fs/promises';
+import { copyFile, realpath, stat, lstat, mkdtemp, mkdir, writeFile, rm, readFile, symlink, readdir } from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
@@ -49,9 +49,19 @@ export interface PreparedServer {
   gameVersion: string;
 }
 
-export interface JavaRuntime { executable: string; major: number; version: string }
+export interface JavaRuntime { executable: string; major: number; version: string; /** Only set for a 32-bit JVM, which cannot hold a normal server's memory. */ is32Bit?: true }
 
 type JsonObject = Record<string, unknown>;
+/** An official service answered, but not with the file: `status` tells "not published" (400/404) from an outage. */
+class OfficialHttpError extends Error {
+  constructor(readonly status: number) {
+    super(status >= 300 && status < 400 ? 'Official metadata request failed (redirects are refused)' : `Official metadata request failed (HTTP ${status})`);
+  }
+}
+/** Releases Mojang lists but never published a server for. */
+const RELEASES_WITHOUT_SERVER = new Set(['1.0', '1.1', '1.2.1', '1.2.2', '1.2.3', '1.2.4']);
+/** Java probes: a runtime Seed Hosting installed or the person picked may be scanned by antivirus on its first run. */
+const TRUSTED_PROBE_MS = 30_000;
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid official metadata object');
   return value as JsonObject;
@@ -110,6 +120,7 @@ export function checkFabricMappings(declared: unknown, names: ReadonlySet<string
   if (declared !== undefined && declared !== expected) throw new Error('Fabric loader metadata declares unexpected intermediary mappings');
   if (intermediaries.length !== 1 || intermediaries[0] !== expected) throw new Error('Fabric profile is missing its intermediary mappings for this release');
 }
+const noBuild = (label: string, gameVersion: string, cause?: unknown) => new Error(`${label} has no server for Minecraft ${gameVersion}. Choose another Minecraft version or server type.`, { cause });
 export class ServerSetupClient {
   private readonly timeoutMs: number;
   private readonly operationTimeoutMs: number;
@@ -131,7 +142,8 @@ export class ServerSetupClient {
       return value ?? maximum;
     };
     this.timeoutMs = lowerBound(options.testOnly?.timeoutMs, 30000);
-    this.operationTimeoutMs = lowerBound(options.testOnly?.operationTimeoutMs, 600000);
+    // Stalled downloads end after `timeoutMs`; this only bounds the whole setup, so a slow connection can finish it.
+    this.operationTimeoutMs = lowerBound(options.testOnly?.operationTimeoutMs, 3_600_000);
     this.maxMetadataBytes = lowerBound(options.testOnly?.maxMetadataBytes, 8 * 1024 ** 2);
     this.maxArtifactBytes = lowerBound(options.testOnly?.maxArtifactBytes, 256 * 1024 ** 2);
   }
@@ -159,10 +171,10 @@ export class ServerSetupClient {
           await response.body?.cancel().catch(() => undefined);
           if (attempt < retries && RETRYABLE_HTTP_STATUS.has(status)) {
             retryWaitMs = retryDelayMs(attempt, headers);
-            lastError = new Error(`Official metadata request failed (HTTP ${status})`);
+            lastError = new OfficialHttpError(status);
             continue;
           }
-          throw new Error('Official metadata request failed (redirects are refused)');
+          throw new OfficialHttpError(status);
         }
         const length = response.headers.get('content-length');
         if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxBytes)) { await response.body?.cancel(); throw new Error('Official response is too large'); }
@@ -263,7 +275,7 @@ export class ServerSetupClient {
       await opts.assertDestination?.();
       if (opts.operation?.aborted) throw opts.operation.reason ?? new Error('Official download aborted');
       try {
-        await rename(stagedTemp, destination);
+        await renameRetryingWindowsLock(stagedTemp, destination);
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code === 'EXDEV') {
           await copyFile(stagedTemp, destination, fsConstants.COPYFILE_EXCL);
@@ -304,6 +316,14 @@ export class ServerSetupClient {
     }
     if (!ids.has(latest)) throw new Error('Latest version is missing from release manifest');
     return { latest, versions };
+  }
+  /** First metadata read for one server type: a 400/404 there means "no build for this Minecraft version". */
+  private async loaderMetadata(label: string, gameVersion: string, url: string, hosts: string[], operation: AbortSignal): Promise<unknown> {
+    try { return JSON.parse((await this.bytes(url, hosts, this.maxMetadataBytes, operation)).toString('utf8')) as unknown; }
+    catch (error) {
+      if (error instanceof OfficialHttpError && (error.status === 400 || error.status === 404)) throw noBuild(label, gameVersion, error);
+      throw error;
+    }
   }
   private async metadataJson(url: string, hosts: string[]): Promise<unknown> {
     return JSON.parse((await this.bytes(url, hosts)).toString('utf8')) as unknown;
@@ -360,8 +380,9 @@ export class ServerSetupClient {
     // closed is the launcher LAYOUT below: launcherMeta v2, the KnotServer main class, official-Maven libraries
     // with SHA-256 checksums, and the exact mappings Fabric declares. A pinned version went stale within weeks:
     // current mods (Fabric API included) refused the old pin, so every modded Fabric server failed to start.
-    const loaders: unknown = JSON.parse((await this.bytes(`${meta}/v2/versions/loader/${gameVersion}`, ['meta.fabricmc.net'], this.maxMetadataBytes, operation)).toString('utf8'));
+    const loaders = await this.loaderMetadata('Fabric', gameVersion, `${meta}/v2/versions/loader/${gameVersion}`, ['meta.fabricmc.net'], operation);
     if (!Array.isArray(loaders) || loaders.length > 1024) throw new Error('Invalid Fabric loader metadata');
+    if (!loaders.length) throw noBuild('Fabric', gameVersion);
     const entries = loaders.map(object);
     const candidates = entries
       .map(entry => ({ version: String(object(entry.loader).version ?? ''), stable: object(entry.loader).stable === true }))
@@ -447,8 +468,8 @@ export class ServerSetupClient {
 
   private async preparePaper(sourceDir: string, gameVersion: string, operation: AbortSignal, assertDestination: () => Promise<void>): Promise<void> {
     const apiBase = this.testOrigin ?? 'https://fill.papermc.io';
-    const raw = JSON.parse((await this.bytes(`${apiBase}/v3/projects/paper/versions/${encodeURIComponent(gameVersion)}/builds`, ['fill.papermc.io'], this.maxMetadataBytes, operation)).toString('utf8')) as unknown;
-    if (!Array.isArray(raw) || !raw.length) throw new Error(`Paper has no builds available for Minecraft ${gameVersion}`);
+    const raw = await this.loaderMetadata('Paper', gameVersion, `${apiBase}/v3/projects/paper/versions/${encodeURIComponent(gameVersion)}/builds`, ['fill.papermc.io'], operation);
+    if (!Array.isArray(raw) || !raw.length) throw noBuild('Paper', gameVersion);
     const builds = raw.map(object);
     const chosen = builds.find((b) => b.channel === 'STABLE') ?? builds[0]!;
     const downloads = object(chosen.downloads);
@@ -473,7 +494,7 @@ export class ServerSetupClient {
 
   private async preparePurpur(sourceDir: string, gameVersion: string, operation: AbortSignal, assertDestination: () => Promise<void>): Promise<void> {
     const apiBase = this.testOrigin ?? 'https://api.purpurmc.org';
-    const buildMeta = object(JSON.parse((await this.bytes(`${apiBase}/v2/purpur/${encodeURIComponent(gameVersion)}/latest`, ['api.purpurmc.org'], this.maxMetadataBytes, operation)).toString('utf8')));
+    const buildMeta = object(await this.loaderMetadata('Purpur', gameVersion, `${apiBase}/v2/purpur/${encodeURIComponent(gameVersion)}/latest`, ['api.purpurmc.org'], operation));
     const build = typeof buildMeta.build === 'string' && /^[0-9]{1,12}$/.test(buildMeta.build) ? buildMeta.build : null;
     const md5 = buildMeta.md5;
     if (!build || !isHash(md5, 32)) throw new Error(`Purpur build metadata for Minecraft ${gameVersion} is missing a verifiable checksum`);
@@ -506,16 +527,18 @@ export class ServerSetupClient {
     });
   }
 
-  private async prepareNeoForge(sourceDir: string, gameVersion: string, javaExecutable: string, memoryMiB: number, operation: AbortSignal, assertDestination: () => Promise<void>): Promise<string[]> {
+  private async prepareNeoForge(sourceDir: string, gameVersion: string, javaExecutable: string, memoryMiB: number, operation: AbortSignal, assertDestination: () => Promise<void>, wanted: string | null): Promise<string[]> {
     const mavenBase = this.testOrigin ?? 'https://maven.neoforged.net';
     const listObj = object(JSON.parse((await this.bytes(`${mavenBase}/api/maven/versions/releases/net/neoforged/neoforge`, ['maven.neoforged.net'], this.maxMetadataBytes, operation)).toString('utf8')));
     if (!Array.isArray(listObj.versions)) throw new Error('Invalid NeoForge release list');
     const matching = listObj.versions
       .filter((v): v is string => typeof v === 'string' && versionId(v) && parseNeoForgeVersion(v)?.gameVersion === gameVersion)
       .sort(compareFabricVersions);
-    if (!matching.length) throw new Error(`NeoForge has no release for Minecraft ${gameVersion}`);
+    if (!matching.length) throw noBuild('NeoForge', gameVersion);
     const stable = matching.filter((v) => !parseNeoForgeVersion(v)?.unstable);
-    const nfVersion = (stable.length ? stable : matching).at(-1)!;
+    const newest = (stable.length ? stable : matching).at(-1)!;
+    // A modpack may need a newer build than the newest stable one (a beta); it never gets an older one.
+    const nfVersion = wanted && matching.includes(wanted) && compareFabricVersions(wanted, newest) > 0 ? wanted : newest;
     const installerUrl = `${mavenBase}/releases/net/neoforged/neoforge/${encodeURIComponent(nfVersion)}/neoforge-${encodeURIComponent(nfVersion)}-installer.jar`;
     const sha256 = (await this.bytes(installerUrl + '.sha256', ['maven.neoforged.net'], 256, operation)).toString('utf8').trim().split(/\s+/)[0];
     if (!isHash(sha256, 64)) throw new Error('NeoForge installer SHA-256 checksum is missing or invalid');
@@ -542,16 +565,25 @@ export class ServerSetupClient {
     return [`-Xms${Math.min(512, memoryMiB)}M`, `-Xmx${memoryMiB}M`, `@${argsFile}`, 'nogui'];
   }
 
-  private async prepareForge(sourceDir: string, gameVersion: string, javaExecutable: string, memoryMiB: number, operation: AbortSignal, assertDestination: () => Promise<void>): Promise<string[]> {
+  private async prepareForge(sourceDir: string, gameVersion: string, javaExecutable: string, memoryMiB: number, operation: AbortSignal, assertDestination: () => Promise<void>, wanted: string | null): Promise<string[]> {
     const promosBase = this.testOrigin ?? 'https://files.minecraftforge.net';
     const mavenBase = this.testOrigin ?? 'https://maven.minecraftforge.net';
     const promosObj = object(JSON.parse((await this.bytes(`${promosBase}/net/minecraftforge/forge/promotions_slim.json`, ['files.minecraftforge.net'], this.maxMetadataBytes, operation)).toString('utf8')));
     const promos = object(promosObj.promos);
     const forgeVer = promos[`${gameVersion}-recommended`] ?? promos[`${gameVersion}-latest`];
-    if (typeof forgeVer !== 'string' || !versionId(forgeVer)) throw new Error(`Forge has no release for Minecraft ${gameVersion}`);
-    const fullVer = `${gameVersion}-${forgeVer}`;
-    const installerUrl = `${mavenBase}/net/minecraftforge/forge/${encodeURIComponent(fullVer)}/forge-${encodeURIComponent(fullVer)}-installer.jar`;
-    const sha1 = (await this.bytes(installerUrl + '.sha1', ['maven.minecraftforge.net'], 256, operation)).toString('utf8').trim().split(/\s+/)[0];
+    if (typeof forgeVer !== 'string' || !versionId(forgeVer)) throw noBuild('Forge', gameVersion);
+    // A modpack may need a newer Forge than the recommended one; it never gets an older one. Forge for Minecraft
+    // 1.7.10–1.9.4 repeats the Minecraft version at the end of its download path.
+    const builds = [...(wanted && versionId(wanted) && compareFabricVersions(wanted, forgeVer) > 0 ? [wanted] : []), forgeVer];
+    const candidates = builds.flatMap(build => [`${gameVersion}-${build}`, `${gameVersion}-${build}-${gameVersion}`]);
+    let fullVer = '', installerUrl = '', sha1: string | undefined;
+    for (const candidate of candidates) {
+      const url = `${mavenBase}/net/minecraftforge/forge/${encodeURIComponent(candidate)}/forge-${encodeURIComponent(candidate)}-installer.jar`;
+      try { sha1 = (await this.bytes(url + '.sha1', ['maven.minecraftforge.net'], 256, operation)).toString('utf8').trim().split(/\s+/)[0]; }
+      catch (error) { if (error instanceof OfficialHttpError && error.status === 404) continue; throw error; }
+      fullVer = candidate; installerUrl = url; break;
+    }
+    if (!fullVer) throw noBuild('Forge', gameVersion);
     if (!isHash(sha1, 40)) throw new Error('Forge installer SHA-1 checksum is missing or invalid');
     const installerPath = path.join(sourceDir, `forge-${fullVer}-installer.jar`);
     await this.downloadToFile(installerUrl, ['maven.minecraftforge.net'], installerPath, {
@@ -575,14 +607,13 @@ export class ServerSetupClient {
     if (argsStat?.isFile()) {
       return [`-Xms${Math.min(512, memoryMiB)}M`, `-Xmx${memoryMiB}M`, `@${argsFile}`, 'nogui'];
     }
-    const legacyJar = `forge-${fullVer}.jar`;
-    const legacyStat = await stat(path.join(sourceDir, legacyJar)).catch(() => null);
-    if (legacyStat?.isFile()) {
-      return [`-Xms${Math.min(512, memoryMiB)}M`, `-Xmx${memoryMiB}M`, '-jar', legacyJar, 'nogui'];
+    for (const legacyJar of [`forge-${fullVer}.jar`, `forge-${fullVer}-universal.jar`]) {
+      const legacyStat = await stat(path.join(sourceDir, legacyJar)).catch(() => null);
+      if (legacyStat?.isFile()) return [`-Xms${Math.min(512, memoryMiB)}M`, `-Xmx${memoryMiB}M`, '-jar', legacyJar, 'nogui'];
     }
     throw new Error('Forge installer did not produce its expected server launcher files');
   }
-  async prepare(stagingParent: string, input: CreateServerInput, options: { runtimeRoot?: string } = {}): Promise<PreparedServer> {
+  async prepare(stagingParent: string, input: CreateServerInput, options: { runtimeRoot?: string; /** The Forge/NeoForge build a modpack names. */ loaderVersion?: string | null } = {}): Promise<PreparedServer> {
     validateCreateInput(input);
     input = { ...input }; // Consent and selected runtime/version cannot change while downloads await.
     const runtimeRoot = options?.runtimeRoot;
@@ -607,11 +638,14 @@ export class ServerSetupClient {
     const metadata = object(JSON.parse(raw.toString('utf8')));
     if (metadata.id !== input.gameVersion) throw new Error('Version metadata does not match selected release');
     let required: unknown; let component: unknown;
+    if (RELEASES_WITHOUT_SERVER.has(input.gameVersion)) throw new Error(`Mojang never published a server for Minecraft ${input.gameVersion}. Choose Minecraft 1.2.5 or newer.`);
+    // Mojang lists no Java for 1.6.x; every release that old runs on Java 8.
+    if (metadata.javaVersion === undefined && requiredJavaMajor(input.gameVersion) === 8) metadata.javaVersion = { majorVersion: 8, component: 'jre-legacy' };
     try { ({ majorVersion: required, component } = object(metadata.javaVersion)); } catch { throw new Error('Official Java requirement is missing or unsupported; use Import for this release'); }
     if (typeof required !== 'number' || !Number.isInteger(required) || required < 8 || required > 100) throw new Error('Official Java requirement is missing or unsupported');
     let java: JavaRuntime;
     if (input.javaExecutable) {
-      java = await probeJava(input.javaExecutable);
+      java = await probeJava(input.javaExecutable, TRUSTED_PROBE_MS);
       if (java.major < required) throw new Error(`Minecraft ${input.gameVersion} requires Java ${required} or newer; selected Java is ${java.major}`);
     } else java = await this.ensureJava(runtimeRoot!, required, component, operation);
     const needsMojangJar = input.loader === 'vanilla' || input.loader === 'fabric';
@@ -656,9 +690,9 @@ export class ServerSetupClient {
         await this.preparePurpur(sourceDir, input.gameVersion, operation, assertSource);
         launchArgs = [`-Xms${Math.min(512, input.memoryMiB)}M`, `-Xmx${input.memoryMiB}M`, '-jar', 'purpur-server.jar', 'nogui'];
       } else if (input.loader === 'neoforge') {
-        launchArgs = await this.prepareNeoForge(sourceDir, input.gameVersion, java.executable, input.memoryMiB, operation, assertSource);
+        launchArgs = await this.prepareNeoForge(sourceDir, input.gameVersion, java.executable, input.memoryMiB, operation, assertSource, options.loaderVersion ?? null);
       } else if (input.loader === 'forge') {
-        launchArgs = await this.prepareForge(sourceDir, input.gameVersion, java.executable, input.memoryMiB, operation, assertSource);
+        launchArgs = await this.prepareForge(sourceDir, input.gameVersion, java.executable, input.memoryMiB, operation, assertSource, options.loaderVersion ?? null);
       } else {
         throw new Error('Unsupported server loader');
       }
@@ -693,21 +727,21 @@ export class ServerSetupClient {
     } catch { official = null; }
     if (official) return this.ensureJava(runtimeRoot, official.required, official.component, operation);
     const required = requiredJavaMajor(gameVersion);
-    const fits = (java: JavaRuntime) => required < 17 ? java.major === required : java.major >= required;
+    const fits = (java: JavaRuntime) => !java.is32Bit && (required < 17 ? java.major === required : java.major >= required);
     const found = (await discoverJava(runtimeRoot)).filter(fits).sort((a, b) => a.major - b.major)[0];
     if (found) return found;
     throw new Error(`Minecraft ${gameVersion} needs Java ${required}. Connect to the internet to install it, or install Java ${required}.`);
   }
   async listVersions(): Promise<{ latest: string; versions: Array<{ id: string }> }> {
     const manifest = await this.releases();
-    return { latest: manifest.latest, versions: manifest.versions.map(({ id }) => ({ id })) };
+    return { latest: manifest.latest, versions: manifest.versions.filter(({ id }) => !RELEASES_WITHOUT_SERVER.has(id)).map(({ id }) => ({ id })) };
   }
   /** Automatic Java: reuse an installed managed runtime, else a compatible Java already on this PC, else
    * download Mojang's official runtime (the one the Minecraft launcher uses), verifying every file's SHA-1
    * against its SHA-1-pinned manifest. Installs atomically into `runtimeRoot/<component>`; never system-wide. */
   private async ensureJava(runtimeRoot: string, required: number, component: unknown, operation: AbortSignal): Promise<JavaRuntime> {
     // Servers older than Java 17 (Minecraft 1.16 and earlier) can break on newer Java; require an exact match there.
-    const fits = (java: JavaRuntime) => required < 17 ? java.major === required : java.major >= required;
+    const fits = (java: JavaRuntime) => !java.is32Bit && (required < 17 ? java.major === required : java.major >= required);
     if (!runtimeComponent(component)) {
       const system = (await discoverJava()).filter(fits).sort((a, b) => a.major - b.major);
       if (system[0]) return system[0];
@@ -743,7 +777,7 @@ export class ServerSetupClient {
     }
   }
   private async ensureJavaExclusive(runtimeRoot: string, required: number, component: string, operation: AbortSignal): Promise<JavaRuntime> {
-    const fits = (java: JavaRuntime) => required < 17 ? java.major === required : java.major >= required;
+    const fits = (java: JavaRuntime) => !java.is32Bit && (required < 17 ? java.major === required : java.major >= required);
     const managed = await readManagedRuntime(runtimeRoot, component);
     if (managed && fits(managed)) return managed;
     const system = (await discoverJava()).filter(fits).sort((a, b) => a.major - b.major);
@@ -827,7 +861,7 @@ export class ServerSetupClient {
         await mkdir(path.dirname(target), { recursive: true });
         await symlink(entry.target, target);
       }
-      const java = await probeJava(path.join(temporary, ...javaPath.split('/')));
+      const java = await probeJava(path.join(temporary, ...javaPath.split('/')), TRUSTED_PROBE_MS);
       if (!fits(java)) throw new Error(`Official runtime reports Java ${java.major}; Minecraft needs Java ${required}`);
       await writeFile(path.join(temporary, RUNTIME_MARKER), JSON.stringify({ version: 1, component, platform, java: javaPath }) + '\n', { flag: 'wx', mode: 0o644 });
       operation.throwIfAborted();
@@ -847,7 +881,7 @@ async function readManagedRuntime(runtimeRoot: string, component: string): Promi
   try {
     const marker = object(JSON.parse(await readFile(path.join(runtimeRoot, component, RUNTIME_MARKER), 'utf8')));
     if (marker.component !== component || typeof marker.java !== 'string') return null;
-    return await probeJava(path.join(runtimeRoot, component, ...runtimeEntryPath(marker.java).split('/')));
+    return await probeJava(path.join(runtimeRoot, component, ...runtimeEntryPath(marker.java).split('/')), TRUSTED_PROBE_MS);
   } catch { return null; }
 }
 
@@ -906,13 +940,13 @@ export function setupNameForExistingServer(name: string): string {
   return cleaned && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(cleaned) ? cleaned : 'Minecraft server';
 }
 
-export async function probeJava(executable: string): Promise<JavaRuntime> {
+export async function probeJava(executable: string, timeoutMs = 3000): Promise<JavaRuntime> {
   validateJavaExecutable(executable);
   const output = await new Promise<string>((resolve, reject) => {
     const env = { ...process.env };
     // Environment-injected JVM agents/options must not run during discovery.
     delete env.JAVA_TOOL_OPTIONS; delete env.JDK_JAVA_OPTIONS; delete env._JAVA_OPTIONS;
-    execFile(executable, ['-version'], { shell: false, windowsHide: true, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 16384, env }, (error, stdout, stderr) => {
+    execFile(executable, ['-version'], { shell: false, windowsHide: true, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 16384, env }, (error, stdout, stderr) => {
       if (error) reject(new Error('Java probe failed', { cause: error }));
       else resolve(stderr + '\n' + stdout);
     });
@@ -922,5 +956,7 @@ export async function probeJava(executable: string): Promise<JavaRuntime> {
   const parts = version.split('.');
   const major = Number(parts[0] === '1' ? parts[1] : parts[0]);
   if (!Number.isInteger(major) || major < 2 || major > 100) throw new Error('Invalid Java version');
-  return { executable, major, version };
+  // A JVM names itself on the last line; every 64-bit one says so there.
+  const is32Bit = /\bVM \(build/.test(output) && !/64-Bit/i.test(output);
+  return { executable, major, version, ...(is32Bit ? { is32Bit } : {}) };
 }

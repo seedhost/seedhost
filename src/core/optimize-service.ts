@@ -12,6 +12,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { ServerProcess } from './launcher.js';
+import { withLaunchGuards } from './launch-guards.js';
 import { ServerMetrics } from './server-metrics.js';
 import { loadManifest } from './snapshots.js';
 import { compareGameVersions } from './server-upgrade.js';
@@ -333,7 +334,7 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<Benchmark
     if (options.runServer) return { ...await options.runServer(copy), tps: null };
     const lines: string[] = [];
     const waiters = new Set<{ test: (line: string) => boolean; resolve: (line: string) => void }>();
-    const server = new ServerProcess({ executable: options.executable, args: [...options.args], cwd: copy, startTimeoutMs: options.startTimeoutMs, stopTimeoutMs: options.stopTimeoutMs });
+    const server = new ServerProcess({ executable: options.executable, args: await withLaunchGuards(copy, options.args), cwd: copy, startTimeoutMs: options.startTimeoutMs, stopTimeoutMs: options.stopTimeoutMs });
     process_ = server;
     server.on('line', (line: string) => {
       options.onLine?.(line);

@@ -1,8 +1,11 @@
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { durableWriteJson } from './atomic-fs.js';
 import { isValidEndpointHost } from './endpoints.js';
+import { launchedBeforeBoot } from './process-image.js';
 import { validateSharedAddressRecord, type SharedAddressRecord } from './group-address.js';
 
 export interface FriendMember { name: string; fingerprint: string }
@@ -120,11 +123,42 @@ export async function durableJSON(file: string, value: unknown): Promise<void> {
   await durableWriteJson(file, value);
 }
 
+const LOCK_INSTANCE = randomUUID();
+
+/**
+ * Whether the process that made this lock is provably gone: it no longer runs, this PC restarted since, or its id is
+ * this very process, which did not make it. Anything unclear counts as in use.
+ */
+async function lockAbandoned(lock: string): Promise<boolean> {
+  let owner: { pid?: unknown; host?: unknown; at?: unknown; instance?: unknown } | null = null;
+  try { owner = JSON.parse(await readFile(path.join(lock, 'owner.json'), 'utf8')); } catch { /* made by an older version, or its owner died at once */ }
+  const at = typeof owner?.at === 'number' ? owner.at : await stat(lock).then((info) => info.mtimeMs, () => Date.now());
+  if (owner && owner.host !== hostname()) return false;
+  if (launchedBeforeBoot(at)) return true;
+  if (!owner || !Number.isSafeInteger(owner.pid) || (owner.pid as number) < 1) return false;
+  if (owner.pid === process.pid) return owner.instance !== LOCK_INSTANCE;
+  try { process.kill(owner.pid as number, 0); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+}
+
+/** Remove an abandoned lock. Only one process does so at a time, and it looks again once it is the one. */
+async function clearAbandonedLock(lock: string): Promise<void> {
+  const claim = `${lock}.clearing`;
+  try { await mkdir(claim); }
+  catch {
+    if (await stat(claim).then((info) => Date.now() - info.mtimeMs > 60_000, () => false)) await rmdir(claim).catch(() => undefined);
+    return;
+  }
+  try { if (await lockAbandoned(lock)) await rm(lock, { recursive: true, force: true }); }
+  finally { await rmdir(claim).catch(() => undefined); }
+}
+
 /** Cross-process serialization. Never guess that a lock is stale and allow two writers. */
 export async function withRelayLock<T>(root: string, work: () => Promise<T>): Promise<T> {
   await mkdir(root, { recursive: true });
   const lock = path.join(root, '.friends-mutation.lock');
   const deadline = Date.now() + 5000;
+  let checked = false;
   for (;;) {
     try { await mkdir(lock, { mode: 0o700 }); break; }
     catch (error) {
@@ -133,10 +167,13 @@ export async function withRelayLock<T>(root: string, work: () => Promise<T>): Pr
       // lock (delete-pending); treat those as contention on Windows, never as permission to skip the lock.
       const contention = code === 'EEXIST' || (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(code ?? ''));
       if (!contention) throw error;
-      if (Date.now() >= deadline) throw new Error('Relay configuration is locked; after a crash, stop all relay processes before removing .friends-mutation.lock');
+      if (code === 'EEXIST' && !checked) { checked = true; if (await lockAbandoned(lock)) { await clearAbandonedLock(lock); continue; } }
+      if (Date.now() >= deadline) throw new Error('This group’s settings are locked by another Seed Hosting on this PC. Close it, or restart this PC, then try again.');
       await delay(15);
     }
   }
+  // Written beside the work, so naming the owner never slows a hand-over down.
+  const named = writeFile(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now(), instance: LOCK_INSTANCE })).catch(() => undefined);
   try { return await work(); }
-  finally { await rm(lock, { recursive: true, force: true, maxRetries: process.platform === 'win32' ? 8 : 0, retryDelay: 25 }); }
+  finally { await named; await rm(lock, { recursive: true, force: true, maxRetries: process.platform === 'win32' ? 8 : 0, retryDelay: 25 }); }
 }

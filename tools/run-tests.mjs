@@ -37,10 +37,12 @@ if (!env.TMPDIR) {
 
 // Headed Electron and real TLS/process fixtures share one host; leave CPU/I/O headroom.
 // Bound worker count rather than relaxing product deadlines or skipping expensive suites.
+// Paths relative to the repository: hundreds of full paths exceed Windows' command-line limit in a deep folder.
+const root = fileURLToPath(new URL('../', import.meta.url));
 const child = spawn(
   process.execPath,
-  [...testRunnerArgs(), ...files, ...extraFiles],
-  { stdio: 'inherit', env },
+  [...testRunnerArgs(), ...[...files, ...extraFiles].map((file) => path.relative(root, file))],
+  { stdio: 'inherit', env, cwd: root },
 );
 child.on('error', (e) => {
   console.error(e);

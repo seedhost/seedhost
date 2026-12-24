@@ -62,6 +62,23 @@ function propertyRow(line: string): { key: string; value: string } | undefined {
   return { key: decodeValue(line.slice(start, end)), value: decodeValue(line.slice(valueStart)) };
 }
 
+/** Minecraft 1.13 and older write these settings as numbers, and silently reset a name they don't know. */
+const NUMBERED_SETTINGS = { difficulty: ['peaceful', 'easy', 'normal', 'hard'], gamemode: ['survival', 'creative', 'adventure', 'spectator'] } as const;
+type NumberedSetting = keyof typeof NUMBERED_SETTINGS;
+const NUMBERED_KEYS = Object.keys(NUMBERED_SETTINGS) as NumberedSetting[];
+
+/** Write difficulty and game mode the way Minecraft 1.13 and older read them; newer versions keep the names. */
+export function propertiesForVersion(text: string, gameVersion: string): string {
+  const minor = /^1\.(\d+)(?:\.|$)/.exec(gameVersion)?.[1];
+  if (minor === undefined || Number(minor) >= 14) return text;
+  const present = readServerProperties(text);
+  const patch = Object.fromEntries(NUMBERED_KEYS.flatMap(key => {
+    const index = (NUMBERED_SETTINGS[key] as readonly string[]).indexOf(present[key] ?? '');
+    return index < 0 ? [] : [[key, String(index)]];
+  }));
+  return Object.keys(patch).length ? writePropertyPatch(text, patch) : text;
+}
+
 export function readServerProperties(text: string): ServerPropertyPatch {
   const result: ServerPropertyPatch = {};
   const lines = text.split(/\r\n|\r|\n/);
@@ -77,6 +94,7 @@ export function readServerProperties(text: string): ServerPropertyPatch {
     const row = propertyRow(line);
     if (row && SERVER_PROPERTY_KEYS.includes(row.key as ServerPropertyKey)) result[row.key as ServerPropertyKey] = row.value;
   }
+  for (const key of NUMBERED_KEYS) if (/^[0-3]$/.test(result[key] ?? '')) result[key] = NUMBERED_SETTINGS[key][Number(result[key])]!;
   return result;
 }
 
@@ -111,7 +129,12 @@ export function patchServerProperties(text: string, input: unknown): string {
   // Hardcore worlds always use Hard difficulty: turning Hardcore on sets Hard, and a Hardcore world cannot be made
   // easier. Only a save that touches Hardcore or difficulty applies it, so unrelated edits never change a world.
   if (('hardcore' in patch || 'difficulty' in patch) && (patch.hardcore ?? readServerProperties(text).hardcore) === 'true') patch.difficulty = 'hard';
-  return writePropertyPatch(text, patch);
+  // A file that already uses numbers belongs to an old version: answer it in numbers.
+  const raw = readPropertyValues(text, NUMBERED_KEYS), written: Record<string, string> = { ...patch };
+  if (NUMBERED_KEYS.some(key => /^[0-3]$/.test(raw[key] ?? ''))) {
+    for (const key of NUMBERED_KEYS) if (patch[key] !== undefined) written[key] = String((NUMBERED_SETTINGS[key] as readonly string[]).indexOf(patch[key]!));
+  }
+  return writePropertyPatch(text, written);
 }
 
 /** The server.properties keys Optimize may tune (each with its allowed values). */

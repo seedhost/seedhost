@@ -1,10 +1,30 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const WINDOWS_RENAME_DELAYS_MS = [10, 20, 40, 80, 160, 320];
 const WINDOWS_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+/** What linking a file reports on a drive without hard links (exFAT, FAT32, some network drives). Windows says EISDIR. */
+export const NO_HARD_LINK_CODES: ReadonlySet<string> = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EACCES', 'EISDIR', 'EMLINK']);
+
+/**
+ * Give a finished temporary file its final name without replacing a file that is already there. Returns false when one
+ * was; the caller verifies it. Without hard links the temporary is renamed: fine for files named by their own content.
+ */
+export async function placeNewFile(temporary: string, target: string): Promise<boolean> {
+  try { await link(temporary, target); return true; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? '';
+    if (code === 'EEXIST') return false;
+    if (!NO_HARD_LINK_CODES.has(code)) throw error;
+    const taken = await lstat(target).then(() => true, (missing: NodeJS.ErrnoException) => { if (missing.code === 'ENOENT') return false; throw missing; });
+    if (taken) return false;
+    await renameRetryingWindowsLock(temporary, target);
+    return true;
+  }
+}
 
 /** Flush directory metadata on POSIX so renames and newly linked entries survive power loss. */
 export async function syncDirectory(directory: string): Promise<void> {

@@ -1175,6 +1175,7 @@
             <div class="form-section">
               <div class="form-section-head"><span class="section-num" aria-hidden="true">3</span><div><label for="setup-version" class="section-title">Minecraft version</label><p class="field-help">Match the version in your players’ launcher. The right Java is set up for you.</p></div></div>
               <select id="setup-version" class="select-large"><option value="">Loading versions…</option></select>
+              <button id="setup-versions-retry" type="button" class="button button-small" hidden>Couldn’t load the versions · Try again</button>
               <label class="inline-check small-check"><input id="setup-all-versions" type="checkbox"> Show older versions</label>
             </div>
             <div class="form-section guide-pair">
@@ -1367,7 +1368,7 @@
             <p id="setup-friend-feedback" class="field-help" role="status"></p>
           </div>
         </section>
-        <section id="setup-ready" data-setup-panel="ready" hidden><h3 id="setup-ready-title">You’re all set</h3><ul id="setup-ready-list" class="setup-summary"></ul><div class="setup-howto"><h4>How to play</h4><ol><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Minecraft Java Edition → <strong>Multiplayer</strong> → <strong>Add Server</strong>.</li><li>Use the address <code>localhost</code> on this PC. Friends use the addresses shown under your server.</li></ol></div><p id="setup-ready-copy" class="field-help">You can reopen this guide any time from the sidebar.</p></section>
+        <section id="setup-ready" data-setup-panel="ready" hidden><h3 id="setup-ready-title">You’re all set</h3><ul id="setup-ready-list" class="setup-summary"></ul><div class="setup-howto"><h4>How to play</h4><ol id="setup-howto-rust" hidden><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Rust and press <strong>F1</strong> for its console.</li><li>Type <code id="setup-howto-rust-connect">client.connect 127.0.0.1:28015</code> on this PC. Friends use the join command from the server’s Overview.</li></ol><ol id="setup-howto-minecraft"><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Minecraft Java Edition → <strong>Multiplayer</strong> → <strong>Add Server</strong>.</li><li>Use the address <code>localhost</code> on this PC. Friends use the addresses shown under your server.</li></ol></div><p id="setup-ready-copy" class="field-help">You can reopen this guide any time from the sidebar.</p></section>
       </div>
       <footer class="setup-footer"><button id="setup-back" type="button" class="button">Back</button><p id="setup-status" class="setup-status" role="status" aria-live="polite"></p><button id="setup-later" type="button" class="text-button">Set up later</button><button id="setup-unskip" type="button" class="text-button" hidden>Undo skip</button><button id="setup-skip" type="button" class="button" hidden>Skip</button><button id="setup-next" type="button" class="button button-primary">Next</button></footer>
     </div>

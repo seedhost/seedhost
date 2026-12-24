@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { SeedHostApplication } from '../dist/src/core/application.js';
 import { OwnershipLedger } from '../dist/src/core/ownership.js';
+import { readSnapshot } from '../dist/src/core/snapshots.js';
 import { RelayNode, STUCK_HOST_TIMEOUT_MS } from '../dist/src/core/relay.js';
 import { relayStatus, relayHostState, openRelayHostSession } from '../dist/src/core/relay-client.js';
 
@@ -82,6 +83,7 @@ test('the owner can take the world back from a PC that admitted a Start and vani
   await assert.rejects(a.app.recoverStuckHosting(false), /Confirm/i);
 
   skewClock(t, STUCK_HOST_TIMEOUT_MS + 60_000);
+  relay.lastAliveAt = Date.now(); // The relay ran all that time; a bare jump would mean its PC slept.
   status = await relayStatus(a.identity, peerOf(relay));
   assert.equal(status.stuckHosting?.recoverable, true, 'the owner may recover after ten silent minutes');
   const recovered = await a.app.recoverStuckHosting(true);
@@ -96,10 +98,15 @@ test('the owner can take the world back from a PC that admitted a Start and vani
   assert.match(audit, new RegExp(b.identity.fingerprint));
 
   // b's own copy is now stale: its park is refused and says so, and its ownership is restored locally.
-  await assert.rejects(b.app.parkAtRelay(), /not the newest|newer revision/i);
+  const mine = path.join((await b.app.getState()).server.serverDir, 'only-here.txt'); await writeFile(mine, 'changed on b while it was away');
+  await assert.rejects(b.app.parkAtRelay(), /group went on without this PC.*newer copy/i);
+  assert.equal(await readFile(mine, 'utf8'), 'changed on b while it was away', 'a refused hand-over changes nothing here');
 
   // ...but b can still rejoin by claiming the relay's recovered revision (it adopts the group's newer generation).
   await b.app.claimFromRelay();
+  const kept = [];
+  for (const { id } of await b.app.listSnapshots()) kept.push(...(await readSnapshot((await b.app.getState()).server.storeDir, id)).files.map(file => file.path));
+  assert.ok(kept.includes('only-here.txt'), 'what only b had is still in a backup');
   const after = (await b.app.getState()).server.ownership;
   assert.equal(after.owner, b.identity.fingerprint);
   assert.equal(after.generation, ownership.generation + 2);
@@ -122,6 +129,7 @@ test('a live host session is never recovered, even after the silence window', as
   const session = await openRelayHostSession(b.identity, peerOf(relay), revision);
 
   skewClock(t, STUCK_HOST_TIMEOUT_MS * 2);
+  relay.lastAliveAt = Date.now(); // The relay ran all that time; a bare jump would mean its PC slept.
   await assert.rejects(a.app.recoverStuckHosting(true), /still connected as the host/i);
   const status = await relayStatus(a.identity, peerOf(relay));
   assert.equal(status.stuckHosting?.connected, true);
@@ -187,6 +195,7 @@ test('a checked-out holder who vanished before starting can also be recovered af
   await assert.rejects(a.app.recoverStuckHosting(true), /in contact|minutes without contact/i, 'corrupt contacts.json must not unlock immediate recovery');
 
   skewClock(t, STUCK_HOST_TIMEOUT_MS + 60_000);
+  relay.lastAliveAt = Date.now(); // The relay ran all that time; a bare jump would mean its PC slept.
   const status = await relayStatus(a.identity, peerOf(relay));
   assert.equal(status.stuckHosting?.device, b.identity.fingerprint);
   assert.equal(status.stuckHosting?.recoverable, true);

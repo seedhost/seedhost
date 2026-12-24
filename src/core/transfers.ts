@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { link, lstat, mkdir, mkdtemp, open, rm, statfs } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, rm, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { TLSSocket } from 'node:tls';
 import { connectPeer, readBinaryFrame, readFrame, writeBinaryFrame, writeFrame, type PeerIdentity } from './peer-transport.js';
 import { assertSafeStore, loadManifest, parseManifest, syncDirectory, type SnapshotManifest } from './snapshots.js';
 import type { TransferOffer } from './ownership.js';
+import { placeNewFile } from './atomic-fs.js';
 export type { TransferOffer } from './ownership.js';
 
 export interface TransferPeer { fingerprint: string; host: string; port: number }
@@ -126,12 +127,7 @@ async function verifyFile(filename: string, expected: { hash: string; size: numb
  * On EEXIST (existing or concurrent collision), the published target is still fully SHA-256 verified.
  */
 async function publishObject(temporary: string, target: string, expected: { hash: string; size: number }, stagedStat?: BigIntStats) {
-  let existed = false;
-  try { await link(temporary, target); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    existed = true;
-  }
+  const existed = !await placeNewFile(temporary, target);
   if (!existed && stagedStat) {
     const actual = await lstat(target, { bigint: true });
     if (actual.isFile() && !actual.isSymbolicLink() && actual.dev === stagedStat.dev && actual.ino === stagedStat.ino && actual.size === BigInt(expected.size)) {
@@ -496,8 +492,7 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
     const manifestHandle = await open(stagedManifest, 'wx');
     try { await manifestHandle.writeFile(JSON.stringify(snapshot)); await manifestHandle.sync(); }
     finally { await manifestHandle.close(); }
-    try { await link(stagedManifest, path.join(snapshotsDir, `${snapshot.id}.json`)); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    await placeNewFile(stagedManifest, path.join(snapshotsDir, `${snapshot.id}.json`));
     if (JSON.stringify(await loadManifest(storeDir, snapshot.id)) !== JSON.stringify(snapshot)) throw new Error('Published manifest integrity mismatch');
     await syncDirectory(snapshotsDir);
     let decision: boolean | void = undefined;
