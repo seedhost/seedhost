@@ -29,10 +29,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 });
 console.log('Done (0.1s)! For help, type "help"');
 `;
-async function setup(t, { flags = '' } = {}) {
+async function setup(t, { flags = '', regions = 0 } = {}) {
   const dir = await mkdtemp(path.join(process.env.TMPDIR, 'live-backup-')), source = path.join(dir, 'source');
   await mkdir(path.join(source, 'world/region'), { recursive: true });
   for (const [name, text] of Object.entries({ 'server.cjs': SERVER, flags, 'eula.txt': 'eula=true\n', 'server.properties': 'server-port=0\n', 'plugins.db': 'calm', 'world/level.dat': 'old', 'world/session.lock': 'x', 'world/region/r.0.0.mca': 'chunk 0' })) await writeFile(path.join(source, name), text);
+  for (let i = 1; i <= regions; i++) await writeFile(path.join(source, `world/region/r.${i}.0.mca`), `region ${i}`);
   const app = new SeedHostApplication(path.join(dir, 'app'), await createIdentity(), { groupHandbackCheckMs: 0 });
   await app.open();
   t.after(async () => { await app.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5 }); });
@@ -71,7 +72,8 @@ test('the save message of Minecraft 26 is understood', async (t) => {
 });
 
 test('a world that keeps changing is never saved half-written, and saving is switched back on', async (t) => {
-  const f = await setup(t, { flags: 'never-pauses' });
+  // Enough region files that the server always writes again before the copy is done.
+  const f = await setup(t, { flags: 'never-pauses', regions: 400 });
   await f.start();
   await assert.rejects(f.app.createSnapshot(), /world kept changing/i);
   assert.equal((await f.commands()).at(-1), 'save-on');

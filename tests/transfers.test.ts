@@ -337,7 +337,7 @@ function manifest(files: SnapshotManifest['files'], parentId: string | null = nu
 test('security: file-count, object-byte, and total-byte limits precede object requests',
   { timeout: 30000 }, async (t) => {
     const f = await fixture(t);
-    await rejectMetadata(t, f, helloFrames(f.snapshot, null, { fileCount: 65537 }).slice(0, 1), /file.*count.*limit/i);
+    await rejectMetadata(t, f, helloFrames(f.snapshot, null, { fileCount: 250_001 }).slice(0, 1), /file.*count.*limit/i);
     const two = manifest([{ ...f.snapshot.files[0]!, path: 'a' }, { ...f.snapshot.files[0]!, path: 'b' }]);
     await rejectMetadata(t, f, helloFrames(two, null, { fileCount: 1 }), /file.*count/i);
     const oversized = manifest([{ path: 'huge', size: 16 * 1024 ** 3 + 1, hash: 'a'.repeat(64) }]);
@@ -475,13 +475,25 @@ test('security: invalid manifest paths, hashes, fields, content and ancestry nev
     ]) await rejectMetadata(t, f, frames, /fields|SHA256|unsafe|integrity|metadata|version/i);
   });
 
-test('security: a corrupt existing object is rejected without retransmission or overwrite', { timeout: 15000 }, async (t) => {
+test('a damaged existing object is replaced by a verified copy and kept aside; a transfer that breaks off changes nothing', { timeout: 15000 }, async (t) => {
   const f = await fixture(t);
   await mkdir(path.join(f.incoming, 'objects'), { recursive: true });
   const objectPath = path.join(f.incoming, 'objects', f.snapshot.files[0]!.hash);
   await writeFile(objectPath, Buffer.from([9, 9, 9, 9]));
-  await rejectMetadata(t, f, helloFrames(f.snapshot), /integrity/i);
+  const broken = await receiving(t, f);
+  const socket = await connectPeer(f.sender, f.receiver.fingerprint, broken.peer.host, broken.peer.port);
+  const asked = readFrame(socket);
+  await writeFrames(socket, helloFrames(f.snapshot));
+  assert.equal((await asked).type, 'need', 'the damaged file is asked for again');
+  socket.destroy();
+  assert.ok(await broken.completion);
   assert.deepEqual(await readFile(objectPath), Buffer.from([9, 9, 9, 9]));
+  const session = await receiving(t, f);
+  await transfers.sendSnapshotToPeer(f.sender, session.peer, f.store, f.snapshot.id);
+  assert.equal(await session.completion, undefined);
+  assert.deepEqual(await readSnapshot(f.incoming, f.snapshot.id), f.snapshot);
+  const [kept] = await readdir(path.join(f.incoming, 'damaged'));
+  assert.deepEqual(await readFile(path.join(f.incoming, 'damaged', kept!)), Buffer.from([9, 9, 9, 9]));
 });
 
 test('security: a receiver objects-directory junction cannot redirect writes outside the store', { timeout: 15000 }, async (t) => {

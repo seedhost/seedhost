@@ -60,6 +60,7 @@
     oldAddressKeep: 'Keeping the old address…',
     removeDisbandedCopy: 'Removing the closed group’s copy…',
     'disbandGroup: taking the world back': 'Taking the world back from the always-on PC before disbanding…',
+    liveBackup: 'Backing up the running server…',
     groupHandback: 'Handing the group’s world back so anyone in the group can start it…',
     'groupHandback: handing back': 'Handing the group’s world back so anyone in the group can start it…',
     'startGroup: getting Java ready': 'Getting the right Java for this world…',
@@ -1707,7 +1708,7 @@
     if ($('mirror-backup-now')) { $('mirror-backup-now').hidden = !mirrorDir; $('mirror-backup-now').disabled = policyLocked || !canSnapshot() || !snapshots?.length; }
     if ($('clear-backup-mirror')) { $('clear-backup-mirror').hidden = !mirrorDir; $('clear-backup-mirror').disabled = policyLocked; }
     $('refresh-snapshots').disabled = !bridgeReady || isBusy() || !server || snapshotLoading;
-    $('snapshot-history-status').textContent = snapshotLoading ? 'Loading backups…' : snapshotNotice || (!server ? '' : !isStopped() ? 'Stop the server to restore.' : !sharedEditable() ? groupEditBlocker() ?? 'Only the current host can restore.' : server.modInstallError ? 'Repair the mod install before restoring.' : snapshots?.length ? `${snapshots.length} backup${snapshots.length === 1 ? '' : 's'} · auto-saved on stop${prefs.liveBackups !== false && server.game !== 'rust' ? ' and every 2 hours while running' : ''}.` : 'No backups yet · saved on stop.');
+    $('snapshot-history-status').textContent = snapshotLoading ? 'Loading backups…' : snapshotNotice || (!server ? '' : !isStopped() ? 'Stop the server to restore.' : !sharedEditable() ? groupEditBlocker() ?? 'Only the current host can restore.' : server.modInstallError ? 'Repair the mod install before restoring.' : snapshots?.length ? `${snapshots.length} backup${snapshots.length === 1 ? '' : 's'} · ${prefs.liveBackups !== false && server.game !== 'rust' ? 'saved on stop and every 2 hours' : 'auto-saved on stop'}.` : 'No backups yet · saved on stop.');
     $('snapshot-history-status').dataset.hint = 'A backup is saved automatically each time you stop the server.';
     // Restoring a group's stopped world takes it back, restores it and shares it again.
     for (const button of $('snapshot-list').querySelectorAll('button[data-snapshot]')) button.disabled = !bridgeReady || isBusy() || !server || Boolean(server.modInstallError) || !isStopped() || !sharedEditable() || snapshotLoading || button.dataset.current === 'true';

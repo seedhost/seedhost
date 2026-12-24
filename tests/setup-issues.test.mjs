@@ -38,7 +38,7 @@ test('custom Java argv passes IPC, saves without shell, survives reopen and reac
   t.after(() => reopened.close());
   assert.deepEqual((await reopened.getState()).server.profile.args, expected);
   await reopened.startServer(true);
-  assert.deepEqual((await readFile(path.join(saved.serverDir, 'fixture-argv.txt'), 'utf8')).trimEnd().split(/\r?\n/), expected, 'argv boundaries are preserved, no shell metacharacter expansion');
+  assert.deepEqual((await readFile(path.join(saved.serverDir, 'fixture-argv.txt'), 'utf8')).trimEnd().split(/\r?\n/), ['-Dterminal.jline=false', ...expected], 'argv boundaries are preserved, no shell metacharacter expansion');
   await reopened.stopServer();
 });
 

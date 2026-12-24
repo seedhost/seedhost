@@ -40,7 +40,6 @@ test('application actually runs and gracefully stops its owned process without a
     await app.startServer(true);
     assert.equal((await app.getState()).server.state,'running');
     assert.equal((await app.getState()).server.ownership.state,'hosting');
-    await assert.rejects(app.createSnapshot(),/stop/i);
     await assert.rejects(app.importExisting(source,true),/stop/i);
     app.sendCommand('say integration fixture');
     await app.stopServer();
