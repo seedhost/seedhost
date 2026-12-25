@@ -17,9 +17,11 @@ fs.mkdirSync('logs', { recursive: true });
 fs.writeFileSync('commands.txt', '');
 const timer = setInterval(() => { tick++;
   fs.appendFileSync('logs/latest.log', 'line ' + tick + '\\n');
-  fs.writeFileSync('plugins.db', 'busy ' + tick);
+  if (!flags.includes('slow-writer')) fs.writeFileSync('plugins.db', 'busy ' + tick);
   if (saving || flags.includes('never-pauses')) fs.writeFileSync('world/region/r.0.0.mca', 'chunk ' + tick);
 }, 2);
+// Empties its file and writes it a moment later, over and over.
+if (flags.includes('slow-writer')) setInterval(() => { fs.writeFileSync('plugins.db', ''); setTimeout(() => fs.writeFileSync('plugins.db', 'busy ' + tick), flags.includes('very') ? 250 : 20); }, flags.includes('very') ? 300 : 40);
 readline.createInterface({ input: process.stdin }).on('line', line => {
   fs.appendFileSync('commands.txt', line + '\\n');
   if (line === 'save-off') { saving = false; say('Automatic saving is now disabled'); }
@@ -42,14 +44,16 @@ async function setup(t, { flags = '', regions = 0 } = {}) {
   const id = (await app.getState()).server.id;
   const start = () => app.startServer(true);
   const commands = async () => (await readFile(path.join((await app.getState()).server.serverDir, 'commands.txt'), 'utf8')).trim().split('\n');
-  return { app, dir, id, start, commands };
+  // The server reads its console a moment after a command was sent.
+  const savingIsBackOn = async () => { for (let i = 0; i < 500 && (await commands()).at(-1) !== 'save-on'; i++) await new Promise((r) => setTimeout(r, 10)); return commands(); };
+  return { app, dir, id, start, commands, savingIsBackOn };
 }
 
 test('a running server is backed up without stopping it, and the backup restores', async (t) => {
   const f = await setup(t);
   await f.start();
   await f.app.createSnapshot();
-  assert.deepEqual(await f.commands(), ['save-off', 'save-all flush', 'save-on']);
+  assert.deepEqual(await f.savingIsBackOn(), ['save-off', 'save-all flush', 'save-on']);
   const state = (await f.app.getState()).server;
   assert.equal(state.state, 'running');
   const row = (await f.app.listSnapshots()).find((entry) => entry.live);
@@ -64,6 +68,24 @@ test('a running server is backed up without stopping it, and the backup restores
   assert.deepEqual((await readdir(path.join(serverDir, 'world'))).sort(), ['level.dat', 'region']);
 });
 
+for (const flags of ['slow-writer', 'very slow-writer']) test(`a file caught between being emptied and written again is taken from the last good copy (${flags})`, async (t) => {
+  const f = await setup(t, { flags });
+  await f.start();
+  for (let i = 0; i < 6; i++) {
+    await f.app.createSnapshot();
+    await new Promise((r) => setTimeout(r, 7 * i));
+  }
+  const ids = (await f.app.listSnapshots()).filter((entry) => entry.live).map((entry) => entry.id);
+  assert.ok(ids.length);
+  const { serverDir } = (await f.app.getState()).server;
+  await f.app.stopServer();
+  for (const id of ids) {
+    await f.app.restoreSnapshot(id);
+    const { serverDir: now } = (await f.app.getState()).server;
+    assert.match(await readFile(path.join(now ?? serverDir, 'plugins.db'), 'utf8'), /^(calm|busy \d+)$/);
+  }
+});
+
 test('the save message of Minecraft 26 is understood', async (t) => {
   const f = await setup(t, { flags: '26' });
   await f.start();
@@ -76,7 +98,7 @@ test('a world that keeps changing is never saved half-written, and saving is swi
   const f = await setup(t, { flags: 'never-pauses', regions: 400 });
   await f.start();
   await assert.rejects(f.app.createSnapshot(), /world kept changing/i);
-  assert.equal((await f.commands()).at(-1), 'save-on');
+  assert.equal((await f.savingIsBackOn()).at(-1), 'save-on');
   assert.equal((await f.app.listSnapshots()).some((entry) => entry.live), false);
 });
 
