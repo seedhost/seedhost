@@ -37,3 +37,9 @@ export function inPlainWords(error: unknown): unknown {
   const { code } = error as { code?: unknown };
   return Object.assign(new Error(message, { cause: error }), typeof code === 'string' ? { code } : {});
 }
+
+/** Why the app won't open without the system's own key storage, and what to install. */
+export function keyStoreMissing(platform: string): string {
+  if (platform !== 'linux') return 'Seed Hosting keeps this PC’s keys in the system’s protected storage, which isn’t available right now. Sign out of this PC, sign in again, and reopen Seed Hosting.';
+  return 'Seed Hosting keeps this PC’s keys in the system’s keyring, and this PC has none running.\n\nInstall GNOME Keyring in a terminal:\nUbuntu, Debian or Mint: sudo apt install gnome-keyring\nFedora: sudo dnf install gnome-keyring\nArch: sudo pacman -S gnome-keyring\n\nThen sign out, sign in again, and reopen Seed Hosting. KDE’s KWallet works too.';
+}

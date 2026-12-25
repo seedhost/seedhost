@@ -1887,6 +1887,8 @@
   $('app-notice-dismiss').addEventListener('click', () => {
     dismissedNotice = $('app-notice-text').textContent;
     $('app-notice').hidden = true;
+    // The app keeps a notice until it is dismissed; another one may be waiting behind it.
+    if (dismissedNotice && dismissedNotice === state?.appNotice) void window.seedhost.call('dismissAppNotice', { text: dismissedNotice }).then(() => refresh(), () => undefined);
   });
   function renderAppNotices(blocked) {
     const offer = state?.incomingHandoff;
