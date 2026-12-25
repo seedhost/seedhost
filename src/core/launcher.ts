@@ -141,6 +141,16 @@ export interface ServerProcessProfile {
   rustRcon?: RustRconLaunchConfig;
 }
 
+/** On Linux Rust needs Steam's library. It ships with one, but looks only where an installed Steam would have put it. */
+function rustEnvironment(cwd: string): NodeJS.ProcessEnv {
+  if (process.platform !== 'linux') return process.env;
+  return { ...process.env, LD_LIBRARY_PATH: [`${cwd}/RustDedicated_Data/Plugins/x86_64`, cwd, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') };
+}
+
+/** Rust's log confirmed the save after our quit. It then exits with -1 on Windows and kills itself on Linux. */
+const rustEndedCleanly = (launch: LaunchContext, signal: NodeJS.Signals | null): boolean =>
+  Boolean(launch.rustQuitSaved && !launch.forceRequested && (signal === null || signal === 'SIGKILL'));
+
 interface LaunchContext {
   child?: ChildProcessWithoutNullStreams;
   closed: Promise<void>;
@@ -274,9 +284,9 @@ export class ServerProcess extends EventEmitter {
         cause: launch.consoleError,
       });
     }
-    const rustCleanQuit = Boolean(this.profile.rustRcon && launch.rustQuitSaved && child.signalCode === null);
+    const rustCleanQuit = rustEndedCleanly(launch, child.signalCode);
     if (rustCleanQuit && this.currentState === 'failed') this.setState('offline', launch);
-    if ((child.exitCode !== 0 && !rustCleanQuit) || child.signalCode !== null) {
+    if (!rustCleanQuit && (child.exitCode !== 0 || child.signalCode !== null)) {
       this.setState('failed', launch);
       throw new Error(`Server exited abnormally during graceful stop (code ${child.exitCode}, signal ${child.signalCode}); save completion is unconfirmed.`);
     }
@@ -342,6 +352,7 @@ export class ServerProcess extends EventEmitter {
           shell: false,
           windowsHide: true,
           stdio: 'pipe',
+          env: this.profile.rustRcon ? rustEnvironment(this.profile.cwd) : process.env,
         });
       } catch (error) {
         this.setState('failed', launch);
@@ -371,7 +382,7 @@ export class ServerProcess extends EventEmitter {
       const captureLine = (rawLine: string): void => {
         const line = rconPassword ? sanitizeRustLogLine(rawLine, rconPassword) : rawLine;
         captureStartupLine(line);
-        // A real RustDedicated.exe exits with code -1 on Windows after a clean quit; only its log proves the save.
+        // A real server never exits normally after a clean quit (see rustEndedCleanly); only its log proves the save.
         if (this.profile.rustRcon && launch.stopSent) {
           if (/^Saving complete\s*$/.test(line.trim())) launch.rustSaveSeen = true;
           if (launch.rustSaveSeen && /\[Raknet\] Server Shutting Down \(quit\)/.test(line)) launch.rustQuitSaved = true;
@@ -471,7 +482,7 @@ export class ServerProcess extends EventEmitter {
       child.once('exit', (code, signal) => {
         if (this.launch !== launch) return;
         if (!ready) failStartup(new Error(`Server exited before stdout readiness (code ${code}, signal ${signal})`), false);
-        else if (!launch.forceRequested && (code !== 0 || signal !== null) && !(this.profile.rustRcon && launch.rustQuitSaved && signal === null)) this.setState('failed', launch);
+        else if (!launch.forceRequested && (code !== 0 || signal !== null) && !rustEndedCleanly(launch, signal)) this.setState('failed', launch);
       });
       // Publish 'starting' only after the child and its lifecycle handlers exist, so a synchronous
       // listener can deliver stop/force-stop to the real child instead of racing an empty context.

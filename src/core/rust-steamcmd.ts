@@ -102,6 +102,10 @@ export function steamCmdExecutablePath(steamCmdDir: string, platform: string = p
 function steamCmdFailure({ code, tail }: { code: number | null; tail: string }): Error {
   const raw = `SteamCMD exited with code ${code}${tail ? `: ${tail}` : ''}`;
   const state = /state is (0x[0-9a-f]+) after update job/i.exec(tail)?.[1]?.toLowerCase();
+  // SteamCMD is a 32-bit program. The shell says this when Linux has no 32-bit loader to start it with.
+  if (code === 127 && /linux32\/steamcmd: .*(?:required file not found|No such file or directory)/i.test(tail)) {
+    return new Error('Steam’s downloader needs 32-bit libraries that this PC doesn’t have. Install them in a terminal, then try again. Ubuntu, Debian or Mint: sudo apt install lib32gcc-s1. Fedora: sudo dnf install glibc.i686 libgcc.i686. Arch: sudo pacman -S lib32-gcc-libs.', { cause: new Error(raw) });
+  }
   const why = state === '0x202' || /not enough disk space|disk space/i.test(tail) ? 'There is not enough free space on this drive. Rust needs about 10 GB to download and more while it unpacks. Free up some space, then try again.'
     : state === '0x602' || /disk write failure/i.test(tail) ? 'Steam couldn’t write the Rust files to this drive. The drive may be nearly full or in a format Steam can’t install to (it needs NTFS on Windows, not exFAT or FAT32). Use another drive, then try again.'
       : state || /timed? ?out|no connection|failed to (?:connect|install)/i.test(tail) ? 'Steam couldn’t finish downloading Rust. Check your internet connection and try again: the download continues where it stopped.' : null;

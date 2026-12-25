@@ -9,18 +9,19 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { ServerProcess } from '../dist/src/core/launcher.js';
 
 /** A stand-in that saves only when told to quit, like the real server, and a control connection that can be cut. */
-async function rust(t, { ready = true, stopTimeoutMs = 10_000 } = {}) {
+async function rust(t, { ready = true, stopTimeoutMs = 10_000, end = "process.exit(process.platform === 'win32' ? -1 : 0)", saves = true } = {}) {
   assert.ok(process.env.TMPDIR, 'disposable scratch TMPDIR required');
   const dir = await mkdtemp(path.join(process.env.TMPDIR, 'rust-stop-'));
   await writeFile(path.join(dir, 'server.mjs'), `
     import { existsSync, writeFileSync } from 'node:fs';
+    console.log('libraries ' + (process.env.LD_LIBRARY_PATH ?? ''));
     ${ready ? "console.log('Server startup complete');" : "console.log('Generating map');"}
     const timer = setInterval(() => {
       if (!existsSync('quit')) return;
       clearInterval(timer);
       writeFileSync('saved', 'yes');
-      console.log('Saving complete'); console.log('[Raknet] Server Shutting Down (quit)');
-      setTimeout(() => process.exit(process.platform === 'win32' ? -1 : 0), 50);
+      ${saves ? "console.log('Saving complete');" : ''} console.log('[Raknet] Server Shutting Down (quit)');
+      setTimeout(() => ${end}, 50);
     }, 20);
   `);
   const link = { up: true, commands: [], onCommand: () => undefined, sockets: new Set() };
@@ -53,7 +54,7 @@ async function rust(t, { ready = true, stopTimeoutMs = 10_000 } = {}) {
   server.on('line', line => lines.push(line));
   t.after(async () => { await server.forceStop().catch(() => undefined); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   const until = async (what, check) => { for (let i = 0; i < 400; i++) { if (check()) return; await sleep(25); } assert.fail('never happened: ' + what); };
-  return { server, link, lines, until, saved: () => existsSync(path.join(dir, 'saved')) };
+  return { server, link, lines, until, dir, saved: () => existsSync(path.join(dir, 'saved')) };
 }
 
 test('Stop with the control connection down waits for it, then saves', { timeout: 60_000 }, async t => {
@@ -121,4 +122,33 @@ test('a server that never finished starting has nothing to save and stops at onc
   await server.stop().catch(() => undefined);
   await starting;
   assert.equal(server.pid, undefined);
+});
+
+// Linux: after a clean quit the real server ends itself with SIGKILL, and it needs Steam's library from its own folder.
+const linux = { skip: process.platform !== 'linux' && 'Linux only', timeout: 60_000 };
+test('Linux: a server that saved and then killed itself stopped cleanly', linux, async t => {
+  const { server, until, saved } = await rust(t, { end: "process.kill(process.pid, 'SIGKILL')" });
+  await server.start();
+  await until('connected', () => server.rcon?.isConnected);
+  await server.stop();
+  assert.equal(saved(), true);
+  assert.equal(server.state, 'offline');
+});
+
+test('Linux: a server killed without saying it saved did not stop cleanly', linux, async t => {
+  const { server, until } = await rust(t, { end: "process.kill(process.pid, 'SIGKILL')", saves: false });
+  await server.start();
+  await until('connected', () => server.rcon?.isConnected);
+  await assert.rejects(server.stop(), /unconfirmed/);
+  assert.equal(server.state, 'failed');
+});
+
+test('Linux: Rust finds the Steam library it ships with, on a PC without Steam', linux, async t => {
+  const { server, lines, until, dir } = await rust(t);
+  await server.start();
+  await until('said', () => lines.some(line => line.startsWith('libraries ')));
+  const folders = lines.find(line => line.startsWith('libraries ')).slice(10).split(':');
+  assert.ok(folders.includes(path.join(dir, 'RustDedicated_Data/Plugins/x86_64')));
+  await until('connected', () => server.rcon?.isConnected);
+  await server.stop();
 });
