@@ -272,9 +272,12 @@ export class RustWebRconClient extends EventEmitter {
     return this.command('server.save');
   }
 
-  async quit(): Promise<void> {
+  /** Save, then quit. Returns whether the quit went out: false means the connection was gone before it. */
+  async quit(): Promise<boolean> {
     try { await this.command('server.save', 10_000); } catch { /* proceed to quit even if save reply races */ }
+    if (!this.isConnected) return false;
     try { await this.command('quit', 4_000); } catch { /* socket closes during quit */ }
+    return true;
   }
 
   async say(message: string): Promise<string> {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Rust servers:** Stop no longer ends a Rust server unsaved on Windows when Seed Hosting has lost its connection to the server’s console. It reconnects, saves and then stops. If it can’t reconnect, the server keeps running and Seed Hosting tells you.
+
 ## 1.1.4
 
 Stable release for Windows and Linux x64. Both portable builds are unsigned. This update is about not losing progress and about friends being able to host. Everyone in a hosting group should update, including the PC that keeps the group online.

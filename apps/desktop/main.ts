@@ -294,8 +294,8 @@ function windowState(){
 }
 async function confirm(message:string,detail:string,action='Continue'):Promise<boolean>{return (await dialog.showMessageBox(window,{type:'question',message,detail,buttons:['Cancel',action],defaultId:0,cancelId:0,noLink:true})).response===1;}
 async function confirmForceStop(serverId:string,attemptId:string):Promise<boolean>{
-  if(!await confirm('Force stop the stuck Minecraft server?',
-    'Java did not finish shutting down. Recent changes may be lost. SeedHost will retain the current files and last verified backup, but will not publish this as a clean save. Choose Cancel to keep waiting.', 'Force stop'))return false;
+  if(!await confirm('Force stop the stuck server?',
+    'The server did not finish shutting down. Recent changes may be lost. SeedHost will retain the current files and last verified backup, but will not publish this as a clean save. Choose Cancel to keep waiting.', 'Force stop'))return false;
   await backend.forceStopServer(serverId,attemptId);
   publicAddress?.invalidateVerification(serverId);
   return true;

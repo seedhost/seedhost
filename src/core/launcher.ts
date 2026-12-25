@@ -148,6 +148,11 @@ interface LaunchContext {
   /** Rust confirmed its final save after our quit ("Saving complete" then "Server Shutting Down (quit)"). */
   rustQuitSaved?: boolean;
   rustSaveSeen?: boolean;
+  /** Rust finished starting, so there is a running world to save. */
+  ready?: boolean;
+  /** Our quit went out to Rust's console at least once. */
+  rustQuitSent?: boolean;
+  rustQuitting?: Promise<void>;
   shutdownError?: string;
   forceRequested: boolean;
   consoleError?: Error;
@@ -252,17 +257,17 @@ export class ServerProcess extends EventEmitter {
     if (!launch.stopSent && !launch.forceRequested) {
       launch.stopSent = true;
       if (this.profile.rustRcon) {
-        if (launch.rcon?.isConnected) {
-          await launch.rcon.quit().catch(() => undefined);
-        } else {
-          try { child.kill('SIGINT'); } catch { /* fallback below */ }
-        }
+        if (launch.rcon?.isConnected) await this.quitRust(launch);
+        // Windows has no gentle signal: this ends the process at once. Only a server that never came up may get it.
+        else if (!launch.ready) { try { child.kill('SIGINT'); } catch { /* fallback below */ } }
+        else this.emit('line', 'Rust’s console isn’t connected, so the server can’t be told to save yet. Trying to reconnect. It keeps running until it has saved.');
       } else {
         child.stdin.write('stop\n');
       }
     }
-    await waitForClose(launch.closed, this.profile.stopTimeoutMs ?? 30_000, () =>
-      `${launch.shutdownError ? 'Minecraft reported an error during shutdown. ' : ''}Graceful stop timed out; child is still owned. Explicit force-stop risks data loss.`);
+    await waitForClose(launch.closed, this.profile.stopTimeoutMs ?? 30_000, () => this.profile.rustRcon && !launch.rustQuitSent
+      ? 'The Rust server is still running: its console can’t be reached, so it can’t be told to save. Seed Hosting keeps trying and stops it once it has saved. Force stop loses everything since its last save.'
+      : `${launch.shutdownError ? 'Minecraft reported an error during shutdown. ' : ''}Graceful stop timed out; child is still owned. Explicit force-stop risks data loss.`);
     if (launch.consoleError) {
       this.setState('failed', launch);
       throw new Error(`Server console write failed during graceful stop: ${launch.consoleError.message}; save completion is unconfirmed.`, {
@@ -279,6 +284,13 @@ export class ServerProcess extends EventEmitter {
       this.setState('failed', launch);
       throw new Error(`${launch.shutdownError ?? 'Server was force-stopped'}; save completion is unconfirmed.`);
     }
+  }
+
+  /** Tell Rust to save and quit. A connection can be lost on the way, so every new one during Stop calls this again. */
+  private quitRust(launch: LaunchContext): Promise<void> {
+    return launch.rustQuitting ??= (async () => {
+      if (launch.rcon && await launch.rcon.quit()) launch.rustQuitSent = true;
+    })().catch(() => undefined).finally(() => { launch.rustQuitting = undefined; });
   }
 
   async forceStop(): Promise<void> {
@@ -373,6 +385,7 @@ export class ServerProcess extends EventEmitter {
       const markReady = (): void => {
         if (this.launch !== launch || ready || startupError || this.currentState !== 'starting') return;
         ready = true;
+        launch.ready = true;
         clearTimeout(readinessTimer);
         this.setState('running', launch);
         resolve();
@@ -504,6 +517,7 @@ export class ServerProcess extends EventEmitter {
             if (!ready && this.launch === launch && this.currentState === 'starting') {
               await rconClient.status().then(() => markReady()).catch(() => undefined);
             }
+            if (launch.stopSent && !launch.rustQuitSaved) await this.quitRust(launch);
           }).catch(() => undefined).finally(() => { connecting = false; });
         };
         tryConnectRcon();

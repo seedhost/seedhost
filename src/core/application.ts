@@ -5379,7 +5379,7 @@ export class SeedHostApplication {
             this.failedStop = undefined;
             this.closeGroupHostSession();
             void this.closeGameGateway();
-            this.log('Java finished stopping after the stop timeout. Its save was not verified: press Confirm stopped & recover to check it and take a fresh backup.', server.id);
+            this.log('The server finished stopping after the stop timeout. Its save was not verified: press Confirm stopped & recover to check it and take a fresh backup.', server.id);
             this.emitStateEvent();
             return;
           }
@@ -5630,7 +5630,7 @@ export class SeedHostApplication {
         if (process.pid !== undefined) throw new Error('The owned Java process is still running.');
         this.failedStop = undefined;
         this.closeGroupHostSession();
-        this.log('Java process force-stopped. Save unverified; existing world files and last verified backup were retained. No group ownership was released.');
+        this.log('Server force-stopped. Save unverified; existing world files and last verified backup were retained. No group ownership was released.');
       } finally { this.controlledProcess = undefined; }
     });
   }
@@ -5708,7 +5708,7 @@ export class SeedHostApplication {
         await this.timed('tidying old backups', () => this.retainCompletedBackup(server));
         return;
       }
-      if (this.stopRecovery(server.id)) throw new Error('Graceful shutdown did not finish. Wait for Java to exit or use the explicit Force stop action.');
+      if (this.stopRecovery(server.id)) throw new Error('Graceful shutdown did not finish. Wait for the server to close, or use Force stop.');
       await this.timed('public address', () => this.closeGameGateway());
       const process = this.process;
       this.controlledProcess = process;
