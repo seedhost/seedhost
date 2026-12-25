@@ -188,6 +188,8 @@ function isConnectionProblem(error: unknown): boolean {
 /** A session this PC played while its group had already gone on without it, kept as a backup. */
 const APART_BACKUP = 'Played here without the group';
 const GROUP_WENT_ON = 'GROUP_WENT_ON';
+/** A second copy of state.json, written after every change. */
+const LAST_GOOD_STATE = 'state.last-good.json';
 const groupWentOnError = (kept: boolean): Error => Object.assign(new Error(kept
   ? `The server stopped. The group went on without this PC while it was out of contact, so what was played here could not be shared. It is kept as a backup, “${APART_BACKUP}”, in Backups. Press Start to play the group’s newest copy.`
   : 'The group went on without this PC and has a newer copy of this world, so there is nothing to give back. Press Start to play the group’s newest copy.'), { code: GROUP_WENT_ON });
@@ -546,6 +548,8 @@ export class SeedHostApplication {
   private readonly tickHealth = new TickHealthTracker();
   private readonly livePlayersByServer = new Map<string, Map<string, { name: string; id?: string }>>();
   private readonly recentUuidByServer = new Map<string, Map<string, string>>();
+  /** Whether this run opened with the library file's copy because the file itself was damaged. */
+  openedFromCopy = false;
   private kindCache: { stamp: string; loader: string | null; gameVersion: string | null } | null = null;
   private readonly overviewCache = new Map<string, { at: number; worldBytes: number | null; loaderVersion: string | null }>();
   private readonly crashRestartTimes = new Map<string, number[]>();
@@ -593,11 +597,22 @@ export class SeedHostApplication {
     let legacyState = false;
     try { text = await readFile(path.join(this.root, 'state.json'), 'utf8'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    if (text !== undefined) {
-      let value: unknown;
-      try { value = JSON.parse(text); } catch { throw new Error('Invalid saved application state: state.json is not valid JSON. The file was left unchanged.'); }
+    let value: unknown;
+    try { if (text !== undefined) value = JSON.parse(text); } catch { /* Damaged: see below. */ }
+    this.openedFromCopy = false;
+    if (value === undefined) {
+      // A full or failing drive can leave the library file empty, cut short or gone. The copy holds the same content.
+      const copy = await readFile(path.join(this.root, LAST_GOOD_STATE), 'utf8').then((raw) => { const parsed: unknown = JSON.parse(raw); parseSavedState(parsed); return parsed; }).catch(() => undefined);
+      if (copy === undefined && text !== undefined) throw new Error('Invalid saved application state: state.json is not valid JSON. The file was left unchanged.');
+      if (copy !== undefined) {
+        if (text !== undefined) await rename(path.join(this.root, 'state.json'), path.join(this.root, `state.json.damaged-${Date.now()}`)).catch(() => undefined);
+        value = copy; this.openedFromCopy = true;
+      }
+    }
+    if (value !== undefined) {
       this.saved = parseSavedState(value);
       legacyState = (value as { version: number }).version === 1;
+      if (this.openedFromCopy) { await this.persist(); this.log('The library file was damaged, so its last good copy was used. All worlds and backups are where they were.'); }
     }
     try { this.hostingPrefs = await readHostingPrefs(this.root); }
     catch (error) { this.hostingPrefs = defaultHostingPrefs(); this.log('Hosting preferences unreadable; defaults loaded: ' + String((error as Error).message).slice(0, 200)); }
@@ -2230,6 +2245,10 @@ export class SeedHostApplication {
     try { await renameRetryingWindowsLock(temporary, file); }
     finally { await rm(temporary, { force: true }); }
     await syncDirectory(this.root);
+    // The same content once more, for open() when a drive problem damages the file above. Never worth failing over.
+    const copy = path.join(this.root, LAST_GOOD_STATE), next = `${copy}.${randomUUID()}.tmp`;
+    try { await writeFile(next, JSON.stringify(this.saved), { mode: 0o600 }); await renameRetryingWindowsLock(next, copy); }
+    catch { await rm(next, { force: true }).catch(() => undefined); }
   }
 
   private async fenceUnexpectedExit(): Promise<void> {
@@ -2555,7 +2574,7 @@ export class SeedHostApplication {
   /** Remove the backup of an import that never reached the library (the app was closed or it failed half-way). */
   private async sweepUnfinishedImports(): Promise<void> {
     const managed = path.join(this.root, 'managed'), notes = await importNotes(managed);
-    if (!notes.length || this.saved.activation) return;
+    if (!notes.length || this.saved.activation || this.openedFromCopy) return;
     const store = sharedDefaultStore(this.root), manifests = await loadStoreManifests(store), used = new Set<string>();
     for (const entry of this.saved.servers) {
       if (!samePath(entry.storeDir, store)) continue;

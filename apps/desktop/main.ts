@@ -596,6 +596,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         openBrowser:async (url,onClosed)=>showPlayitApproval(url,{onClosed}),closeBrowser:url=>closePlayitApproval(url),trace:traceApproval,
         log:line=>console.log(line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300))}});
       await backend.open();
+      if(backend.openedFromCopy)appNotice='The file with your server list was damaged, so Seed Hosting used its last good copy. Your worlds and backups were not touched. Check that this drive is healthy and has free space.';
       // Micro-batch high-rate console/state push events (~32ms) so the UI renders live without IPC flooding.
       let pendingEvents:unknown[]=[];let flushTimer:ReturnType<typeof setTimeout>|undefined;
       backend.onEvent(ev=>{
