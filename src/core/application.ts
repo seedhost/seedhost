@@ -104,6 +104,7 @@ import { describeBlockingIssues } from './mod-preflight.js';
 import { readTextTail } from './fabric-loader.js';
 import { defaultServerMemoryMiB, resolveGroupLaunch } from './group-launch.js';
 import { detectServer, extractZip, findServerRoot, type DetectedServer, type ZipLimits } from './server-zip.js';
+import { copyClosedWorld, copyServerSideMods, type WorldHandoff } from './world-handoff.js';
 import { mirrorSnapshotToFolder, validateMirrorDir, type MirrorResult } from './backup-mirror.js';
 import { buildOperatorPlayerCommand, buildRoutinePlayerCommand, editOfflineOperatorList, editOfflinePlayerList, isOperatorPlayerAction, isRoutinePlayerAction, parsePlayerLogLine, readServerPlayerLists, requiresPlayerName, sanitizePlayerReason } from './player-admin.js';
 import { TICK_PROBE_COMMANDS, TickHealthTracker, isTickProbeLine, type TickHealthSample } from './tick-health.js';
@@ -4473,6 +4474,65 @@ export class SeedHostApplication {
         throw error;
       } finally {
         this.zipImport = null;
+        this.emitStateEvent();
+      }
+    });
+  }
+
+  /**
+   * Turn a singleplayer world the SeedHost mod handed over into a server: official Fabric server files for the same
+   * Minecraft version, a copy of the world, and the mods a server can load. The save itself is only read, and has to
+   * be closed in Minecraft. A failure leaves no server behind.
+   */
+  async importSingleplayerWorld(world: WorldHandoff, input: { name: string; eulaAccepted: boolean; memoryMiB?: number }): Promise<{ serverId: string; loader: string; gameVersion: string; mods: number; clientOnlyMods: number; missingMods: string[] }> {
+    this.assertStopped();
+    const captured = this.importInput(input);
+    if (!captured.eulaAccepted) throw new Error('Accept the Minecraft EULA to import this world.');
+    return this.operation('importSingleplayerWorld', async () => {
+      this.assertCapacity(1);
+      const staging = await mkdtemp(path.join(this.root, 'zip-import-'));
+      let imported: { serverDir: string; storeDir: string } | null = null, ledgerFile: string | null = null, added = false;
+      this.zipImport = { phase: 'checking', doneBytes: 0, totalBytes: 0, doneFiles: 0, totalFiles: 0 };
+      this.emitStateEvent();
+      try {
+        // The world comes first: one that is still open is refused before anything is downloaded.
+        const worldCopy = path.join(staging, 'world');
+        await copyClosedWorld(world.worldDir, worldCopy);
+        this.reportZipImport({ phase: 'java' });
+        const memoryMiB = defaultServerMemoryMiB({ loader: world.loader, mods: world.mods.length }, systemMemoryMiB(), captured.memoryMiB);
+        const prepared = await (this.options.serverSetup ?? new ServerSetupClient()).prepare(staging, {
+          name: 'singleplayer-world', loader: world.loader, gameVersion: world.gameVersion, javaExecutable: '', memoryMiB, eulaAccepted: true,
+        }, { runtimeRoot: path.join(this.root, 'runtimes') });
+        this.reportZipImport({ phase: 'copying' });
+        const dir = prepared.sourceDir;
+        await prepared.assertSource();
+        await rename(worldCopy, path.join(dir, 'world'));
+        const mods = await copyServerSideMods(world.mods, path.join(dir, 'mods'));
+        const serverId = newServerId();
+        // The world keeps the rules it was played with; a server otherwise starts every world as Survival, Easy.
+        await writeFile(path.join(dir, 'server.properties'), propertiesForVersion(newServerProperties('', {
+          ...(world.gameMode ? { gamemode: world.gameMode } : {}), ...(world.difficulty ? { difficulty: world.difficulty } : {}), ...(world.hardcore ? { hardcore: true } : {}),
+        }), world.gameVersion), 'utf8');
+        const detected = { loader: 'fabric' as const, gameVersion: world.gameVersion, args: [], mods: mods.copied };
+        await this.prepareImportedFiles(dir, detected, serverId, true);
+        const result = await importServer(dir, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
+        imported = result;
+        ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
+        await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(result.snapshot.id);
+        this.addServer({
+          id: serverId, name: captured.name, serverDir: result.serverDir, storeDir: result.storeDir, snapshotId: result.snapshot.id,
+          profile: validateLaunchProfile(prepared.profile), ledgerFile, group: null,
+        });
+        added = true;
+        await this.persist();
+        this.log(`Brought “${captured.name}” over from singleplayer (Fabric ${world.gameVersion}, ${mods.copied} mod${mods.copied === 1 ? '' : 's'}). The singleplayer world was not changed.`, serverId);
+        return { serverId, loader: world.loader, gameVersion: world.gameVersion, mods: mods.copied, clientOnlyMods: mods.clientOnly.length, missingMods: mods.missing };
+      } catch (error) {
+        await this.undoImport(imported?.serverDir ?? null, ledgerFile, added);
+        throw error;
+      } finally {
+        this.zipImport = null;
+        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
         this.emitStateEvent();
       }
     });

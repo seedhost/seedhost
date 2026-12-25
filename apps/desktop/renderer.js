@@ -27,7 +27,7 @@
     importServer: 'Choosing / copying your server…', createSnapshot: 'Saving a backup…',
     chooseServerImport: 'Opening the server picker…',
     chooseServerZip: 'Opening the server .zip…', importServerZip: 'Importing the server .zip…',
-    chooseServerFolder: 'Opening the server folder…', importServerFolder: 'Importing the server folder…', clearConsole: 'Clearing the console…', getPlayerHead: 'Loading player skin…',
+    chooseServerFolder: 'Opening the server folder…', importServerFolder: 'Importing the server folder…', importSingleplayerWorld: 'Bringing your world over…', clearConsole: 'Clearing the console…', getPlayerHead: 'Loading player skin…',
     saveProfile: 'Saving launch settings…', startGroup: 'Syncing the latest stopped server, acquiring exclusive hosting and starting…', startServer: 'Syncing / acquiring / starting server…', stopServer: 'Stopping server, saving and publishing the latest world…',
     createServer: 'Setting up your world — downloading and checking the official files (and Java, if needed)… this can take a few minutes.', saveOnboarding: 'Saving…',
     createRustServer: 'Setting up Rust server via Steam…',
@@ -198,7 +198,7 @@
   // Electron wraps main-process errors as "Error invoking remote method 'seedhost:call': Error: <reason>"; show the reason.
   const errorMessage = (error) => (typeof error?.message === 'string' ? error.message : String(error)).replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '');
   const ACTION_FAILURES = {
-    createServer: 'Couldn’t create the server', importServer: 'Couldn’t import the server', importServerZip: 'Couldn’t import the server .zip', importServerFolder: 'Couldn’t import the server', startServer: 'Couldn’t start the server',
+    createServer: 'Couldn’t create the server', importServer: 'Couldn’t import the server', importServerZip: 'Couldn’t import the server .zip', importServerFolder: 'Couldn’t import the server', importSingleplayerWorld: 'Couldn’t bring the world over', startServer: 'Couldn’t start the server',
     forceStopServer: 'Couldn’t confirm the server stopped', stopServer: 'Couldn’t stop the server', createSnapshot: 'Couldn’t save a backup', restoreSnapshot: 'Couldn’t restore the backup',
     saveProfile: 'Couldn’t save the launch settings', configureSimpleProfile: 'Couldn’t save Java and memory', pickJava: 'Couldn’t use that Java',
     saveSettings: 'Couldn’t save your settings', saveRelay: 'Couldn’t save the relay', addPeer: 'Couldn’t save the trusted peer',
@@ -923,7 +923,7 @@
   const ZIP_PHASES = { extracting: 'Unzipping…', checking: 'Checking the server…', java: 'Getting Java ready…', copying: 'Setting up the world…' };
   // "my_old-server.zip" → "my old server": the file or folder name, minus the extension and separators.
   const importDefaultName = (filename) => String(filename || '').replace(/\.zip$/i, '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/_+/g, ' ').replace(/(\w)-(?=\w)/g, '$1 ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Imported server';
-  const importKind = () => zipChoice?.kind === 'folder' ? 'folder' : 'zip';
+  const importKind = () => ['folder', 'world'].includes(zipChoice?.kind) ? zipChoice.kind : 'zip';
   function renderZipImport() {
     if (!$('zip-import-dialog')) return;
     const progress = state?.zipImport;
@@ -931,7 +931,7 @@
     $('import-details').hidden = !chosen;
     $('zip-import-progress').hidden = !zipImporting;
     if (zipImporting) {
-      const phase = progress?.phase || (importKind() === 'folder' ? 'checking' : 'extracting');
+      const phase = progress?.phase || (importKind() === 'zip' ? 'extracting' : 'checking');
       const pct = phase === 'extracting' && progress?.totalBytes ? Math.min(100, Math.floor(progress.doneBytes / progress.totalBytes * 100)) : phase === 'extracting' ? 0 : 100;
       if ($('zip-import-phase').textContent !== ZIP_PHASES[phase]) $('zip-import-phase').textContent = ZIP_PHASES[phase] || 'Importing…';
       $('zip-import-percent').textContent = phase === 'extracting' ? `${pct}%` : '';
@@ -969,13 +969,38 @@
     $('zip-import-kind').setAttribute('href', kind === 'folder' ? '#i-folder' : '#i-import');
     $('zip-import-size').textContent = Number.isFinite(picked.bytes) ? formatBytes(picked.bytes) : '';
     $('zip-import-name').value = importDefaultName(picked.filename);
+    openImportDialog();
+  }
+  function openImportDialog() {
+    $('zip-import-title').textContent = importKind() === 'world' ? 'Bring your world over' : 'Import a server';
     $('zip-import-error').hidden = true; $('zip-import-error').textContent = '';
     renderZipImport();
     if (!$('zip-import-dialog').open) $('zip-import-dialog').showModal();
     $('zip-import-name').focus(); $('zip-import-name').select();
   }
+  /** A singleplayer world the SeedHost mod handed over from inside Minecraft: same dialog, nothing to pick. */
+  let handoffChecking = false;
+  async function checkWorldHandoff() {
+    if (handoffChecking || !importAllowed() || $('zip-import-dialog').open) return;
+    handoffChecking = true;
+    try {
+      const world = await window.seedhost.call('pendingWorldHandoff');
+      if (!world || typeof world.token !== 'string') return;
+      if (world.error) { showError(world.error); window.seedToast?.(world.error, 'error'); return; }
+      if ($('setup-dialog').open && !closeSetup()) return;
+      zipChoice = { token: world.token, kind: 'world' };
+      $('zip-import-file').textContent = `Minecraft ${world.gameVersion} singleplayer world`;
+      $('zip-import-kind').setAttribute('href', '#i-folder');
+      $('zip-import-size').textContent = '';
+      $('zip-import-name').value = String(world.name || 'My world').slice(0, 100);
+      openImportDialog();
+    } catch { /* an older bridge without the method */ }
+    finally { handoffChecking = false; }
+  }
+  window.addEventListener('focus', () => void checkWorldHandoff()); // One that arrived while something else was running.
   function closeZipImport() {
     if (zipImporting) return;
+    if (importKind() === 'world' && zipChoice) void window.seedhost.call('dismissWorldHandoff', { token: zipChoice.token }).catch(() => undefined);
     zipChoice = null;
     if ($('zip-import-dialog').open) $('zip-import-dialog').close();
   }
@@ -983,11 +1008,11 @@
     if (!zipChoice || zipImporting || $('zip-import-go').disabled) return;
     const name = $('zip-import-name').value.trim();
     if (!name) { $('zip-import-name').focus(); return; }
-    const folder = importKind() === 'folder';
+    const method = { folder: 'importServerFolder', world: 'importSingleplayerWorld', zip: 'importServerZip' }[importKind()];
     zipImporting = true; $('zip-import-error').hidden = true; renderZipImport();
     try {
       // The dialog shows its own progress, so the app-wide activity line isn't repeated inside it.
-      const result = await window.seedhost.call(folder ? 'importServerFolder' : 'importServerZip', { token: zipChoice.token, name, eulaAccepted: true });
+      const result = await window.seedhost.call(method, { token: zipChoice.token, name, eulaAccepted: true });
       zipChoice = null;
       if (refreshInFlight) await refreshInFlight;
       await refresh();
@@ -4481,6 +4506,7 @@
       if (msg.type === 'update' && msg.status) { updateInfo = msg.status; renderUpdates(); return; }
       if (msg.type === 'updated' && typeof msg.version === 'string' && msg.version) { window.seedToast?.(`Updated to Seed Hosting v${msg.version}`, 'success'); return; }
       if (msg.type === 'open-friends') { openFriendsDestination(msg.destination === 'hosting' ? 'hosting' : 'friends'); return; }
+      if (msg.type === 'world-handoff') { void checkWorldHandoff(); return; }
       if (msg.type === 'group-invite-link' && msg.invite) { window.seedAccounts?.presentGroupInvite?.(msg.invite); return; }
       if (msg.type === 'keep-online-requests' && Array.isArray(msg.requests)) { keepOnlineRequestsList = msg.requests; renderKeepOnlineBannerAndBadges(); return; }
       // The main process found an important event itself (someone started or stopped hosting a group world).
@@ -4653,6 +4679,7 @@
       $('splash').classList.add('is-leaving');
       document.body.classList.remove('is-splashing');
       setTimeout(() => { $('splash').hidden = true; }, reduced ? 0 : 260);
+      void checkWorldHandoff(); // The mod's link may be what started the app.
     }, reduced ? 0 : Math.max(0, 920 - (performance.now() - splashStarted)));
   }
   setTimeout(dismissSplash, 6000);

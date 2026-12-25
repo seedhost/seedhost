@@ -5,6 +5,8 @@ export const PACKAGE_IGNORE = [
   /^\/\.github(?:\/|$)/,
   /^\/\.test-data(?:\/|$)/,
   /^\/packaging(?:\/|$)/,
+  // The Minecraft mod is published on its own.
+  /^\/minecraft-mod(?:\/|$)/,
   /^\/release(?:\/|$)/,
   /^\/SeedHost-win32-x64(?:\/|$)/i,
   /^\/tests(?:\/|$)/,
@@ -25,5 +27,5 @@ export const PACKAGE_IGNORE = [
 export const PACKAGE_MUST_NOT_CONTAIN = [
   '.env', '.premium.test.env', '.premium.live.env', 'premium.env',
   '.test-data', 'identity.json', 'state.json', 'node_modules/playwright', 'node_modules/electron',
-  'docs', 'tsconfig.json', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'dist/apps/desktop/main.js.map',
+  'docs', 'minecraft-mod', 'tsconfig.json', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'dist/apps/desktop/main.js.map',
 ];

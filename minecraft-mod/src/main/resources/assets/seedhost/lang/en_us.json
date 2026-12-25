@@ -1,0 +1,16 @@
+{
+	"seedhost.button": "Keep going with friends...",
+	"seedhost.button.tooltip": "Copy this world into SeedHost, so friends can join and take turns hosting it.",
+	"seedhost.share.title": "Keep going with friends",
+	"seedhost.share.message": "Minecraft will save \"%s\" and return to the title screen. SeedHost then makes a copy your friends can join and take turns hosting.\n\nYour singleplayer world stays as it is.",
+	"seedhost.share.yes": "Save and open SeedHost",
+	"seedhost.missing.title": "This needs the SeedHost app",
+	"seedhost.missing.message": "SeedHost is a free, open-source desktop app for Windows and Linux. It runs the server on your own PC.\n\nInstall it, open it once, then press this button again.",
+	"seedhost.outdated.title": "Update SeedHost first",
+	"seedhost.outdated.message": "Your SeedHost app is too old to open worlds from Minecraft. Update it, open it once, then press this button again.",
+	"seedhost.get": "Open seedhost.org",
+	"seedhost.failed.title": "The world wasn't handed over",
+	"seedhost.failed.message": "Your singleplayer world is saved and safe. %s",
+	"seedhost.failed.write": "SeedHost's folder couldn't be written to.",
+	"seedhost.failed.open": "SeedHost couldn't be opened. Open it yourself, then press the button again."
+}

@@ -18,6 +18,7 @@ import { validateCall } from '../../src/core/ipc-policy.js';
 import { buildIssueReportUrl, type IssueReportInput } from '../../src/core/issue-report.js';
 import { decodeInvite, previewInvite } from '../../src/core/invites.js';
 import { extractProtocolUrlFromArgv, parseGroupJoinLink, parsePremiumReturnDeepLink, type GroupJoinLinkPreview } from '../../src/core/deep-link.js';
+import { HANDOFF_FOLDER, forgetWorldHandoff, parseWorldHandoffLink, readWorldHandoff } from '../../src/core/world-handoff.js';
 import { applicationMenuTemplate } from './menu.js';
 import { ServerSetupClient, discoverJava, probeJava, type CreateServerInput, type ServerLoader } from '../../src/core/server-setup.js';
 import type { SimpleProfileInput } from '../../src/core/java-arguments.js';
@@ -218,6 +219,17 @@ function captureGroupDeepLink(rawUrl: string | null | undefined): boolean {
   }
   return true;
 }
+/** The singleplayer world the SeedHost mod last handed over, until it is imported or dismissed. */
+let queuedWorldHandoff: string | null = null;
+async function worldHandoffView(token: string): Promise<{ token: string; name: string; gameVersion: string; mods: number } | { token: string; error: string }> {
+  try {
+    const world = await readWorldHandoff(handoffDir, token);
+    return { token, name: world.worldName, gameVersion: world.gameVersion, mods: world.mods.length };
+  } catch (error) {
+    if (queuedWorldHandoff === token) queuedWorldHandoff = null;
+    return { token, error: String((error as Error).message).slice(0, 300) };
+  }
+}
 function captureProtocolDeepLink(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   const premiumReturn = parsePremiumReturnDeepLink(rawUrl);
@@ -227,6 +239,13 @@ function captureProtocolDeepLink(rawUrl: string | null | undefined): boolean {
     }
     return true;
   }
+  const handoff = parseWorldHandoffLink(rawUrl);
+  if (handoff) {
+    queuedWorldHandoff = handoff;
+    // The window may still be opening; then the page asks for it with pendingWorldHandoff.
+    if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('seedhost:event', { type: 'world-handoff' });
+    return true;
+  }
   return captureGroupDeepLink(rawUrl);
 }
 captureProtocolDeepLink(extractProtocolUrlFromArgv(process.argv));
@@ -234,6 +253,8 @@ const defaultRoot=path.join(app.getPath('appData'),'SeedHost');
 const movedRoot=profileArgument?null:readDataLocationSync(defaultRoot);
 const root=profileArgument?path.resolve(profileArgument.slice('--profile-root='.length)):(movedRoot??defaultRoot);
 app.setPath('userData',root);
+// The mod can't know that the app's data was moved, so requests always arrive in the default folder.
+const handoffDir=path.join(profileArgument?root:defaultRoot,HANDOFF_FOLDER);
 function acquireSingleInstanceAfterUpdate():boolean{
   if(!restartedAfterUpdate)return false;
   // Right after an in-app update swap, the exiting instance's OS lock may still be releasing.
@@ -379,6 +400,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
   app.whenReady().then(async()=>{
     // Register the seedhost:// protocol only for packaged non-test profiles so dev/test runs never mutate OS registry.
     if(app.isPackaged&&!profileArgument){try{app.setAsDefaultProtocolClient('seedhost');}catch{/* best-effort protocol registration */}}
+    // Tells the SeedHost mod that this app understands its links: an older app would open and do nothing.
+    if(app.isPackaged||profileArgument)try{mkdirSync(handoffDir,{recursive:true});writeFileSync(path.join(handoffDir,'app.json'),JSON.stringify({format:1,version:app.getVersion()}),'utf8');void forgetWorldHandoff(handoffDir,null);}catch{/* the mod then asks for an update */}
     if(!safeStorage.isEncryptionAvailable())throw new Error('OS protected key storage (Windows DPAPI, macOS Keychain, or a Linux Secret Service) is unavailable. Refusing to store an unencrypted identity.');
     let publicSelectionEpoch=0;
     const selectionEpochNow=()=>publicSelectionEpoch;
@@ -1418,6 +1441,29 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(pickedServerFolders.size>=16){const oldest=pickedServerFolders.keys().next().value;if(oldest)pickedServerFolders.delete(oldest);}
           pickedServerFolders.set(token,folder);
           return {token,filename:path.basename(folder),kind:'folder'};
+        }
+        case 'pendingWorldHandoff':return queuedWorldHandoff?worldHandoffView(queuedWorldHandoff):null;
+        case 'dismissWorldHandoff':
+          if(queuedWorldHandoff===p.token)queuedWorldHandoff=null;
+          await forgetWorldHandoff(handoffDir,p.token as string);
+          return {dismissed:true};
+        case 'importSingleplayerWorld':{
+          const world=await readWorldHandoff(handoffDir,p.token as string);
+          const created=await backend.importSingleplayerWorld(world,{name:p.name as string,eulaAccepted:p.eulaAccepted===true});
+          queuedWorldHandoff=null;
+          await forgetWorldHandoff(handoffDir,p.token as string);
+          // Same as a created server: an approved PC reserves the world's own address right away.
+          try{
+            const state=await backend.getState(),server=state.servers.find(entry=>entry.id===created.serverId);
+            if(server){
+              if(await publicAddress.agentApproved())await publicAddress.enable(server,state.servers);
+              else{
+                await publicAddress.markPending(server.id);
+                if(!profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK!=='1')void publicAddress.prefetchBinary().catch(()=>undefined);
+              }
+            }
+          }catch{appNotice='World imported. Its public address needs attention: open its Tunnels tab.';}
+          return created;
         }
         case 'importServerFolder':{
           const folder=pickedServerFolders.get(p.token as string);

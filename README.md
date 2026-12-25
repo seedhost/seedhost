@@ -110,6 +110,7 @@ seedhost/
 │   ├── core/        Electron-free TypeScript core: ownership, snapshots, TLS, mods, relay, playit
 │   ├── relay/       Headless seedhost-relay CLI for always-on devices
 │   └── accounts/    Optional self-hosted account directory CLI
+├── minecraft-mod/   Fabric mod that hands a singleplayer world to the app
 ├── packaging/       winget, Scoop and AUR manifests, plus code-signing notes
 ├── tests/           Core, integration, security and Electron/Playwright UI suites
 ├── tools/           Test runner, packagers, desktop QA harnesses and release scripts

@@ -1,0 +1,10 @@
+{
+	"schemaVersion": 1,
+	"id": "seedhost-test",
+	"version": "1.0.0",
+	"name": "SeedHost test",
+	"environment": "client",
+	"entrypoints": {
+		"fabric-client-gametest": ["org.seedhost.mod.test.WorldSharingTest"]
+	}
+}

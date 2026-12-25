@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Bring a singleplayer world over from Minecraft:** The new SeedHost World Sharing mod for Fabric adds a **Keep going with friends...** button to the singleplayer pause menu. Seed Hosting makes a server from a copy of that world, with its builds, inventories, game mode, difficulty and the mods a server can run. The singleplayer world is only read, never changed.
+
 ## 1.1.5
 
 Stable release for Windows and Linux x64. Both portable builds are unsigned. This update fixes backups that failed while people were playing, and Rust servers. Everyone in a hosting group should update, including the PC that keeps the group online.
