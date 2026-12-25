@@ -407,6 +407,8 @@ interface ScannedSourceFile { relative: string; absolute: string; stat: BigIntSt
 /** World data where a copy from another moment, or none, would corrupt the backup. */
 const WORLD_DATA = /(?:^|\/)(?:level\.dat|[^/]+\.mc[ar])$/i;
 const RUNNING_TRIES = 4;
+/** How long a file written just now must hold still. Many programs empty a file and write it again a moment later. */
+const RUNNING_REST_MS = 60;
 const worldMoved = (cause?: unknown) => new Error('The world kept changing while it was being copied, so no backup was made.', { cause });
 /** What a file in use by a running server fails with: changed while read, locked by Java, or gone. */
 const inUse = (error: unknown): boolean => /^Source changed while copying/.test(String((error as Error)?.message)) || ['EBUSY', 'EPERM', 'EACCES', 'ENOENT', 'EAGAIN', 'UNKNOWN'].includes((error as NodeJS.ErrnoException)?.code ?? '');
@@ -1053,6 +1055,11 @@ export async function createSnapshot(
           stagedStat = await lstat(temporary, { bigint: true });
         }
         await publish(temporary, path.join(store, 'objects', result.hash), result, stagedStat);
+      }
+      // World files are checked once more after everything is copied; any other file that was just written, here.
+      if (live && !WORLD_DATA.test(relative) && Number(stat.mtimeMs) > Date.now() - STAT_CACHE_SETTLE_MS) {
+        await new Promise((resolve) => setTimeout(resolve, RUNNING_REST_MS));
+        if (contentKey(await lstat(absolute, { bigint: true })) !== key) throw new Error(`Source changed while copying: ${relative}`);
       }
       if (settled) nextCache[relative] = { key, hash: result.hash, size: result.size };
       files.push({ path: relative, size: result.size, hash: result.hash });
