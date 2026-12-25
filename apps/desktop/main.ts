@@ -1,3 +1,4 @@
+import { inPlainWords } from '../../src/core/plain-errors.js';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -810,7 +811,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       const sender=new URL(event.senderFrame?.url??'about:blank');sender.hash='';
       const p=validateCall(method,payload,sender.href,rendererUrl,{senderId:event.sender.id,expectedSenderId:window.webContents.id,isMainFrame:event.senderFrame===window.webContents.mainFrame});
       if(typeof bootReady!=='undefined'&&!['getWindowState','windowMinimize','windowToggleMaximize','windowToggleFullscreen','windowClose','quitApp'].includes(method))await bootReady;
-      switch(method){
+      const answer=async()=>{switch(method){
         case 'accountStartGroup':{
           const a=await accounts.status();if(!a.signedIn||!a.online||!a.username)throw new Error('Sign in first');
           const state=await backend.getState();
@@ -1881,7 +1882,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'agentHelperSetAutoApprove':return agentHelper.setAutoApproveSafeFixes(p.enabled as boolean);
         case 'agentHelperReset':agentHelper.resetConversation();return agentHelper.getState();
         default:throw new Error('This operation is not available in this build');
-      }
+      }};
+      try{return await answer();}catch(error){throw typeof inPlainWords==='function'?inPlainWords(error):error;}
     });
     tray=new Tray(trayIcon);tray.setToolTip('Seed Hosting — Minecraft servers you share with friends');
     tray.setContextMenu(Menu.buildFromTemplate([{label:'Open Seed Hosting',click:show},{type:'separator'},{label:'Quit safely',click:()=>{void quit();}}]));

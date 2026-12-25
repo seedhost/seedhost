@@ -544,6 +544,7 @@ export class SeedHostApplication {
   private readonly tickHealth = new TickHealthTracker();
   private readonly livePlayersByServer = new Map<string, Map<string, { name: string; id?: string }>>();
   private readonly recentUuidByServer = new Map<string, Map<string, string>>();
+  private kindCache: { stamp: string; loader: string | null; gameVersion: string | null } | null = null;
   private readonly overviewCache = new Map<string, { at: number; worldBytes: number | null; loaderVersion: string | null }>();
   private readonly crashRestartTimes = new Map<string, number[]>();
   private readonly crashRestartPaused = new Set<string>();
@@ -748,7 +749,7 @@ export class SeedHostApplication {
         : await readServerPort(serverDir);
       const rustSummary = isRust ? await this.getRustSummary(active) : null;
       server = { ...active, game: active.game ?? 'minecraft', profile: { ...active.profile, args: [...active.profile.args] },
-        state: this.process?.state ?? 'offline', ownership, ownershipError, ownerName: this.nameOf(ownership.owner), mods, modsError, modInstallError, modTarget: target,
+        state: this.process?.state ?? 'offline', ownership, ownershipError, ownerName: this.nameOf(ownership.owner), mods, modsError, modInstallError, modTarget: target, kind: await this.serverKind(active, target),
         processAlive: this.process?.pid !== undefined, stopRecovery: this.stopRecovery(active.id),
         playerPort: activePlayerPort,
         icon: await readServerIconDataUrl(serverDir),
@@ -2406,14 +2407,26 @@ export class SeedHostApplication {
       loaderVersion = await this.detectLoaderVersion(server.serverDir, target.loader);
       this.overviewCache.set(server.id, { at: Date.now(), worldBytes, loaderVersion });
     }
+    const kind = await this.serverKind(server, target);
     return {
       lastBackupAt,
       lastBackupBytes,
       worldBytes,
-      loader: target.loader,
+      loader: kind.loader,
       loaderVersion,
-      gameVersion: target.gameVersion,
+      gameVersion: kind.gameVersion,
     };
+  }
+
+  /** What the world runs, for showing only: Vanilla has no mod target, so its version is read from the server files. */
+  private async serverKind(server: SavedServer, target: { loader: string | null; gameVersion: string | null }): Promise<{ loader: string | null; gameVersion: string | null }> {
+    if (server.game === 'rust' || (target.loader && target.gameVersion)) return { loader: target.loader, gameVersion: target.gameVersion };
+    const stamp = [server.serverDir, ...await Promise.all([server.serverDir, path.join(server.serverDir, 'server.jar')].map(file => lstat(file).then(info => `${info.mtimeMs}:${info.size}`, () => '')))].join('|');
+    if (this.kindCache?.stamp !== stamp) {
+      const found = await detectServer(server.serverDir, 'folder').catch(() => null);
+      this.kindCache = { stamp, loader: found?.loader ?? null, gameVersion: found?.gameVersion ?? null };
+    }
+    return { loader: target.loader ?? this.kindCache.loader, gameVersion: target.gameVersion ?? this.kindCache.gameVersion };
   }
 
   private async detectLoaderVersion(serverDir: string, loader: string | null): Promise<string | null> {
@@ -5256,6 +5269,7 @@ export class SeedHostApplication {
       if (!isRustServer && !/^\s*eula\s*=\s*true\s*$/m.test(eula)) {
         throw new Error('Minecraft EULA acceptance is missing in the managed server copy; review and accept it yourself before launching');
       }
+      if (ledgerStatus.owner !== this.identity.fingerprint || ledgerStatus.state !== 'owned') throw new Error(this.notHeldHere(server, ledgerStatus));
       if (ledgerStatus.snapshotId !== approval.snapshotId) throw new Error('Snapshot revision mismatch; reconcile metadata before hosting');
       revalidate();
       await this.options.beforeServerStart?.({ id: server.id, playerPort });
@@ -7757,8 +7771,8 @@ export class SeedHostApplication {
       return `${server.name} isn’t on this PC: another PC${this.nameOf(custody.owner) ? ` (${this.nameOf(custody.owner)})` : ''} has it. Ask that PC to hand it back first. Nothing was changed.`;
     }
     if (custody.state === 'offered') return `A hand-off of ${server.name} is still waiting for an answer, so this PC keeps it locked. Retry or withdraw that hand-off first. Nothing was changed.`;
-    if (custody.state === 'hosting') return `${server.name}’s last session on this PC didn’t finish cleanly, so it stays locked. Make sure no Java process is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
-    return `Seed Hosting can’t confirm how ${server.name}’s last session or hand-off ended, so this PC keeps it locked. Make sure no Java process is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
+    if (custody.state === 'hosting') return `${server.name}’s last session on this PC didn’t finish cleanly, so it stays locked. Make sure no ${server.game === 'rust' ? 'Rust server' : 'Java process'} is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
+    return `Seed Hosting can’t confirm how ${server.name}’s last session or hand-off ended, so this PC keeps it locked. Make sure no ${server.game === 'rust' ? 'Rust server' : 'Java process'} is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
   }
 
   /** Choose (or clear) the always-on group of the SELECTED world. With no world yet, the choice is the PC's single

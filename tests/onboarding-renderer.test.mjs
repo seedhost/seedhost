@@ -246,7 +246,6 @@ test('guide excludes gateway stages and leaves keeping a group online to Multi-h
   assert.equal(await page.locator('#setup-ready').isVisible(), true);
   await page.locator('#setup-next').click(); await settled(page);
   assert.equal(await page.evaluate(() => window.fixture.state.onboarding.completed), true);
-    await page.locator('.server-row-name').click();
     await page.locator('#sharing-tab').click(); await page.locator('#peers-tab').click();
   // Always-on 2/2: the per-group switch replaced the app-wide role; finishing the guide never turns either on.
   assert.equal(await page.locator('#peers-panel #keep-online-switch').count(), 1);

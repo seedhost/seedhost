@@ -276,7 +276,7 @@
     if (server.game === 'rust') {
       return server.rust?.config?.modFramework === 'oxide' ? 'Rust server · Oxide / uMod' : 'Rust server · Vanilla';
     }
-    const target = server.modTarget || {}, loader = LOADER_NAMES[target.loader] || (typeof target.loader === 'string' && target.loader ? target.loader : null);
+    const target = server.modTarget?.loader ? server.modTarget : server.kind || server.modTarget || {}, loader = LOADER_NAMES[target.loader] || (typeof target.loader === 'string' && target.loader ? target.loader : null);
     const version = typeof target.gameVersion === 'string' && target.gameVersion ? target.gameVersion : null;
     const detail = [loader, version].filter(Boolean).join(' ');
     return detail ? `Java server · ${detail}` : 'Java server';
@@ -910,7 +910,11 @@
   $('setup-open-friends').addEventListener('click', () => { if (!$('setup-open-friends').disabled) { if (state?.server && !$('account-open').disabled) $('account-open').click(); else void routeGuideToAccountJoin(); } });
   // A page change closes the guide, so it can never float over a different workspace.
   window.addEventListener('seedhost-page-changed', () => { if ($('setup-dialog').open && !isBusy()) closeSetup(); });
-  $('setup-next').addEventListener('click', () => saveSetup(guideSteps()[Math.min(guideSteps().length - 1, guideSteps().indexOf(setupDraft.step) + 1)], setupDraft.step === 'ready'));
+  $('setup-next').addEventListener('click', async () => {
+    const done = setupDraft.step === 'ready';
+    // The last button promises the server, so it opens the page that has Start on it.
+    if (await saveSetup(guideSteps()[Math.min(guideSteps().length - 1, guideSteps().indexOf(setupDraft.step) + 1)], done) && done && state?.server) selectPage('operate');
+  });
   $('setup-skip').addEventListener('click', () => saveSetup(guideSteps()[guideSteps().indexOf(setupDraft.step) + 1], false, true));
   $('setup-unskip').addEventListener('click', () => {
     if (!setupDraft || isBusy() || !setupDraft.skipped.includes(setupDraft.step)) return;
