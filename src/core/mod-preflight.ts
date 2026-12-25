@@ -106,15 +106,21 @@ function fabricDeps(record: unknown): ModDependency[] {
   });
 }
 
+/**
+ * quilt.mod.json dependencies (https://github.com/QuiltMC/rfcs, 0002). Left to Quilt itself, because they may not
+ * count here: optional ones, those only players' games have, "any of these" lists, and those with an `unless`.
+ */
 function quiltDeps(list: unknown): ModDependency[] {
   if (!Array.isArray(list)) return [];
   const out: ModDependency[] = [];
   for (const item of list) {
     if (typeof item === 'string') { out.push({ id: item.replace(/^[^:]+:/, ''), ranges: ['*'], style: 'fabric' }); continue; }
     const entry = obj(item);
-    if (entry.optional === true || typeof entry.id !== 'string') continue;
+    if (entry.optional === true || entry.unless !== undefined || entry.environment === 'client' || typeof entry.id !== 'string') continue;
     const versions = entry.versions;
-    const ranges = typeof versions === 'string' ? [versions] : Array.isArray(versions) && versions.every((v) => typeof v === 'string') ? [(versions as string[]).join(' || ')] : ['*'];
+    // A bare "1.2.0" means any 1.x from there on, unlike in Fabric.
+    const range = (value: string) => /^\d/.test(value.trim()) && !/[x*]/i.test(value.split(/[-+]/)[0]!) ? '^' + value.trim() : value;
+    const ranges = typeof versions === 'string' ? [range(versions)] : Array.isArray(versions) && versions.every((v) => typeof v === 'string') ? [(versions as string[]).map(range).join(' || ')] : ['*'];
     out.push({ id: entry.id.replace(/^[^:]+:/, ''), ranges, style: 'fabric' });
   }
   return out;
@@ -185,9 +191,14 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
     platforms.push('quilt');
     const version = str(quiltLoader.version, 64);
     const environment = obj(quilt!.minecraft).environment === 'client' ? 'client' : obj(quilt!.minecraft).environment === 'dedicated_server' ? 'server' : '*';
+    const provides = [{ id: quiltLoader.id, version }];
+    if (Array.isArray(quiltLoader.provides)) for (const item of quiltLoader.provides) {
+      const id = typeof item === 'string' ? item : obj(item).id;
+      if (typeof id === 'string') provides.push({ id: id.replace(/^[^:]+:/, ''), version: str(obj(item).version, 64) || version });
+    }
     perPlatform.quilt = {
       id: quiltLoader.id, name: str(obj(quiltLoader.metadata).name, 64) || quiltLoader.id, version, environment,
-      depends: quiltDeps(quiltLoader.depends), breaks: quiltDeps(quiltLoader.breaks), provides: [{ id: quiltLoader.id, version }],
+      depends: quiltDeps(quiltLoader.depends), breaks: quiltDeps(quiltLoader.breaks), provides,
     };
     const nested: string[] = [];
     if (Array.isArray(quiltLoader.jars)) for (const file of quiltLoader.jars) if (typeof file === 'string') nested.push(file);
