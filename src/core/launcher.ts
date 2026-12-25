@@ -141,6 +141,16 @@ export interface ServerProcessProfile {
   rustRcon?: RustRconLaunchConfig;
 }
 
+/** On Linux Rust needs Steam's library. It ships with one, but looks only where an installed Steam would have put it. */
+function rustEnvironment(cwd: string): NodeJS.ProcessEnv {
+  if (process.platform !== 'linux') return process.env;
+  return { ...process.env, LD_LIBRARY_PATH: [`${cwd}/RustDedicated_Data/Plugins/x86_64`, cwd, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') };
+}
+
+/** Rust's log confirmed the save after our quit. It then exits with -1 on Windows and kills itself on Linux. */
+const rustEndedCleanly = (launch: LaunchContext, signal: NodeJS.Signals | null): boolean =>
+  Boolean(launch.rustQuitSaved && !launch.forceRequested && (signal === null || signal === 'SIGKILL'));
+
 interface LaunchContext {
   child?: ChildProcessWithoutNullStreams;
   closed: Promise<void>;
@@ -148,6 +158,11 @@ interface LaunchContext {
   /** Rust confirmed its final save after our quit ("Saving complete" then "Server Shutting Down (quit)"). */
   rustQuitSaved?: boolean;
   rustSaveSeen?: boolean;
+  /** Rust finished starting, so there is a running world to save. */
+  ready?: boolean;
+  /** Our quit went out to Rust's console at least once. */
+  rustQuitSent?: boolean;
+  rustQuitting?: Promise<void>;
   shutdownError?: string;
   forceRequested: boolean;
   consoleError?: Error;
@@ -252,26 +267,26 @@ export class ServerProcess extends EventEmitter {
     if (!launch.stopSent && !launch.forceRequested) {
       launch.stopSent = true;
       if (this.profile.rustRcon) {
-        if (launch.rcon?.isConnected) {
-          await launch.rcon.quit().catch(() => undefined);
-        } else {
-          try { child.kill('SIGINT'); } catch { /* fallback below */ }
-        }
+        if (launch.rcon?.isConnected) await this.quitRust(launch);
+        // Windows has no gentle signal: this ends the process at once. Only a server that never came up may get it.
+        else if (!launch.ready) { try { child.kill('SIGINT'); } catch { /* fallback below */ } }
+        else this.emit('line', 'Rust’s console isn’t connected, so the server can’t be told to save yet. Trying to reconnect. It keeps running until it has saved.');
       } else {
         child.stdin.write('stop\n');
       }
     }
-    await waitForClose(launch.closed, this.profile.stopTimeoutMs ?? 30_000, () =>
-      `${launch.shutdownError ? 'Minecraft reported an error during shutdown. ' : ''}Graceful stop timed out; child is still owned. Explicit force-stop risks data loss.`);
+    await waitForClose(launch.closed, this.profile.stopTimeoutMs ?? 30_000, () => this.profile.rustRcon && !launch.rustQuitSent
+      ? 'The Rust server is still running: its console can’t be reached, so it can’t be told to save. Seed Hosting keeps trying and stops it once it has saved. Force stop loses everything since its last save.'
+      : `${launch.shutdownError ? 'Minecraft reported an error during shutdown. ' : ''}Graceful stop timed out; child is still owned. Explicit force-stop risks data loss.`);
     if (launch.consoleError) {
       this.setState('failed', launch);
       throw new Error(`Server console write failed during graceful stop: ${launch.consoleError.message}; save completion is unconfirmed.`, {
         cause: launch.consoleError,
       });
     }
-    const rustCleanQuit = Boolean(this.profile.rustRcon && launch.rustQuitSaved && child.signalCode === null);
+    const rustCleanQuit = rustEndedCleanly(launch, child.signalCode);
     if (rustCleanQuit && this.currentState === 'failed') this.setState('offline', launch);
-    if ((child.exitCode !== 0 && !rustCleanQuit) || child.signalCode !== null) {
+    if (!rustCleanQuit && (child.exitCode !== 0 || child.signalCode !== null)) {
       this.setState('failed', launch);
       throw new Error(`Server exited abnormally during graceful stop (code ${child.exitCode}, signal ${child.signalCode}); save completion is unconfirmed.`);
     }
@@ -279,6 +294,13 @@ export class ServerProcess extends EventEmitter {
       this.setState('failed', launch);
       throw new Error(`${launch.shutdownError ?? 'Server was force-stopped'}; save completion is unconfirmed.`);
     }
+  }
+
+  /** Tell Rust to save and quit. A connection can be lost on the way, so every new one during Stop calls this again. */
+  private quitRust(launch: LaunchContext): Promise<void> {
+    return launch.rustQuitting ??= (async () => {
+      if (launch.rcon && await launch.rcon.quit()) launch.rustQuitSent = true;
+    })().catch(() => undefined).finally(() => { launch.rustQuitting = undefined; });
   }
 
   async forceStop(): Promise<void> {
@@ -330,6 +352,7 @@ export class ServerProcess extends EventEmitter {
           shell: false,
           windowsHide: true,
           stdio: 'pipe',
+          env: this.profile.rustRcon ? rustEnvironment(this.profile.cwd) : process.env,
         });
       } catch (error) {
         this.setState('failed', launch);
@@ -359,7 +382,7 @@ export class ServerProcess extends EventEmitter {
       const captureLine = (rawLine: string): void => {
         const line = rconPassword ? sanitizeRustLogLine(rawLine, rconPassword) : rawLine;
         captureStartupLine(line);
-        // A real RustDedicated.exe exits with code -1 on Windows after a clean quit; only its log proves the save.
+        // A real server never exits normally after a clean quit (see rustEndedCleanly); only its log proves the save.
         if (this.profile.rustRcon && launch.stopSent) {
           if (/^Saving complete\s*$/.test(line.trim())) launch.rustSaveSeen = true;
           if (launch.rustSaveSeen && /\[Raknet\] Server Shutting Down \(quit\)/.test(line)) launch.rustQuitSaved = true;
@@ -373,6 +396,7 @@ export class ServerProcess extends EventEmitter {
       const markReady = (): void => {
         if (this.launch !== launch || ready || startupError || this.currentState !== 'starting') return;
         ready = true;
+        launch.ready = true;
         clearTimeout(readinessTimer);
         this.setState('running', launch);
         resolve();
@@ -458,7 +482,7 @@ export class ServerProcess extends EventEmitter {
       child.once('exit', (code, signal) => {
         if (this.launch !== launch) return;
         if (!ready) failStartup(new Error(`Server exited before stdout readiness (code ${code}, signal ${signal})`), false);
-        else if (!launch.forceRequested && (code !== 0 || signal !== null) && !(this.profile.rustRcon && launch.rustQuitSaved && signal === null)) this.setState('failed', launch);
+        else if (!launch.forceRequested && (code !== 0 || signal !== null) && !rustEndedCleanly(launch, signal)) this.setState('failed', launch);
       });
       // Publish 'starting' only after the child and its lifecycle handlers exist, so a synchronous
       // listener can deliver stop/force-stop to the real child instead of racing an empty context.
@@ -504,6 +528,7 @@ export class ServerProcess extends EventEmitter {
             if (!ready && this.launch === launch && this.currentState === 'starting') {
               await rconClient.status().then(() => markReady()).catch(() => undefined);
             }
+            if (launch.stopSent && !launch.rustQuitSaved) await this.quitRust(launch);
           }).catch(() => undefined).finally(() => { connecting = false; });
         };
         tryConnectRcon();

@@ -20,6 +20,9 @@ const timer = setInterval(() => { tick++;
   if (!flags.includes('slow-writer')) fs.writeFileSync('plugins.db', 'busy ' + tick);
   if (saving || flags.includes('never-pauses')) fs.writeFileSync('world/region/r.0.0.mca', 'chunk ' + tick);
 }, 2);
+// Minecraft writes the mobs and villager data of places players leave even while saving is off (Paper doesn't).
+if (flags.includes('exploring')) { for (const kind of ['entities', 'poi']) fs.mkdirSync('world/' + kind, { recursive: true });
+  setInterval(() => { for (const kind of ['entities', 'poi']) fs.writeFileSync('world/' + kind + '/r.0.0.mca', kind + ' ' + String(tick).padStart(9, '0')); }, 25); }
 // Empties its file and writes it a moment later, over and over.
 if (flags.includes('slow-writer')) setInterval(() => { fs.writeFileSync('plugins.db', ''); setTimeout(() => fs.writeFileSync('plugins.db', 'busy ' + tick), flags.includes('very') ? 250 : 20); }, flags.includes('very') ? 300 : 40);
 readline.createInterface({ input: process.stdin }).on('line', line => {
@@ -91,6 +94,17 @@ test('the save message of Minecraft 26 is understood', async (t) => {
   await f.start();
   await f.app.createSnapshot();
   assert.equal((await f.app.listSnapshots()).filter((entry) => entry.live).length, 1);
+});
+
+test('players exploring don’t stop a backup: mobs and villager data are written even while saving is off', async (t) => {
+  const f = await setup(t, { flags: 'exploring', regions: 40 });
+  await f.start();
+  for (let i = 0; i < 5; i++) await f.app.createSnapshot();
+  const row = (await f.app.listSnapshots()).find((entry) => entry.live);
+  await f.app.stopServer();
+  await f.app.restoreSnapshot(row.id);
+  const { serverDir } = (await f.app.getState()).server;
+  for (const kind of ['entities', 'poi']) assert.match(await readFile(path.join(serverDir, `world/${kind}/r.0.0.mca`), 'utf8'), new RegExp(`^${kind} \\d{9}$`), 'whole');
 });
 
 test('a world that keeps changing is never saved half-written, and saving is switched back on', async (t) => {

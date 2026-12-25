@@ -50,6 +50,13 @@ test('a full or unsuitable drive is explained in plain words', async t => {
   }
 });
 
+test('Linux without 32-bit libraries is told what to install', async t => {
+  for (const reason of ['cannot execute: required file not found', 'No such file or directory']) {
+    const f = await rust(t, `console.error("steamcmd.sh: line 37: /x/linux32/steamcmd: ${reason}");process.exitCode=127;`);
+    await assert.rejects(f.app.createRustServer({ name: 'x', modFramework: 'vanilla' }), error => { assert.match(error.message, /32-bit/); assert.match(error.message, /apt install lib32gcc-s1/); assert.doesNotMatch(error.message, /exited with code/); return true; });
+  }
+});
+
 test('players with long, emoji or empty names can be banned, kicked and made owner', async t => {
   const sent = [], listeners = new Map();
   const socket = { readyState: 1, addEventListener(event, fn) { listeners.set(event, fn); if (event === 'open') queueMicrotask(() => fn({})); }, removeEventListener() {}, close() {},
