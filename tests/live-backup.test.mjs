@@ -21,7 +21,7 @@ const timer = setInterval(() => { tick++;
   if (saving || flags.includes('never-pauses')) fs.writeFileSync('world/region/r.0.0.mca', 'chunk ' + tick);
 }, 2);
 // Empties its file and writes it a moment later, over and over.
-if (flags.includes('slow-writer')) setInterval(() => { fs.writeFileSync('plugins.db', ''); setTimeout(() => fs.writeFileSync('plugins.db', 'busy ' + tick), 20); }, 40);
+if (flags.includes('slow-writer')) setInterval(() => { fs.writeFileSync('plugins.db', ''); setTimeout(() => fs.writeFileSync('plugins.db', 'busy ' + tick), flags.includes('very') ? 250 : 20); }, flags.includes('very') ? 300 : 40);
 readline.createInterface({ input: process.stdin }).on('line', line => {
   fs.appendFileSync('commands.txt', line + '\\n');
   if (line === 'save-off') { saving = false; say('Automatic saving is now disabled'); }
@@ -68,8 +68,8 @@ test('a running server is backed up without stopping it, and the backup restores
   assert.deepEqual((await readdir(path.join(serverDir, 'world'))).sort(), ['level.dat', 'region']);
 });
 
-test('a file caught between being emptied and written again is taken from the last good copy', async (t) => {
-  const f = await setup(t, { flags: 'slow-writer' });
+for (const flags of ['slow-writer', 'very slow-writer']) test(`a file caught between being emptied and written again is taken from the last good copy (${flags})`, async (t) => {
+  const f = await setup(t, { flags });
   await f.start();
   for (let i = 0; i < 6; i++) {
     await f.app.createSnapshot();

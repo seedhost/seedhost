@@ -1059,7 +1059,9 @@ export async function createSnapshot(
       // World files are checked once more after everything is copied; any other file that was just written, here.
       if (live && !WORLD_DATA.test(relative) && Number(stat.mtimeMs) > Date.now() - STAT_CACHE_SETTLE_MS) {
         await new Promise((resolve) => setTimeout(resolve, RUNNING_REST_MS));
-        if (contentKey(await lstat(absolute, { bigint: true })) !== key) throw new Error(`Source changed while copying: ${relative}`);
+        // Emptied just now and not written again yet, however long that takes: not a version to keep.
+        const emptied = result.size === 0 && Boolean(earlier.get(relative)?.size);
+        if (emptied || contentKey(await lstat(absolute, { bigint: true })) !== key) throw new Error(`Source changed while copying: ${relative}`);
       }
       if (settled) nextCache[relative] = { key, hash: result.hash, size: result.size };
       files.push({ path: relative, size: result.size, hash: result.hash });
