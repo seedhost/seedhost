@@ -129,8 +129,15 @@ function agentsOf(root) {
     if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
     started.push({ label: relative.split(path.sep)[0], pid: Number(pid) });
   }
-  return { started, up: started.filter((agent) => alive(agent.pid)) };
+  // Windows hands a freed process id to the next program that starts: an agent once seen gone stays gone.
+  const up = started.filter((agent, index) => {
+    const key = `${root}|${index}|${agent.pid}`;
+    if (!goneAgents.has(key) && !alive(agent.pid)) goneAgents.add(key);
+    return !goneAgents.has(key);
+  });
+  return { started, up };
 }
+const goneAgents = new Set();
 
 /** Which PCs run the group agent right now; `log` lists every agent start, in order. */
 async function running(root) {
