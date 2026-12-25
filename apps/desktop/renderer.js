@@ -4528,6 +4528,9 @@
           } else if (ev.type === 'backup-failed' && typeof ev.serverId === 'string') {
             window.seedNotifications?.backupFailed?.(ev.serverId, typeof ev.message === 'string' ? ev.message : '');
             needsState = true;
+          } else if (ev.type === 'group-went-on' && typeof ev.serverId === 'string') {
+            window.seedNotifications?.groupWentOn?.(ev.serverId, ev.stopped === true);
+            needsState = true;
           } else if (ev.type === 'state') {
             needsState = true;
           }

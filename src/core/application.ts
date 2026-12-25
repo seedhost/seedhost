@@ -372,7 +372,9 @@ export type AppPushEvent =
   | { type: 'state'; serverId: string | null; serverState: string; busy: string | null }
   | { type: 'crash'; serverId: string; diagnosis: CrashDiagnosis }
   /** An automatic (scheduled) backup failed; Run now reports its own error instead. */
-  | { type: 'backup-failed'; serverId: string; message: string };
+  | { type: 'backup-failed'; serverId: string; message: string }
+  /** Another member hosts the group's world since this PC lost contact; `stopped`: this PC's own copy was stopped. */
+  | { type: 'group-went-on'; serverId: string; stopped: boolean };
 
 /** Fixed-capacity O(1) circular ring buffer with cached snapshot array. */
 class LogRingBuffer {
@@ -5462,8 +5464,8 @@ export class SeedHostApplication {
           } catch (error) {
             // Execution was already admitted and the tracked process is running. Lost telemetry is UNKNOWN,
             // not a failed launch or released authority; keep the hosting ledger so orderly Stop can publish.
-            this.hostSessionRevision = undefined;
-            this.log('Hosting is running locally, but the group could not observe it: ' + String(error));
+            this.log('Hosting is running locally, but the group could not observe it yet: ' + String(error));
+            this.scheduleHostSessionReconnect();
           }
         }
         await this.timed('public address', () => this.startGameGateway());
@@ -7982,6 +7984,42 @@ export class SeedHostApplication {
     }
   }
 
+  /**
+   * This PC was out of contact and the group gave the world to somebody else, so what runs here is a second copy that
+   * can never be handed over. With nobody on, it stops now (its progress becomes a backup, see settleIfGroupWentOn).
+   * With players on, they and the host are told once, and it stops when they have left.
+   */
+  private async groupWentOnWhileRunning(revision: NonNullable<SeedHostApplication['hostSessionRevision']>): Promise<boolean> {
+    const relay = this.saved.peers.find((entry) => entry.fingerprint === revision.relayFingerprint), running = this.process;
+    const status = relay ? await relayStatus(this.identity, relay, { retries: 0 }).catch(() => null) : null;
+    if (!status || status.generation <= revision.generation || !running || this.hostSessionRevision?.reservation !== revision.reservation) return false;
+    const { serverId } = revision, who = status.ownerName ? `${status.ownerName} has the world now` : 'the group has a newer copy of the world';
+    this.log(`The group went on without this PC while it was out of contact: ${who}. What is played here is not shared with the group.`, serverId);
+    let told = false;
+    const look = async (): Promise<void> => {
+      if (!this.opened || this.process !== running || running.state !== 'running' || this.activeServer()?.id !== serverId) return;
+      if (!this.busy) {
+        const rust = this.activeServer()?.game === 'rust';
+        const players = await this.knownPlayers(serverId) ?? (rust ? null : this.livePlayersByServer.get(serverId)?.size ?? 0);
+        if (this.process !== running || this.busy) { again(); return; }
+        if (players === 0) {
+          await this.stopServer().catch((error) => { if ((error as { code?: string })?.code !== GROUP_WENT_ON) this.log('Stopping this PC’s copy: ' + String((error as Error)?.message ?? error).slice(0, 300), serverId); });
+          if (running.pid === undefined) this.emitEvent({ type: 'group-went-on', serverId, stopped: true });
+          return;
+        }
+        if (!told) {
+          told = true;
+          try { running.sendCommand('say This PC lost contact with the group, and the group went on without it. What you play here is only kept as a backup. The server stops when everyone has left.'); } catch { /* It just stopped. */ }
+          this.emitEvent({ type: 'group-went-on', serverId, stopped: false });
+        }
+      }
+      again();
+    };
+    const again = () => { setTimeout(() => { void look().catch(() => again()); }, Math.min(30_000, 60 * (this.options.groupHostReconnectMs ?? 500))).unref(); };
+    void look().catch(() => again());
+    return true;
+  }
+
   private scheduleHostSessionReconnect(): void {
     if (!this.opened || this.hostSessionReconnectTimer) return;
     const rev = this.hostSessionRevision;
@@ -7995,8 +8033,8 @@ export class SeedHostApplication {
       if (!this.opened || !current || this.process?.state !== 'running' || this.activeServer()?.id !== current.serverId || this.groupHostSession) return;
       void this.openGroupHostSession({
         generation: current.generation, snapshotId: current.snapshotId, lineage: current.lineage, reservation: current.reservation,
-      }, current.serverId, current.relayFingerprint).catch(() => {
-        this.scheduleHostSessionReconnect();
+      }, current.serverId, current.relayFingerprint).catch(async () => {
+        if (!await this.groupWentOnWhileRunning(current)) this.scheduleHostSessionReconnect();
       });
     }, delayMs);
     this.hostSessionReconnectTimer.unref?.();

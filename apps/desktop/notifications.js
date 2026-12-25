@@ -106,6 +106,8 @@
   function failure(method,serverId){if(!['startServer','stopServer'].includes(method))return;const start=method==='startServer';add({id:`failure:${method}:${Date.now()}`,kind:start?'start-failed':'stop-failed',title:start?`${nameOf(serverId)} could not start. Open it to check the error.`:'Server could not stop. Open it to check the error.',destination:'server',serverId,...(start&&text(serverId)?{merge:'down:'+serverId}:{})},{sound:false});}
   function crash(serverId,diagnosis){const headline=typeof diagnosis?.headline==='string'&&diagnosis.headline.trim()?diagnosis.headline.trim():'Server crashed unexpectedly';add({id:`crash:${serverId||'server'}:${Date.now()}`,kind:'server-crashed',title:headline.slice(0,155),destination:'server',serverId,...(text(serverId)?{merge:'down:'+serverId,better:true}:{})});}
   function backupFailed(serverId,message){const detail=typeof message==='string'?message.replace(/^Failed: /,'').trim().slice(0,90):'';add({id:`backup-failed:${serverId||'server'}:${Date.now()}`,kind:'backup-failed',title:`${nameOf(serverId)} backup failed${detail?`: ${detail}`:''}`,destination:'server',serverId});}
+  // This PC lost contact while hosting and somebody else took the group's world (see groupWentOnWhileRunning).
+  function groupWentOn(serverId,stopped){add({id:`went-on:${serverId}:${Date.now()}`,kind:'server-crashed',title:stopped?`${nameOf(serverId)} stopped here: the group went on without this PC. What was played here is in Backups.`:`Your group went on without this PC. What is played on ${nameOf(serverId)} here is only kept as a backup.`,destination:'server',serverId,merge:'down:'+serverId,better:true});}
   // Events the main process found itself (someone started or stopped hosting the group's world). It announced them
   // already, so the `notify` call here is a duplicate it ignores; the entry, banner and badges are what this adds.
   function post(event){
@@ -197,5 +199,5 @@
   }
   for(const id of ['notify-windows','notify-sound'])$(id)?.addEventListener('change',()=>{void saveSettings();});
   renderSettings();void loadSettings();
-  window.seedNotifications=Object.freeze({setAccount,requests,servers,failure,crash,captureFailure,keepOnline,handoff,backupFailed,post,seen:seenAt,kinds:()=>({...KINDS}),levelOf});render();
+  window.seedNotifications=Object.freeze({setAccount,requests,servers,failure,crash,captureFailure,keepOnline,handoff,backupFailed,groupWentOn,post,seen:seenAt,kinds:()=>({...KINDS}),levelOf});render();
 })();
