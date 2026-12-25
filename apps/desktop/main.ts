@@ -1868,7 +1868,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               await cp(staging,restoredSrv.serverDir,{recursive:true,force:true});
               await backend.createSnapshot();
             }
-            return {restored:true,game:'rust',serverId:created.serverId,fileCount:dl.fileCount,detail:'Restored Rust saves & config from Cloud Sync. Click Install / Update Rust to download server binaries via SteamCMD.'};
+            return {restored:true,game:'rust',serverId:created.serverId,fileCount:dl.fileCount,detail:'Restored Rust saves & config from Cloud Sync. Press Download Rust files on its Overview before you start it.'};
           }finally{
             await rm(staging,{recursive:true,force:true}).catch(()=>undefined);
           }

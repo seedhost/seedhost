@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **Rust servers:** Stop no longer ends a Rust server unsaved on Windows when Seed Hosting has lost its connection to the server’s console. It reconnects, saves and then stops. If it can’t reconnect, the server keeps running and Seed Hosting tells you.
+- **Rust in hosting groups:** Friends can start a Rust server that is shared with a group. Until now Start always failed with a message about Java.
+- **Rust automation:** **Stop when empty** and **Skip if empty** now work for Rust servers.
 
 ## 1.1.4
 

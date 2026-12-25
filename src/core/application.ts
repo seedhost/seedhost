@@ -505,6 +505,11 @@ export class SeedHostApplication {
   private async knownPlayers(id:string):Promise<number|null> {
     const p=this.process, server=this.activeServer();
     if (!server || server.id!==id || !p?.pid || p.state!=='running') return null;
+    if (server.game === 'rust') {
+      // Rust answers over its console. Anything but a real list means unknown, never empty.
+      const list = await p.rcon?.command('playerlist').then((text): unknown => JSON.parse(text)).catch(() => null);
+      return p === this.process && Array.isArray(list) ? list.length : null;
+    }
     const sample=await this.samplePlayers(id,await readServerPort(server.serverDir),p.pid).catch(()=>null);
     if (p!==this.process || !sample || sample.error || sample.max===null || sample.online===null) return null;
     return Math.max(sample.online,this.livePlayersByServer.get(id)?.size??0);
@@ -5108,7 +5113,7 @@ export class SeedHostApplication {
         }
       }
       // Reject a known local conflict before publishing or cycling this holder's custody.
-      if (bound[0] && !fastLocalOwner) await preflightMinecraftPort(bound[0].serverDir);
+      if (bound[0] && !fastLocalOwner && bound[0].game !== 'rust') await preflightMinecraftPort(bound[0].serverDir);
       if (!initial) {
         this.setBusy('startGroup: publishing initial stopped server');
         if (bound[0]) {
@@ -5147,7 +5152,9 @@ export class SeedHostApplication {
       let parallelGroupAddress: Promise<boolean> | undefined;
       try {
         const beforeProfile = JSON.stringify(server.profile);
-        if (this.options.resolveGroupLaunchProfile) {
+        // Rust needs no Java: launching works out its command from the world's own settings.
+        if (server.game === 'rust') { /* below */ }
+        else if (this.options.resolveGroupLaunchProfile) {
           server.profile = validateLaunchProfile(await this.options.resolveGroupLaunchProfile(server.serverDir, Object.freeze({ ...server.profile, args: [...server.profile.args] })));
         } else {
           this.setBusy('startGroup: getting Java ready');
@@ -5216,7 +5223,7 @@ export class SeedHostApplication {
         if (!rustConfig) throw new Error('Rust server configuration (seedhost-rust.json) is missing');
         const exeStat = await lstat(server.profile.executable).catch(() => null);
         if (!exeStat || !exeStat.isFile()) {
-          throw new Error('Rust server binaries are not installed on this PC yet. Click "Install / Update Rust" to download via SteamCMD first.');
+          throw new Error('The Rust server files are not installed on this PC yet. Press “Download Rust files” on the server’s Overview, then press Start again.');
         }
         server.profile = validateLaunchProfile({ ...server.profile, args: buildRustLaunchArgs(rustConfig) });
       }
