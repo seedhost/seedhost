@@ -406,7 +406,13 @@ interface ScannedSourceFile { relative: string; absolute: string; stat: BigIntSt
 
 /** World data where a copy from another moment, or none, would corrupt the backup. */
 const WORLD_DATA = /(?:^|\/)(?:level\.dat|[^/]+\.mc[ar])$/i;
+/**
+ * Mobs and villager data. Minecraft writes them whenever players leave an area, even while saving is off (Paper
+ * doesn't), so each file must be whole but may be a moment newer than the rest, as after any autosave.
+ */
+const NEVER_HELD = /(?:^|\/)(?:entities|poi)\/[^/]+\.mc[ar]$/i;
 const RUNNING_TRIES = 4;
+const NEVER_HELD_TRIES = 20;
 /** How long a file written just now must hold still. Many programs empty a file and write it again a moment later. */
 const RUNNING_REST_MS = 60;
 const worldMoved = (cause?: unknown) => new Error('The world kept changing while it was being copied, so no backup was made.', { cause });
@@ -1065,7 +1071,7 @@ export async function createSnapshot(
       }
       if (settled) nextCache[relative] = { key, hash: result.hash, size: result.size };
       files.push({ path: relative, size: result.size, hash: result.hash });
-      if (live && WORLD_DATA.test(relative)) world.set(absolute, key);
+      if (live && WORLD_DATA.test(relative) && !NEVER_HELD.test(relative)) world.set(absolute, key);
     };
     const world = new Map<string, string>();
     const saveRunning = async (entry: ScannedSourceFile) => {
@@ -1074,7 +1080,7 @@ export async function createSnapshot(
         try { return await save(tries === 1 ? entry : { ...entry, stat: await lstat(entry.absolute, { bigint: true }) }); }
         catch (error) {
           if (!inUse(error)) throw error;
-          if (tries < RUNNING_TRIES) { await new Promise((resolve) => setTimeout(resolve, 50 * tries)); continue; }
+          if (tries < (NEVER_HELD.test(entry.relative) ? NEVER_HELD_TRIES : RUNNING_TRIES)) { await new Promise((resolve) => setTimeout(resolve, Math.min(50 * tries, 200))); continue; }
           if (WORLD_DATA.test(entry.relative)) throw worldMoved(error);
           const old = earlier.get(entry.relative);
           if (old && await objectPresent(store, old.hash, old.size)) files.push({ path: old.path, size: old.size, hash: old.hash });
