@@ -1840,9 +1840,10 @@ export class SeedHostApplication {
   }
 
   /** Lease holder only: run the group's agent here so the shared address answers from this PC. */
-  private async startGroupSharedAddress(server: SavedServer): Promise<boolean> {
+  private async startGroupSharedAddress(server: SavedServer, attempt = 0): Promise<boolean> {
     const group = server.group;
     if (!group) return false;
+    this.endGroupAddressRetry();
     const peer = this.saved.peers.find((entry) => entry.fingerprint === group.fingerprint);
     if (!peer) return false;
     // "Keep this group online": the group's one address lives on the always-on PC and forwards to whoever hosts.
@@ -1854,7 +1855,7 @@ export class SeedHostApplication {
       this.groupKeepOnline.set(group.fingerprint, keep);
       this.groupKeepOnlineAt.set(group.fingerprint, Date.now());
     }
-    if (keep?.alwaysOn) return this.startGroupGameTunnel(server, peer, keep.alwaysOn.deviceName);
+    if (keep?.alwaysOn) return this.startGroupGameTunnel(server, peer, keep.alwaysOn.deviceName, attempt);
     if (!this.options.groupAddress) return false;
     this.staleGroupAddressView(group.fingerprint);
     try {
@@ -1897,7 +1898,11 @@ export class SeedHostApplication {
         this.log(GROUP_ADDRESS_DELETED, server.id);
         return false;
       }
-      this.log('The group’s shared public address could not start on this PC: ' + String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300), server.id);
+      const why = String((error as Error)?.message ?? error);
+      // A group that answers "no" won't change its mind; anything else (no internet, playit down) is worth another try.
+      const refused = /^Relay refused|untrusted|Invite required|disband|no longer holds/i.test(why);
+      if (!attempt || refused) this.log('The group’s shared public address could not start on this PC: ' + why.replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) + (refused ? '' : ' Seed Hosting keeps trying while the server runs.'), server.id);
+      if (!refused) this.retryGroupSharedAddress(server.id, attempt);
       return false;
     }
   }
@@ -1911,7 +1916,7 @@ export class SeedHostApplication {
    * running here. The always-on PC forwards a player only to the PC its ledger names as holding the world, and drops
    * these tunnels the moment that changes; this PC closes them before the world can move (stopGroupSharedAddress).
    */
-  private async startGroupGameTunnel(server: SavedServer, peer: SavedPeer, keptBy: string): Promise<boolean> {
+  private async startGroupGameTunnel(server: SavedServer, peer: SavedPeer, keptBy: string, attempt = 0): Promise<boolean> {
     await this.closeGroupGameTunnel();
     try {
       const ownership = await this.ledger().status();
@@ -1927,7 +1932,8 @@ export class SeedHostApplication {
       this.log(`Players reach this PC through the group’s address, which ${keptBy}’s PC keeps online.`, server.id);
       return true;
     } catch (error) {
-      this.log('The group’s address could not reach this PC: ' + String((error as Error)?.message ?? error).slice(0, 300), server.id);
+      if (!attempt) this.log('The group’s address could not reach this PC: ' + String((error as Error)?.message ?? error).slice(0, 300) + ' Seed Hosting keeps trying while the server runs.', server.id);
+      this.retryGroupSharedAddress(server.id, attempt);
       return false;
     }
   }
@@ -1939,8 +1945,38 @@ export class SeedHostApplication {
     await tunnel?.close().catch((error) => this.log('Group address tunnel cleanup: ' + String(error)));
   }
 
+  /** The next try of a group address that didn't start (no internet, playit down), while the server keeps running. */
+  private groupAddressRetry?: { timer?: NodeJS.Timeout };
+  /** The retry running right now, if any: Stop waits for it, so it can't start an agent afterwards. */
+  private groupAddressAttempt: Promise<void> = Promise.resolve();
+
+  private retryGroupSharedAddress(serverId: string, attempt = 0): void {
+    if (this.groupAddressRetry || this.closing) return;
+    const retry: { timer?: NodeJS.Timeout } = {};
+    this.groupAddressRetry = retry;
+    const wait = () => {
+      retry.timer = setTimeout(() => {
+        const server = this.activeServer();
+        if (this.groupAddressRetry !== retry) return;
+        if (!this.process?.pid || server?.id !== serverId || !server.group) { this.groupAddressRetry = undefined; return; }
+        // A start or another operation has the word first; look again shortly.
+        if (this.busy) { wait(); return; }
+        this.groupAddressAttempt = this.startGroupSharedAddress(server, attempt + 1).then(started => {
+          if (started && server.group) this.watchGroupAddressOnline(server.id, server.group.fingerprint);
+        }).catch(() => undefined);
+      }, this.groupLeaseCheckMs * Math.min(20, 2 ** attempt));
+      retry.timer.unref?.();
+    };
+    wait();
+  }
+
+  private endGroupAddressRetry(): void { clearTimeout(this.groupAddressRetry?.timer); this.groupAddressRetry = undefined; }
+
   private async stopGroupSharedAddress(): Promise<void> {
     this.stopGroupOnlineWatch();
+    this.endGroupAddressRetry();
+    await this.groupAddressAttempt;
+    this.endGroupAddressRetry(); // It may have planned another one.
     await this.closeGroupGameTunnel();
     const lease = this.groupLease;
     this.disarmGroupLease();
@@ -2004,7 +2040,7 @@ export class SeedHostApplication {
             const server = this.saved.servers.find((entry) => entry.id === serverId);
             if (!current() || lease.state !== 'lost' || this.busy || !this.process?.pid || !server) return;
             this.log('Contact with the group is back and this PC still holds the world, so the group’s public address is starting here again.', serverId);
-            // One attempt per loss: a failure is logged once and the address stays off until the next Start.
+            // A failure is logged once and tried again later (retryGroupSharedAddress); this lease is over either way.
             if (!await this.startGroupSharedAddress(server) && current()) lease.state = 'revoked';
           });
           await lease.action;

@@ -688,6 +688,37 @@ test('a short network blip keeps the group agent running, and after a longer one
   assert.deepEqual((await running(root)).up, []);
 });
 
+test('a group address that could not start with the server starts by itself once playit answers', async (t) => {
+  const { root, member, relay, peer, state, overlap } = await joinedMember(t, { memberOptions: { groupLeaseCheckMs: 100 } });
+  state.offline = true;
+  await member.startGroup(peer.fingerprint, true);
+  assert.deepEqual((await running(root)).up, [], 'playit could not be reached');
+  await sleep(400); state.offline = false;
+  await until(async () => (await running(root)).up.length === 1, 10_000, 'the address starts without another Start');
+  assert.deepEqual((await running(root)).up, ['member']); assert.ok(overlap.max <= 1);
+  await member.stopServer(); await relay.settled();
+  assert.deepEqual((await running(root)).up, []);
+});
+
+test('Stop ends the retries: an address never starts for a server that is off', async (t) => {
+  const { root, member, relay, peer, state } = await joinedMember(t, { memberOptions: { groupLeaseCheckMs: 100 } });
+  state.offline = true;
+  await member.startGroup(peer.fingerprint, true); await member.stopServer(); await relay.settled();
+  const asked = state.routes.length; state.offline = false; await sleep(1_200);
+  assert.deepEqual((await running(root)).up, []); assert.equal(state.routes.length, asked, 'playit is not asked again');
+});
+
+test('Stop pressed while a retry is under way leaves no agent behind', async (t) => {
+  const { root, member, relay, peer, state } = await joinedMember(t, { memberOptions: { groupLeaseCheckMs: 50 } });
+  state.offline = true;
+  await member.startGroup(peer.fingerprint, true);
+  const asked = state.routes.length; state.offline = false;
+  await until(async () => state.routes.length > asked, 10_000, 'a retry has begun');
+  await member.stopServer(); await relay.settled(); await sleep(600);
+  assert.deepEqual((await running(root)).up, []);
+  assert.deepEqual(await keyFiles(path.join(root, 'member', 'group-address')), [], 'and no key either');
+});
+
 test('the lease grace period must stay well inside the relay’s stuck-host window', async () => {
   for (const groupLeaseGraceMs of [0, -1, 1.5, STUCK_HOST_TIMEOUT_MS, STUCK_HOST_TIMEOUT_MS * 2]) {
     assert.throws(() => new SeedHostApplication(path.join(process.env.TMPDIR, 'unused-lease'), {}, { groupLeaseGraceMs }), /grace/i);
