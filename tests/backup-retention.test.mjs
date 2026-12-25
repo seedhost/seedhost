@@ -69,6 +69,7 @@ test('failed library publication cannot prune the last durable backup',async t=>
 });
 test('group Stop publication and retry automatically bound ordinary history',async t=>{
  const {app,add,root,identity}=await fixture(t,{resolveGroupLaunchProfile:async(_dir,local)=>local.executable?local:{executable:process.execPath,args:[path.resolve('tools/fake-java-server.mjs'),'--lifetime-ms=30000']}}),server=await add('group');
+ await app.saveServerHostingPrefs(server.id,{backupRetentionCount:1});
  const relay=new RelayNode(path.join(root,'relay'),await createIdentity(),{log:()=>{}});await relay.open();await relay.trust('Owner',identity.fingerprint);await relay.setOwner(identity.fingerprint);await relay.listen();
  t.after(()=>relay.close());
  const endpoint={...relay.endpoint};await app.addPeer({name:'Relay',fingerprint:relay.identity.fingerprint,...endpoint});await app.saveRelay({fingerprint:relay.identity.fingerprint,parkOnStop:false});
@@ -87,6 +88,7 @@ test('group Stop publication and retry automatically bound ordinary history',asy
 });
 test('repeated Save backup retains one completed revision and frees predecessor-only objects',async t=>{
  const {app,add}=await fixture(t),server=await add('one');
+ await app.saveServerHostingPrefs(server.id,{backupRetentionCount:1});
  for(let n=0;n<3;n++){
   const previous=await readSnapshot(server.storeDir,server.snapshotId),old=previous.files.find(f=>f.path==='world.dat');
   await writeFile(path.join(server.serverDir,'world.dat'),'new-'+n);await app.createSnapshot();
@@ -99,6 +101,7 @@ test('repeated Save backup retains one completed revision and frees predecessor-
 });
 test('repeated graceful Stop keeps only its durable final backup',async t=>{
  const {app,add}=await fixture(t),server=await add('stop');
+ await app.saveServerHostingPrefs(server.id,{backupRetentionCount:1});
  await app.saveProfile({executable:process.execPath,args:[path.resolve('tools/fake-java-server.mjs')]});
  for(let n=0;n<2;n++){
   const old=server.snapshotId;await app.startServer(true);await app.stopServer();
@@ -108,6 +111,7 @@ test('repeated graceful Stop keeps only its durable final backup',async t=>{
 });
 test('automatic retention still runs while a joined group has no downloaded world (it holds no history here)',async t=>{
  const {app,add}=await fixture(t),server=await add('active');
+ await app.saveServerHostingPrefs(server.id,{backupRetentionCount:1});
  const prior=await readSnapshot(server.storeDir,server.snapshotId);
  app.saved.pendingGroups.push({fingerprint:'a'.repeat(64),parkOnStop:false,adoptable:false});
  await writeFile(path.join(server.serverDir,'world.dat'),'replacement');await app.createSnapshot();

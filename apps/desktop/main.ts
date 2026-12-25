@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { appendFile, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadAccountServiceConfig } from '../../src/core/account-service-config.js';
@@ -11,7 +11,7 @@ import { setPeerRouteFallback } from '../../src/core/peer-transport.js';
 import { PlayitIntegration } from '../../src/core/playit.js';
 import { playitApi, probeMinecraft, probeMinecraftDetailed } from '../../src/core/playit-network.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SeedHostApplication, groupJavaLaunchArgs } from '../../src/core/application.js';
+import { SeedHostApplication } from '../../src/core/application.js';
 import { readServerPort } from '../../src/core/network-info.js';
 import { loadIdentity } from '../../src/core/identity-store.js';
 import { validateCall } from '../../src/core/ipc-policy.js';
@@ -365,7 +365,9 @@ async function moveDataLocation():Promise<{started:true}|null>{
       quitAllowed=true;app.relaunch({args:[...baseArgs,...(profileArgument?['--profile-root='+root]:[]),'--location-failed']});app.exit(0);return null;
     }
     app.releaseSingleInstanceLock?.();if(typeof tray!=='undefined'&&tray&&!tray.isDestroyed?.())tray.destroy();
-    quitAllowed=true;app.relaunch({args:[...baseArgs,'--profile-root='+target]});app.exit(0);
+    // The new folder is in the data location file. Only an isolated profile is named on the command line: that also
+    // switches off accounts, friends and Premium.
+    quitAllowed=true;app.relaunch({args:[...baseArgs,...(profileArgument?['--profile-root='+target]:[])]});app.exit(0);
     return {started:true};
   } catch(error) { movingData=false; throw error; }
 }
@@ -545,14 +547,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     const bootReady=(async()=>{
       identity=await loadIdentity(root,{encrypt:v=>safeStorage.encryptString(v),decrypt:v=>safeStorage.decryptString(v)});
       traceRoot=root;
-      backend=new SeedHostApplication(root,identity,{appVersion:app.getVersion(),resolveGroupLaunchProfile:async(serverDir,local)=>{
-        // Discover LOCAL Java only. Shared files choose a bounded relative JAR plan, never an OS executable.
-        const args=await groupJavaLaunchArgs(serverDir,local.args);
-        const runtimes=local.executable?[await probeJava(local.executable)]:await discoverJava(path.join(root,'runtimes'));
-        if(runtimes.length!==1)throw new Error('Choose an approved local Java runtime in this server’s settings, then retry Start. Missing or ambiguous local runtime setup cannot be guessed.');
-        const hasHeap=args.some(arg=>/^-Xm[sx]\d+[MG]$/i.test(arg));
-        return {...local,executable:runtimes[0]!.executable,args:hasHeap?args:['-Xms512M','-Xmx2048M',...args]};
-      },beforeServerStart:async server=>{
+      backend=new SeedHostApplication(root,identity,{appVersion:app.getVersion(),beforeServerStart:async server=>{
         if(!publicAddress)throw new Error('Public route ownership guard is not ready; server launch refused');
         await publicAddress.assertCanStart(server);
       },chooseServerPort:async(id,occupied)=>{
@@ -1311,11 +1306,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'createServer':{
           const input={...p} as CreateServerInput;
           if(input.eulaAccepted!==true)throw new Error('Explicit Minecraft EULA acceptance is required before creating a server');
-          const defaults=await backend.serverLocationDefaults().catch(()=>null);
-          const defaultPath=defaults?.last && !defaults.last.problem ? defaults.last.folder : undefined;
-          const location=await dialog.showOpenDialog(window,{title:'Choose where to download server files (a separate managed working copy is kept by Seed Hosting)',buttonLabel:'Download here',properties:['openDirectory','createDirectory'],...(defaultPath?{defaultPath}:{})});
-          if(location.canceled||location.filePaths.length!==1)return null;
-          const created=await backend.createServer(input,location.filePaths[0]);
+          const created=await backend.createServer(input);
           try {
             const state=await backend.getState(),server=state.servers.find(entry=>entry.id===created.serverId);
             if(!server)throw new Error("The created server is no longer in the library");
@@ -1528,7 +1519,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
                 note:'Auto-sync on server stop',
               });
               pushToRenderer({type:'cloud-sync-updated'});
-            })().catch(()=>undefined);
+            })().catch(error=>pushToRenderer({type:'backup-failed',serverId:world.id,message:`Cloud Sync: ${String((error as Error)?.message??error).slice(0,180)}`}));
           }
           return result;
         }
@@ -1863,8 +1854,9 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               passphrase:p.passphrase as string|undefined,
             });
             if(dl.game==='minecraft'){
-              await backend.importExisting(staging,true);
-              return {restored:true,game:'minecraft',fileCount:dl.fileCount,detail:'Restored encrypted Minecraft world from Cloud Sync into your library.'};
+              const saved=(await premiumClient.listCloudSnapshots()).snapshots.find(snap=>snap.id===p.cloudSnapshotId);
+              const {needsSetup}=await backend.restoreCloudBackup(staging,saved?.serverName??'');
+              return {restored:true,game:'minecraft',fileCount:dl.fileCount,detail:needsSetup?`The world is back in your library, but it needs setting up before it can start: ${needsSetup}`:'The world is back in your library, ready to start.'};
             }
             // Rust save-only restore: create a Rust library entry from the decrypted saves/cfg
             const cfgPath=path.join(staging,'seedhost-rust.json');
@@ -1873,7 +1865,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             const after=await backend.getState();
             const restoredSrv=after.server;
             if(restoredSrv){
-              await downloadCloudSnapshotToFolder({client:premiumClient,cloudSnapshotId:p.cloudSnapshotId as string,destinationDir:restoredSrv.serverDir,passphrase:p.passphrase as string|undefined});
+              await cp(staging,restoredSrv.serverDir,{recursive:true,force:true});
               await backend.createSnapshot();
             }
             return {restored:true,game:'rust',serverId:created.serverId,fileCount:dl.fileCount,detail:'Restored Rust saves & config from Cloud Sync. Click Install / Update Rust to download server binaries via SteamCMD.'};

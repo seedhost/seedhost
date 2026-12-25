@@ -4,14 +4,13 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
 async function handlerBody(start,end){const main=await readFile(new URL('../dist/apps/desktop/main.js',import.meta.url),'utf8');const body=main.match(new RegExp(`case '${start}':([\\s\\S]*?)case '${end}':`))?.[1];assert.ok(body);return body;}
-test('cancelled download picker resolves null before backend or provider mutation',async()=>{
+test('creating a server never opens a folder picker, and still needs the EULA',async()=>{
  const invoke=new AsyncFunction('p','dialog','window','backend','publicAddress','appNotice',await handlerBody('createServer','configureSimpleProfile'));
  let calls=0;const input={name:'Fixture world',loader:'vanilla',eulaAccepted:true};
- const backend={serverLocationDefaults:async()=>({last:null}),createServer:async p=>{calls++;return {serverId:'created'};},getState:async()=>({servers:[{id:'created',playerPort:25565,state:'offline'}]})};
- const provider={agentApproved:async()=>true,enable:async()=>{calls++;}};
- assert.equal(await invoke(input,{showOpenDialog:async()=>({canceled:true,filePaths:[]})},{},backend,provider,null),null);assert.equal(calls,0);
- assert.deepEqual(await invoke(input,{showOpenDialog:async()=>({canceled:false,filePaths:['C:/fixture-downloads']})},{},backend,provider,null),{serverId:'created'});assert.equal(calls,2);
- await assert.rejects(invoke({...input,eulaAccepted:false},{showOpenDialog:async()=>{throw Error('must not open');}},{},backend,provider,null),/EULA/);
+ const backend={createServer:async(p,folder)=>{calls++;assert.equal(folder,undefined,'no second copy is left in a folder of the user’s');return {serverId:'created'};},getState:async()=>({servers:[{id:'created',playerPort:25565,state:'offline'}]})};
+ const provider={agentApproved:async()=>true,enable:async()=>{calls++;}};const noPicker={showOpenDialog:async()=>{throw Error('must not open');}};
+ await assert.rejects(invoke({...input,eulaAccepted:false},noPicker,{},backend,provider,null),/EULA/);assert.equal(calls,0);
+ assert.deepEqual(await invoke(input,noPicker,{},backend,provider,null),{serverId:'created'});assert.equal(calls,2);
 });
 test('explicit profile Save reaches validation without a redundant confirmation',async()=>{
  const invoke=new AsyncFunction('p','confirm','backend',await handlerBody('configureSimpleProfile','saveGameGateway'));

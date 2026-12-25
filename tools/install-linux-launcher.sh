@@ -25,8 +25,7 @@ if [ "$install_mode" = "packaged" ]; then
 #!/usr/bin/env bash
 set -euo pipefail
 export SEEDHOST_LAUNCHER="$bin_dir/seedhost"
-# Electron does not detect every Linux Secret Service (e.g. under Hyprland); SeedHost refuses plaintext keys.
-exec "$project/SeedHost" --password-store=gnome-libsecret "\$@"
+exec "$project/seedhost-launch.sh" "\$@"
 EOF
 else
   # Prefer a version-manager Node (stable across shells) over whatever node happens to be first on PATH.

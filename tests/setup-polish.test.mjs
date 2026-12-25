@@ -29,9 +29,9 @@ test('Setup opens without the old rail stripe and names the task when creating a
   assert.ok(await page.locator('link[href="sprout.css"]').count());
   await page.locator('#setup-choose-create').click();
   assert.equal(await page.locator('#setup-title').textContent(), 'Create a new world');
-  const gap = await page.evaluate(() => document.querySelector('#setup-download-note').getBoundingClientRect().top
+  const gap = await page.evaluate(() => document.querySelector('#setup-eula-note').getBoundingClientRect().top
     - document.querySelector('#setup-create').getBoundingClientRect().bottom);
-  assert.ok(gap >= 16, `download note is ${gap}px from Create`);
+  assert.ok(gap >= 16, `the EULA note is ${gap}px from Create`);
   await page.locator('#setup-back').click();
   assert.equal(await page.locator('#setup-title').textContent(), 'Welcome to Seed Hosting');
 });

@@ -44,9 +44,9 @@ async function makeTmp(t, prefix = 'seedhost-qol-core-') {
 const digest = (buf, alg = 'sha256') => createHash(alg).update(buf).digest('hex');
 
 test('hosting-prefs defaults, validation, atomic persistence, and symlink refusal', async (t) => {
-  assert.equal(DEFAULT_BACKUP_RETENTION, 1);
-  assert.equal(RECOMMENDED_BACKUP_RETENTION, 3);
-  assert.equal(MAX_BACKUP_RETENTION, 3, 'hard 3-backup product cap');
+  assert.equal(DEFAULT_BACKUP_RETENTION, 5);
+  assert.equal(RECOMMENDED_BACKUP_RETENTION, 5);
+  assert.equal(MAX_BACKUP_RETENTION, 20, 'hard product cap');
   const def = defaultServerHostingPrefs();
   assert.equal(def.protectManualBackups, false);
   assert.equal(def.autoStart, false);
@@ -87,16 +87,16 @@ test('hosting-prefs defaults, validation, atomic persistence, and symlink refusa
   const loaded = await readHostingPrefs(dir);
   assert.equal(loaded.startMinimizedToTray, true);
   assert.equal(loaded.servers[serverId].backupRetentionCount, 3);
-  assert.throws(() => validateServerHostingPrefs({ pinnedSnapshots: ['1'.repeat(64), '2'.repeat(64), '3'.repeat(64)] }), /snapshot/i, 'at most 2 pins');
+  assert.throws(() => validateServerHostingPrefs({ pinnedSnapshots: Array.from({ length: 20 }, (_, i) => String(i).padStart(64, '0')) }), /snapshot/i, 'the latest backup always has a slot');
 
-  // A preferences file from an earlier preview build (10 backups, 3 pins) still loads, folded into the cap.
+  // A preferences file from an earlier preview build (30 backups, 20 pins) still loads, folded into the cap.
   const legacyDir = path.join(dir, 'legacy-root');
   await mkdir(legacyDir);
-  const pins = ['1'.repeat(64), '2'.repeat(64), '3'.repeat(64)];
-  await writeFile(path.join(legacyDir, 'hosting-preferences.json'), JSON.stringify({ version: 1, startMinimizedToTray: false, servers: { [serverId]: { backupRetentionCount: 10, pinnedSnapshots: pins } } }));
+  const pins = Array.from({ length: 20 }, (_, i) => String(i).padStart(64, '0'));
+  await writeFile(path.join(legacyDir, 'hosting-preferences.json'), JSON.stringify({ version: 1, startMinimizedToTray: false, servers: { [serverId]: { backupRetentionCount: 30, pinnedSnapshots: pins } } }));
   const legacy = (await readHostingPrefs(legacyDir)).servers[serverId];
-  assert.equal(legacy.backupRetentionCount, 3);
-  assert.deepEqual(legacy.pinnedSnapshots, pins.slice(-2));
+  assert.equal(legacy.backupRetentionCount, 20);
+  assert.deepEqual(legacy.pinnedSnapshots, pins.slice(-19));
   assert.deepEqual(legacy.releasedSnapshots, pins.slice(0, 1), 'the dropped pin becomes an ordinary cleanup candidate');
   assert.equal(legacy.autoRestartOnCrash, true);
   assert.deepEqual(loaded.servers[serverId].pinnedSnapshots, [snapId]);

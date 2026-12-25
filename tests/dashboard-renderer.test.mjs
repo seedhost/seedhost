@@ -595,14 +595,18 @@ test('Granting or removing OP asks inside the app first: Cancel/Escape send noth
   assert.equal((await fixture()).calls.some(c => c.method === 'managePlayer' && /op/.test(c.payload.action)), false, 'OP never goes through routine player actions');
 });
 
-test('Backups offers at most 3 kept backups and saves the real backupRetentionCount key', async () => {
+test('Backups offers up to 20 kept backups and saves the real backupRetentionCount key', async () => {
   await reset(); await click('#server-list [data-action="open"][data-id="alpha"]'); await click('#backups-tab');
-  assert.deepEqual(await page.locator('#backup-retention option').evaluateAll(o => o.map(x => x.value)), ['1', '2', '3']);
-  assert.equal(await page.locator('#backup-protect-manual').count(), 0, 'manual-protection option is retired under the 3-backup cap');
+  assert.deepEqual(await page.locator('#backup-retention option').evaluateAll(o => o.map(x => x.value)), ['1', '2', '3', '5', '10', '20']);
+  assert.equal(await page.locator('#backup-protect-manual').count(), 0, 'manual-protection option is retired');
   await page.waitForFunction(() => !document.querySelector('#backup-retention').disabled);
-  await page.locator('#backup-retention').selectOption('3'); await settle();
+  await page.locator('#backup-retention').selectOption('10'); await settle();
   const saves = (await fixture()).calls.filter(c => c.method === 'saveServerHostingPrefs').map(c => c.payload);
-  assert.deepEqual(saves.at(-1), { id: 'alpha', backupRetentionCount: 3 });
+  assert.deepEqual(saves.at(-1), { id: 'alpha', backupRetentionCount: 10 });
+  await page.waitForFunction(() => !document.querySelector('#backup-live').disabled);
+  assert.equal(await page.locator('#backup-live').isChecked(), true, 'on unless switched off');
+  await page.locator('#backup-live').uncheck(); await settle();
+  assert.deepEqual((await fixture()).calls.filter(c => c.method === 'saveServerHostingPrefs').at(-1).payload, { id: 'alpha', liveBackups: false });
 });
 
 test('Backups relocates the real history/actions and follows the selected world after switching', async () => {

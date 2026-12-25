@@ -1,11 +1,11 @@
 import test from 'node:test';
 import { javaProbeFixture } from './java-probe-fixture.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, readdir, mkdir, lstat, readlink } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, mkdir, lstat, readlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { ServerSetupClient, mojangRuntimePlatform, discoverJava } from '../dist/src/core/server-setup.js';
+import { ServerSetupClient, mojangRuntimePlatform, discoverJava, plainRuntimeRoot } from '../dist/src/core/server-setup.js';
 
 // Java is provisioned automatically from Mojang's official runtime manifests (checksummed per file),
 // so a beginner never installs or picks Java. Fixtures only — never a real JVM or Minecraft.
@@ -122,4 +122,25 @@ test('an empty Java choice without a runtime folder is refused before any downlo
   const f = await fixture(t);
   await assert.rejects(f.client.prepare(f.staging, f.input), /Java/);
   assert.deepEqual(f.requests, []);
+});
+
+test('a Windows user name Java cannot start under gets a plainly named, private Java folder', { skip: process.platform !== 'win32' }, async t => {
+  await noSystemJava(t);
+  const dir = await mkdtemp(path.join(scratch, 'java-plain-')), programData = process.env.ProgramData;
+  process.env.ProgramData = path.join(dir, 'ProgramData'); await mkdir(process.env.ProgramData);
+  t.after(async () => { process.env.ProgramData = programData; await rm(dir, { recursive: true, force: true }); });
+  const runtimes = path.join(dir, 'Łukasz', 'runtimes');
+  assert.equal(await plainRuntimeRoot(runtimes), null, 'reading never makes one');
+  assert.equal(await plainRuntimeRoot(path.join(dir, 'Lukasz', 'runtimes'), true), null, 'ordinary names keep Java in the app folder');
+  const plain = await plainRuntimeRoot(runtimes, true);
+  assert.ok(plain.startsWith(process.env.ProgramData + path.sep));
+  assert.equal(await plainRuntimeRoot(runtimes, true), plain, 'and it stays the same');
+  const { execFileSync } = await import('node:child_process');
+  const access = execFileSync(path.join(process.env.SystemRoot, 'System32', 'icacls.exe'), [plain], { encoding: 'utf8' });
+  assert.equal(access.match(/:\(OI\)\(CI\)\(F\)/g)?.length, 3, access);
+  assert.doesNotMatch(access, /\(I\)/, 'no rights inherited from ProgramData, where other users may add files');
+  // Java installed there is found like any other.
+  const java = await javaProbeFixture(dir, { version: '21.0.7', server: false, executable: path.join(plain, 'java-runtime-delta', 'bin', 'java.exe') });
+  await writeFile(path.join(plain, 'java-runtime-delta', '.seedhost-runtime.json'), JSON.stringify({ version: 1, component: 'java-runtime-delta', java: 'bin/java.exe' }));
+  assert.deepEqual((await discoverJava(runtimes)).map(found => [found.executable, found.major]), [[java, 21]]);
 });

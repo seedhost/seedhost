@@ -60,8 +60,10 @@
     oldAddressKeep: 'Keeping the old address…',
     removeDisbandedCopy: 'Removing the closed group’s copy…',
     'disbandGroup: taking the world back': 'Taking the world back from the always-on PC before disbanding…',
+    liveBackup: 'Backing up the running server…',
     groupHandback: 'Handing the group’s world back so anyone in the group can start it…',
     'groupHandback: handing back': 'Handing the group’s world back so anyone in the group can start it…',
+    'startGroup: getting Java ready': 'Getting the right Java for this world…',
     'startGroup: handing back': 'The server didn’t start, so the world is going back to the group…',
     'startGroup: waiting for hand-back': 'Another PC has the world without hosting it. Getting it back from that PC…',
     'groupEdit: waiting for hand-back': 'Another PC has the world without hosting it. Getting it back from that PC before making your change…',
@@ -185,6 +187,8 @@
     groupSyncTried = key;
     void window.seedhost.call('syncGroupWorld').then(result => { if (result?.updated) void refresh(); }, () => undefined);
   }
+  /** A running Minecraft server can be backed up without stopping it. */
+  const canBackUpRunning = () => bridgeReady && !isBusy() && state?.server?.state === 'running' && state.server.game !== 'rust' && !state.server.modInstallError && state.server.ownership?.state === 'hosting' && state.server.ownership.owner === state.deviceId;
   const canSnapshot = () => bridgeReady && !isBusy() && Boolean(state?.server) && !state.server.modInstallError && isStopped() && ownsServer();
   const pendingOffer = () => {
     const ownership = state?.server?.ownership;
@@ -1672,7 +1676,7 @@
   let storagePanels = null;
   // Why a backup can't be deleted by hand (from listSnapshots' deleteBlock), said on hover/focus of its Delete button.
   const DELETE_BLOCK_HINTS = { current: 'The world’s current backup can’t be deleted.', pinned: 'Pinned. Unpin it to delete.', group: 'The group still needs this backup.', 'other-world': 'Another world still uses this backup.' };
-  const MAX_PINNED_BACKUPS = 2; // mirrors src/core/hosting-prefs.ts (latest + 2 pins = 3-backup cap)
+  const MAX_PINNED_BACKUPS = 19; // mirrors src/core/hosting-prefs.ts (the latest backup plus pins stay within its cap)
   function runningWorld() { return (state?.servers ?? []).some(entry => ['running', 'starting', 'stopping'].includes(entry.state)) || Boolean(state?.server && !isStopped()); }
   function renderStorage() {
     const blocker = runningWorld() ? 'Stop the running server first.' : null;
@@ -1681,27 +1685,33 @@
     window.seedStorage?.render();
   }
   function renderHistory() {
-    const context = JSON.stringify([state?.server?.serverDir, state?.server?.storeDir, state?.server?.snapshotId]);
+    const context = JSON.stringify([state?.server?.serverDir, state?.server?.storeDir, state?.server?.snapshotId, state?.server?.liveBackupAt ?? null]);
     if (context !== snapshotContext) { snapshotContext = context; snapshotRequest++; snapshotLoading = false; snapshots = null; snapshotNotice = ''; $('snapshot-list').replaceChildren(); $('backup-policy-feedback').textContent = ''; storagePanels?.world.reset(); }
     const server = state?.server;
     $('snapshot-history').hidden = !server;
     const prefs = server?.hostingPrefs || {};
-    const retention = String(prefs.backupRetentionCount || 1);
+    const retention = String(prefs.backupRetentionCount || 5);
     if ($('backup-retention') && $('backup-retention').value !== retention) {
       const opt = [...$('backup-retention').options].some(o => o.value === retention);
-      $('backup-retention').value = opt ? retention : '1';
+      // A count set elsewhere (older versions allowed any) shows as itself instead of as another choice.
+      if (!opt) $('backup-retention').append(new Option(`Last ${retention} backups`, retention));
+      $('backup-retention').value = retention;
     }
+    // While a choice is being saved the box keeps showing it.
+    if ($('backup-live')) { if (!backupPolicyBusy) $('backup-live').checked = prefs.liveBackups !== false; $('backup-live').closest('label').hidden = server?.game === 'rust'; }
     const mirrorDir = typeof prefs.backupMirrorDir === 'string' && prefs.backupMirrorDir ? prefs.backupMirrorDir : '';
     if ($('backup-mirror-path')) { $('backup-mirror-path').textContent = mirrorDir || 'Not set'; $('backup-mirror-path').title = mirrorDir; $('backup-mirror-path').classList.toggle('is-missing', !mirrorDir); }
     const policyLocked = !bridgeReady || isBusy() || !server || backupPolicyBusy;
     if ($('backup-retention')) $('backup-retention').disabled = policyLocked;
+    if ($('backup-live')) $('backup-live').disabled = policyLocked;
     if ($('pick-backup-mirror')) $('pick-backup-mirror').disabled = policyLocked;
     if ($('mirror-backup-now')) { $('mirror-backup-now').hidden = !mirrorDir; $('mirror-backup-now').disabled = policyLocked || !canSnapshot() || !snapshots?.length; }
     if ($('clear-backup-mirror')) { $('clear-backup-mirror').hidden = !mirrorDir; $('clear-backup-mirror').disabled = policyLocked; }
     $('refresh-snapshots').disabled = !bridgeReady || isBusy() || !server || snapshotLoading;
-    $('snapshot-history-status').textContent = snapshotLoading ? 'Loading backups…' : snapshotNotice || (!server ? '' : !isStopped() ? 'Stop the server to restore.' : !ownsServer() ? 'Only the current host can restore.' : server.modInstallError ? 'Repair the mod install before restoring.' : snapshots?.length ? `${snapshots.length} backup${snapshots.length === 1 ? '' : 's'} · auto-saved on stop.` : 'No backups yet · saved on stop.');
+    $('snapshot-history-status').textContent = snapshotLoading ? 'Loading backups…' : snapshotNotice || (!server ? '' : !isStopped() ? 'Stop the server to restore.' : !sharedEditable() ? groupEditBlocker() ?? 'Only the current host can restore.' : server.modInstallError ? 'Repair the mod install before restoring.' : snapshots?.length ? `${snapshots.length} backup${snapshots.length === 1 ? '' : 's'} · ${prefs.liveBackups !== false && server.game !== 'rust' ? 'saved on stop and every 2 hours' : 'auto-saved on stop'}.` : 'No backups yet · saved on stop.');
     $('snapshot-history-status').dataset.hint = 'A backup is saved automatically each time you stop the server.';
-    for (const button of $('snapshot-list').querySelectorAll('button[data-snapshot]')) button.disabled = !canSnapshot() || snapshotLoading || button.dataset.current === 'true';
+    // Restoring a group's stopped world takes it back, restores it and shares it again.
+    for (const button of $('snapshot-list').querySelectorAll('button[data-snapshot]')) button.disabled = !bridgeReady || isBusy() || !server || Boolean(server.modInstallError) || !isStopped() || !sharedEditable() || snapshotLoading || button.dataset.current === 'true';
     const canDelete = bridgeReady && !isBusy() && Boolean(server) && isStopped() && !snapshotLoading;
     for (const button of $('snapshot-list').querySelectorAll('button[data-delete-snapshot], button[data-confirm-delete]')) button.disabled = !canDelete;
     renderStorage();
@@ -1709,9 +1719,9 @@
     for (const button of $('snapshot-list').querySelectorAll('button[data-pin-snapshot]')) {
       const blockedByCap = pinsFull && button.dataset.pinned !== 'true';
       button.disabled = policyLocked || snapshotLoading || blockedByCap;
-      button.title = blockedByCap ? `You can pin up to ${MAX_PINNED_BACKUPS} backups. Unpin one first.` : button.dataset.pinned === 'true' ? 'Unpin so normal cleanup can replace this backup' : 'Pin so cleanup keeps this backup (counts toward the 3-backup limit)';
+      button.title = blockedByCap ? `You can pin up to ${MAX_PINNED_BACKUPS} backups. Unpin one first.` : button.dataset.pinned === 'true' ? 'Unpin so normal cleanup can replace this backup' : 'Pin so cleanup keeps this backup (counts toward the number kept)';
     }
-    if (bridgeReady && server && isStopped() && ownsServer() && snapshots === null && !snapshotLoading && !snapshotNotice) queueMicrotask(() => void loadSnapshots(false));
+    if (bridgeReady && server && (isStopped() && sharedEditable() || canBackUpRunning()) && snapshots === null && !snapshotLoading && !snapshotNotice) queueMicrotask(() => void loadSnapshots(false));
   }
   async function loadSnapshots(foreground = true) {
     if (!bridgeReady || !state?.server || snapshotLoading) return;
@@ -1726,16 +1736,17 @@
         const title = snapshot.current ? 'Latest backup' : `Backup ${result.length - idx}`;
         return {
           key: snapshot.id,
-          sig: JSON.stringify([snapshot.id, title, snapshot.current, snapshot.bytes, snapshot.fileCount, Boolean(snapshot.pinned), Boolean(snapshot.manual), snapshot.deleteBlock ?? null]),
+          sig: JSON.stringify([snapshot.id, title, snapshot.current, snapshot.bytes, snapshot.fileCount, Boolean(snapshot.pinned), Boolean(snapshot.manual), Boolean(snapshot.live), snapshot.savedAt ?? null, snapshot.deleteBlock ?? null]),
           build: () => {
             const item = element('li', 'snapshot-item' + (snapshot.pinned ? ' is-pinned' : ''));
             const content = element('div');
             const titleRow = element('div', 'snapshot-title-row');
             titleRow.append(element('strong', 'snapshot-title', title));
             if (snapshot.pinned) titleRow.append(element('span', 'badge is-running snapshot-badge', 'Pinned'));
+            if (snapshot.live) titleRow.append(element('span', 'badge snapshot-badge', 'While running'));
             if (snapshot.manual) titleRow.append(element('span', 'badge snapshot-badge', 'Manual'));
             const code = element('code', 'snapshot-identifier', snapshot.id.slice(0, 12)); code.title = snapshot.id;
-            const meta = element('p', 'field-help', `${formatBytes(snapshot.bytes)} · ${snapshot.fileCount} files · `); meta.append(code);
+            const meta = element('p', 'field-help', `${snapshot.savedAt ? new Date(snapshot.savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + ' · ' : ''}${formatBytes(snapshot.bytes)} · ${snapshot.fileCount} files · `); meta.append(code);
             content.append(titleRow, meta);
             const actions = element('div', 'snapshot-actions');
             const pinBtn = element('button', 'button button-small' + (snapshot.pinned ? ' is-pinned' : ''), snapshot.pinned ? 'Unpin' : 'Pin');
@@ -1768,7 +1779,11 @@
   }
   $('backup-retention')?.addEventListener('change', () => {
     const n = Number($('backup-retention').value);
-    if (Number.isSafeInteger(n) && n >= 1 && n <= 3) void saveBackupPolicy({ backupRetentionCount: n }, n === 1 ? 'Keeping the latest backup only.' : `Keeping the last ${n} backups.`);
+    if (Number.isSafeInteger(n) && n >= 1 && n <= 20) void saveBackupPolicy({ backupRetentionCount: n }, n === 1 ? 'Keeping the latest backup only.' : `Keeping the last ${n} backups.`);
+  });
+  $('backup-live')?.addEventListener('change', () => {
+    const on = $('backup-live').checked;
+    void saveBackupPolicy({ liveBackups: on }, on ? 'Backing up every 2 hours while the server runs.' : 'Backing up only when the server stops.');
   });
   $('pick-backup-mirror')?.addEventListener('click', async () => {
     const id = state?.server?.id; if (!id || $('pick-backup-mirror').disabled) return;
@@ -2060,7 +2075,7 @@
     $('force-stop-server').hidden = !stopRecovery;
     $('force-stop-server').disabled = blocked || !stopRecovery;
     $('stop-recovery-reminder').hidden = !stopRecovery;
-    $('create-snapshot').disabled = !canSnapshot();
+    $('create-snapshot').disabled = !canSnapshot() && !canBackUpRunning();
     $('clean-up').disabled = blocked || !server || !isStopped();
     $('clean-up').setAttribute('aria-expanded', String(Boolean(storagePanels?.world.isOpen())));
     const recoverable = ownership?.owner === state?.deviceId && ownership?.state === 'uncertain' && !ownership?.offer && isStopped();

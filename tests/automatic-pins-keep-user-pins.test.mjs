@@ -35,14 +35,15 @@ async function world(t) {
 
 test('resetting the world never unpins backups the person pinned', async (t) => {
   const { app, server, pinNewBackup, pins } = await world(t);
-  const mine = [await pinNewBackup(), await pinNewBackup()];
+  const mine = [];
+  for (let i = 0; i < 19; i++) mine.push(await pinNewBackup()); // Every slot.
   await app.resetWorld(server.id, { seedMode: 'random' });
   assert.deepEqual((await pins()).sort(), [...mine].sort());
   // And the next ordinary backup's clean-up keeps them.
   await app.createSnapshot();
   const rows = await app.listSnapshots();
   for (const id of mine) assert.ok(rows.some((row) => row.id === id), 'pinned backup survived clean-up');
-  assert.ok((await app.getState()).logs.some((line) => /kept your 2 pinned backups/i.test(line)), 'the log says the automatic backup was not pinned');
+  assert.ok((await app.getState()).logs.some((line) => /kept your 19 pinned backups/i.test(line)), 'the log says the automatic backup was not pinned');
 });
 
 test('a newer automatic backup replaces the older automatic pin, not the person\'s own pin', async (t) => {
@@ -50,10 +51,14 @@ test('a newer automatic backup replaces the older automatic pin, not the person\
   const mine = await pinNewBackup();
   await app.resetWorld(server.id, { seedMode: 'random' });
   const firstAutomatic = (await pins()).find((id) => id !== mine);
+  await writeFile(path.join(server.serverDir, 'world.dat'), 'played on');
+  await app.resetWorld(server.id, { seedMode: 'random' });
+  assert.ok((await pins()).includes(firstAutomatic), 'two automatic backups are kept');
+  await writeFile(path.join(server.serverDir, 'world.dat'), 'and again');
   assert.ok(firstAutomatic, 'the first automatic backup was pinned in the free slot');
   await app.resetWorld(server.id, { seedMode: 'random' });
   const now = await pins();
   assert.ok(now.includes(mine), 'the person\'s pin is kept');
   assert.ok(!now.includes(firstAutomatic), 'the older automatic pin made room');
-  assert.equal(now.length, 2);
+  assert.equal(now.length, 3, 'whole old worlds don’t pile up');
 });

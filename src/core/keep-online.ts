@@ -287,6 +287,11 @@ export type RunnerTick = 'off' | 'started' | 'running' | 'someone-else' | 'busy'
  * hosts it, start it on this PC; when a member presses Start, stop it (Stop saves and hands the world back as usual)
  * so their Start continues. Started by the desktop app for each group it runs; `tick` is also callable directly.
  */
+const MAX_RESTART_WAIT_MS = 30 * 60_000;
+/** A world that ran this long wasn't broken. */
+const STEADY_MS = 10 * 60_000;
+const waitText = (ms: number): string => ms < 90_000 ? `${Math.max(1, Math.round(ms / 1000))} seconds` : `${Math.round(ms / 60_000)} minutes`;
+
 export class AlwaysOnRunner {
   private timer?: NodeJS.Timeout;
   private ticking?: Promise<RunnerTick>;
@@ -294,9 +299,22 @@ export class AlwaysOnRunner {
   /** This runner started the world running here (not someone at this PC pressing Start). */
   private startedHere = false;
   get startedByRunner(): boolean { return this.startedHere; }
+  /** Starts in a row that failed or crashed within minutes. Each one doubles the wait, so a broken world isn't restarted for ever. */
+  private strikes = 0;
+  private startedAt: number | null = null;
+  private nextStartAt = 0;
+  private now(): number { return this.options.now?.() ?? Date.now(); }
+  private strike(): void {
+    this.strikes++;
+    this.startedAt = null;
+    this.nextStartAt = this.strikes < 2 ? 0 : this.now() + Math.min(MAX_RESTART_WAIT_MS, 30_000 * 2 ** (this.strikes - 2));
+  }
+  /** Someone hosted or changed the world, so what went wrong before may be fixed. */
+  private forgive(): void { this.strikes = 0; this.startedAt = null; this.nextStartAt = 0; }
+
   /** The last reason the world could not be started here, in plain words (shown on this PC). */
   lastError: string | null = null;
-  constructor(private readonly app: AlwaysOnRunnerApp, private readonly relay: RelayNode, private readonly options: { settleMs?: number; log?: (line: string) => void } = {}) {
+  constructor(private readonly app: AlwaysOnRunnerApp, private readonly relay: RelayNode, private readonly options: { settleMs?: number; log?: (line: string) => void; now?: () => number } = {}) {
     relay.onYield = () => this.yieldWorld();
   }
 
@@ -327,7 +345,18 @@ export class AlwaysOnRunner {
     if (!this.mine()) return 'off';
     const group = this.relay.identity.fingerprint;
     const blockedBefore = await this.startBlocked(group);
+    if (blockedBefore === 'someone-else') this.forgive();
+    if (blockedBefore === 'running' && this.startedAt !== null && this.now() - this.startedAt > STEADY_MS) { this.forgive(); this.lastError = null; }
     if (blockedBefore) return blockedBefore;
+    if (this.startedAt !== null) {
+      // This PC started it and it is no longer running, though nobody asked for it: it crashed, or was stopped here.
+      if (this.now() - this.startedAt > STEADY_MS) this.forgive(); else this.strike();
+      if (this.strikes > 1) {
+        this.lastError = `The world crashed ${this.strikes} times in a row on this PC. It will try again in ${waitText(this.nextStartAt - this.now())}, or right after someone else hosts it.`;
+        this.options.log?.(this.lastError);
+      }
+    }
+    if (this.now() < this.nextStartAt) return 'failed';
     if ((this.options.settleMs ?? 5000) > 0) await new Promise(resolve => setTimeout(resolve, this.options.settleMs ?? 5000));
     // A member pressing Start (yield) or any local work during the settle delay must win.
     if (!this.mine()) return 'off';
@@ -336,13 +365,16 @@ export class AlwaysOnRunner {
     try {
       await this.app.startGroup(group, true);
       this.startedHere = true;
-      this.lastError = null;
+      this.startedAt = this.now();
+      if (!this.strikes) this.lastError = null;
       this.options.log?.('Nobody else is hosting, so this PC runs the group’s world.');
       return 'started';
     } catch (error) {
       this.lastError = String((error as Error)?.message ?? error).slice(0, 400);
       this.options.log?.('This PC could not run the group’s world: ' + this.lastError);
-      return /hosting right now|has the world|checked out|pending/i.test(this.lastError) ? 'someone-else' : 'failed';
+      if (/hosting right now|has the world|checked out|pending/i.test(this.lastError)) return 'someone-else';
+      this.strike();
+      return 'failed';
     }
   }
 
@@ -354,6 +386,7 @@ export class AlwaysOnRunner {
       const state = await this.app.getState();
       if (state.server?.group?.fingerprint === this.relay.identity.fingerprint && ['running', 'starting'].includes(state.server.state)) await this.app.stopServer();
       this.startedHere = false;
+      this.forgive();
     } finally { this.yielding = false; }
   }
 

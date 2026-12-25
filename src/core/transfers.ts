@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, open, rm, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { TLSSocket } from 'node:tls';
 import { connectPeer, readBinaryFrame, readFrame, writeBinaryFrame, writeFrame, type PeerIdentity } from './peer-transport.js';
-import { assertSafeStore, loadManifest, parseManifest, syncDirectory, type SnapshotManifest } from './snapshots.js';
+import { assertSafeStore, loadManifest, parseManifest, syncDirectory, type SnapshotManifest, setAside } from './snapshots.js';
 import type { TransferOffer } from './ownership.js';
 import { placeNewFile } from './atomic-fs.js';
 export type { TransferOffer } from './ownership.js';
@@ -41,7 +41,8 @@ const NEED_BATCH_SIZE = 12000;
 const DEFAULT_NEED_PROGRESS_INTERVAL_MS = 20000;
 const MAX_NEED_PROGRESS_FRAMES = 1800;
 const MAX_MANIFEST_BYTES = 64 * 1024 ** 2;
-const MAX_FILE_ENTRIES = 65536;
+/** The same number a .zip import accepts: map renderers and modpacks go well past 65,536 files. */
+const MAX_FILE_ENTRIES = 250_000;
 const MAX_OBJECT_BYTES = 16 * 1024 ** 3;
 const MAX_TOTAL_BYTES = 128 * 1024 ** 3;
 const DEFAULT_RESERVE_BYTES = 1024 ** 3;
@@ -206,6 +207,13 @@ export async function requireFreeSpaceFor(directory: string, neededBytes: number
   }
 }
 
+/**
+ * On an error from sending: the receiver was never told the transfer is complete, so it can't have taken the world.
+ * Without it, whether the receiver took the world is unknown.
+ */
+export const NOT_TAKEN = 'TRANSFER_NOT_TAKEN';
+const notTaken = (error: unknown) => Object.assign(error instanceof Error ? error : new Error(String(error)), { notTaken: NOT_TAKEN });
+
 export interface SendResult { snapshot: SnapshotManifest; filesSent: number; bytesSent: number; ownershipAccepted: boolean }
 
 /**
@@ -214,7 +222,7 @@ export interface SendResult { snapshot: SnapshotManifest; filesSent: number; byt
  */
 export async function sendSnapshotToPeer(identity: PeerIdentity, peer: TransferPeer, storeDir: string,
   snapshotId: string, offer?: TransferOffer, { preface, protocolVersion = PROTOCOL_VERSION_V3 }: SendOptions = {}): Promise<SendResult> {
-  const prepared = await prepareSend(storeDir, snapshotId, offer);
+  const prepared = await prepareSend(storeDir, snapshotId, offer).catch((error) => { throw notTaken(error); });
   const socket = await connectPeer(identity, peer.fingerprint, peer.host, peer.port);
   try {
     if (preface !== undefined) await writeFrame(socket, preface);
@@ -240,6 +248,8 @@ async function prepareSend(storeDir: string, snapshotId: string, offer?: Transfe
 
 async function sendPrepared(socket: TLSSocket, { storeDir, snapshotId, snapshot, offer, batches, objects }: Awaited<ReturnType<typeof prepareSend>>, beforeComplete?: () => Promise<void>, protocolVersion: TransferProtocolVersion = PROTOCOL_VERSION): Promise<SendResult> {
   {
+    let completing = false;
+    try {
     const version = protocolVersion === PROTOCOL_VERSION_V4 || protocolVersion === PROTOCOL_VERSION_V3 ? protocolVersion : PROTOCOL_VERSION;
     const chunkBytes = version >= PROTOCOL_VERSION_V3 ? V3_CHUNK_BYTES : CHUNK_BYTES;
     await writeTransferFrame(socket, { type: 'snapshot', version, snapshotId, parentId: snapshot.parentId,
@@ -299,6 +309,7 @@ async function sendPrepared(socket: TLSSocket, { storeDir, snapshotId, snapshot,
       } finally { await handle.close(); }
     }
     // Receiver callbacks cannot accept authority before complete. Fence cancellation durably first.
+    completing = true;
     await beforeComplete?.();
     await writeTransferFrame(socket, { type: 'complete', snapshotId, filesSent, bytesSent });
     const ack = await frame(socket, SLOW_PHASE_TIMEOUT_MS);
@@ -307,6 +318,7 @@ async function sendPrepared(socket: TLSSocket, { storeDir, snapshotId, snapshot,
         typeof ack.ownershipAccepted !== 'boolean') throw new Error('Snapshot acknowledgment id/counters mismatch');
     if (ack.ownershipAccepted && !offer) throw new Error('Ownership acknowledgment without a transfer offer');
     return { snapshot, filesSent, bytesSent, ownershipAccepted: ack.ownershipAccepted };
+    } catch (error) { throw completing ? error : notTaken(error); }
   }
 }
 
@@ -359,11 +371,13 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
       heartbeatTimer.unref?.();
     }
     let missingFlags: boolean[];
+    const damaged = new Set<string>();
     try {
       missingFlags = await mapLimit(uniqueObjects, IO_CONCURRENCY, async (object) => {
         try { await verifyFile(path.join(storeDir, 'objects', object.hash), object); return false; }
         catch (error) {
-          // A corrupt published object is not silently trusted or overwritten. Quarantine is a separate local operation.
+          // A damaged copy here (a failing drive, a power cut) is fetched again; it is set aside once the good one arrived.
+          if (/^Object integrity/.test(String((error as Error).message))) { damaged.add(object.hash); return true; }
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
           return true;
         }
@@ -480,6 +494,7 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
     const objectsDir = path.join(storeDir, 'objects'), snapshotsDir = path.join(storeDir, 'snapshots');
     await mkdir(objectsDir, { recursive: true });
     await mkdir(snapshotsDir, { recursive: true });
+    await mapLimit([...damaged], IO_CONCURRENCY, (hash) => setAside(storeDir, path.join(objectsDir, hash)));
     await mapLimit(hashes, IO_CONCURRENCY, (hash) =>
       publishObject(path.join(staging!, 'objects', hash), path.join(objectsDir, hash), objects.get(hash)!, stagedStats.get(hash)));
     if (hashes.length) await syncDirectory(objectsDir);

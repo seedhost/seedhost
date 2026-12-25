@@ -9,7 +9,7 @@ import { RelayNode } from '../dist/src/core/relay.js';
 import { SeedHostApplication } from '../dist/src/core/application.js';
 import { createIdentity } from '../dist/src/core/peer-transport.js';
 
-test('backups, restores and hand-offs of a parked world explain that it rests on the always-on PC', async (t) => {
+test('backups and hand-offs of a parked world explain that it rests on the always-on PC', async (t) => {
   const root = await mkdtemp(path.join(process.env.TMPDIR, 'not-held-words-'));
   const source = path.join(root, 'source'); await mkdir(source);
   await writeFile(path.join(source, 'eula.txt'), 'eula=true\n');
@@ -27,6 +27,7 @@ test('backups, restores and hand-offs of a parked world explain that it rests on
   await app.parkAtRelay();
   const parked = /^Error: source is resting on its group’s always-on PC, not on this PC\. Press Start server to take it back first\. Nothing was changed\.$/;
   await assert.rejects(app.createSnapshot(), parked);
-  await assert.rejects(app.restoreSnapshot(server.snapshotId), parked);
   await assert.rejects(app.handoff(relay.identity.fingerprint), parked);
+  await app.restoreSnapshot(server.snapshotId); // Takes the world back, restores it and shares it again.
+  assert.equal((await app.getState()).server.ownership.state, 'transferred');
 });

@@ -58,7 +58,7 @@ test('UX groups label bound local server and remote pending label without invent
  const pending=await page.locator('[data-hosting-group="'+ 'd'.repeat(64)+'"]').textContent();
  assert.match(pending,/Remote world/);assert.match(pending,/World not on this PC yet/);assert.doesNotMatch(pending,/Existing world/);
 });
-test('UX inline Home notices require explicit incoming handoff response and explain download working copy',async t=>{
+test('UX inline Home notices require explicit incoming handoff response',async t=>{
  const state={...appState(server()),appNotice:'Quit refused while an operation is busy',incomingHandoff:{id:'offer-1',source:'Sam PC',snapshotId:'revision-1'}};
  const page=await renderer(t,state);
  assert.equal(await page.locator('#home-panel').isVisible(),true);
@@ -67,7 +67,6 @@ test('UX inline Home notices require explicit incoming handoff response and expl
  assert.equal(await page.evaluate(()=>window.fixture.calls.some(c=>c.method==='respondIncomingHandoff')),false);
  await page.locator('#incoming-handoff-decline').click();await settled(page);
  assert.deepEqual(await page.evaluate(()=>window.fixture.calls.find(c=>c.method==='respondIncomingHandoff').payload),{id:'offer-1',accepted:false});
- await page.locator('#nav-setup').click();assert.match(await page.locator('#setup-download-note').textContent(),/chosen.*folder.*subfolder|chosen.*directory.*subfolder/);assert.match(await page.locator('#setup-download-note').textContent(),/separate managed working copy/);
 });
 test('incoming inline consent remains actionable while the receive operation holds the mutation lock',async t=>{
  const id='12345678-1234-4234-8234-123456789abc';

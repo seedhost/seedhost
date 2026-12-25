@@ -26,7 +26,7 @@
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.5-57606a?style=flat-square" alt="Node.js"></a>
 </p>
 
-> **Current release: 1.1.1** — unsigned portable builds for Windows x64 and Linux x64. Adds Rust servers and optional SeedHost Premium. Keep independent backups of worlds you care about.
+> **Current release: 1.1.4** — unsigned portable builds for Windows x64 and Linux x64. Backs up worlds while you play and lets friends host without setting up Java. Keep independent backups of worlds you care about.
 >
 > The app is called **Seed Hosting**. The repository, package, CLI, IPC channel and profile directory use the `seedhost` name.
 
@@ -74,6 +74,7 @@ scoop install seedhost
 
 - Builds are unsigned. If Windows shows a SmartScreen warning, choose **More info → Run anyway**.
 - Linux builds need a desktop keyring such as GNOME Keyring and never fall back to plaintext key storage.
+- Ubuntu 23.10 and newer block the sandbox of downloaded apps. If Seed Hosting doesn't open, run `sudo ./seedhost-launch.sh --allow-sandbox` once in its folder.
 - Packaged builds update in-app from **Settings → App → Updates** after checking `SHA256SUMS.txt`.
 - Other manifests (winget, Scoop, AUR), checksums and signing plans live in [`packaging/README.md`](packaging/README.md) and [`docs/code-signing.md`](docs/code-signing.md).
 

@@ -115,17 +115,16 @@ async function logGuardForArgsFile(serverDir: string, argument: string): Promise
 /**
  * JVM options every start of a Minecraft server needs, whatever its saved launch settings say (which stay untouched):
  * - Paper, Purpur, Forge and NeoForge look for a terminal on stdin. SeedHost always gives them a pipe, and on Windows
- *   asking a pipe that is being read never returns, so Paper 1.18–1.20.4 hung forever on Stop.
+ *   asking a pipe that is being read never returns, so Paper 1.18–1.20.4 hung forever on Stop. An imported server's jar
+ *   can have any name, so every server is told; the others ignore it.
  * - Old server jars get Mojang's Log4Shell fix, or any player's chat message could run code on this PC.
  */
 export async function withLaunchGuards(serverDir: string, args: readonly string[]): Promise<string[]> {
   const has = (property: string) => args.some(arg => arg.startsWith(`-D${property}=`));
   const at = args.indexOf('-jar'), jar = at >= 0 ? args[at + 1] : undefined;
   const guards: string[] = [];
-  const console_ = jar !== undefined ? /^(?:paper|purpur|folia|spigot|craftbukkit|forge|neoforge)/i.test(path.basename(jar))
-    : args.some(arg => /^@libraries\/net\/(?:minecraftforge|neoforged)\//.test(arg));
-  if (console_ && !has('terminal.jline')) guards.push('-Dterminal.jline=false');
   const argsFile = jar === undefined ? args.find(arg => /^@libraries\/net\/(?:minecraftforge|neoforged)\//.test(arg)) : undefined;
+  if ((jar || argsFile) && !has('terminal.jline')) guards.push('-Dterminal.jline=false');
   if ((jar || argsFile) && !has('log4j.configurationFile') && !has('log4j2.configurationFile') && !has('log4j2.formatMsgNoLookups')) {
     // An unreadable jar fails the launch itself with a better message than this check could give.
     const guard = await (jar ? logGuardFor(serverDir, jar) : logGuardForArgsFile(serverDir, argsFile!)).catch(() => null);

@@ -58,6 +58,9 @@ export function currentPeriodYm(now = Date.now()): string {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
+/** Everything stored under one name moves to another; `account` is relinked in the same step. */
+export interface AccountMove { from: string; to: string; account?: string }
+
 export class PremiumStore {
   private db!: DatabaseSync;
 
@@ -129,6 +132,10 @@ export class PremiumStore {
         event_type TEXT NOT NULL,
         processed_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS account_links (
+        account_id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE
+      );
     `);
 
     // Backwards-compatible migrations for existing SQLite databases
@@ -154,7 +161,84 @@ export class PremiumStore {
     this.db?.close();
   }
 
-  // A durable attempt key also covers a lost response or service restart between Stripe and SQLite.
+  // ---- Which SeedHost account a name belongs to ----
+  // Rows are keyed by username; the directory's permanent account ID says whose they are when a name changes.
+
+  accountIdOf(username: string): string | null {
+    const row = this.db.prepare('SELECT account_id FROM account_links WHERE username = ?').get(username) as { account_id: string } | undefined;
+    return row?.account_id ?? null;
+  }
+
+  usernameOfAccount(accountId: string): string | null {
+    const row = this.db.prepare('SELECT username FROM account_links WHERE account_id = ?').get(accountId) as { username: string } | undefined;
+    return row?.username ?? null;
+  }
+
+  /** What has to move before this account can use this name. Apply in order with `moveAccount`, then `linkAccount`. */
+  accountMoves(identity: { account: string; username: string; previous: string[] }): AccountMove[] {
+    const moves: AccountMove[] = [];
+    const holder = this.accountIdOf(identity.username);
+    // The name's last owner renamed and hasn't been back: keep their data under their ID until they sign in again.
+    if (holder && holder !== identity.account) moves.push({ from: identity.username, to: `#${holder}`, account: holder });
+    const known = this.usernameOfAccount(identity.account);
+    if (known) {
+      if (known !== identity.username) moves.push({ from: known, to: identity.username, account: identity.account });
+      return moves;
+    }
+    // First visit since accounts have IDs: collect what earlier names of this account hold.
+    for (const name of identity.previous) {
+      if (name === identity.username || this.accountIdOf(name)) continue;
+      const held = ['premium_users', 'cloud_snapshots', 'ai_usage', 'checkout_attempts']
+        .some(table => this.db.prepare(`SELECT 1 FROM ${table} WHERE username = ? LIMIT 1`).get(name));
+      if (held) moves.push({ from: name, to: identity.username });
+    }
+    return moves;
+  }
+
+  moveAccount({ from, to, account }: AccountMove): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // Never replace a live subscription with another one; the row left behind still answers Stripe's events.
+      if (this.getUser(from).updatedAt && !this.getUser(to).stripeSubscriptionId) {
+        this.db.prepare('DELETE FROM premium_users WHERE username = ?').run(to);
+        this.db.prepare('UPDATE premium_users SET username = ? WHERE username = ?').run(to, from);
+      }
+      this.db.prepare(`INSERT INTO ai_usage (username, period_ym, message_count, input_tokens, output_tokens, spend_micro_usd, reserved_micro_usd, updated_at)
+        SELECT ?, period_ym, message_count, input_tokens, output_tokens, spend_micro_usd, reserved_micro_usd, updated_at FROM ai_usage WHERE username = ?
+        ON CONFLICT(username, period_ym) DO UPDATE SET
+          message_count = message_count + excluded.message_count,
+          input_tokens = input_tokens + excluded.input_tokens,
+          output_tokens = output_tokens + excluded.output_tokens,
+          spend_micro_usd = spend_micro_usd + excluded.spend_micro_usd,
+          reserved_micro_usd = reserved_micro_usd + excluded.reserved_micro_usd`).run(to, from);
+      this.db.prepare('DELETE FROM ai_usage WHERE username = ?').run(from);
+      this.db.prepare('UPDATE cloud_snapshots SET username = ? WHERE username = ?').run(to, from);
+      this.db.prepare('UPDATE sessions SET username = ? WHERE username = ?').run(to, from);
+      this.db.prepare('UPDATE OR IGNORE checkout_attempts SET username = ? WHERE username = ?').run(to, from);
+      if (account) this.linkAccount(account, to);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  linkAccount(account: string, username: string): void {
+    this.db.prepare('INSERT INTO account_links (account_id, username) VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET username = excluded.username').run(account, username);
+  }
+
+  /** Whose Checkout this is, even if they changed their username while paying. */
+  checkoutUsername(sessionId: string): string | null {
+    const row = this.db.prepare('SELECT username FROM checkout_attempts WHERE session_id = ?').get(sessionId) as { username: string } | undefined;
+    return row?.username ?? null;
+  }
+
+  /** Forget a Checkout Stripe never confirmed opening: nobody has its payment page, so nothing can be paid on it. */
+  dropUnopenedCheckout(username: string): void {
+    this.db.prepare('DELETE FROM checkout_attempts WHERE username = ? AND session_id IS NULL').run(username);
+  }
+
+  // One attempt per account, kept across restarts: it leads back to the payment page that is already open.
   checkoutAttempt(username: string, selection: ModularSelection) {
     this.db.prepare(`INSERT OR IGNORE INTO checkout_attempts (username, attempt_id, selection_json, created_at)
       VALUES (?, ?, ?, ?)`).run(username, randomUUID(), JSON.stringify(selection), Date.now());

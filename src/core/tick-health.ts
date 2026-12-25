@@ -45,7 +45,7 @@ export function isTickProbeLine(line: string): boolean {
   if (typeof line !== 'string' || !line || line.length > 512) return false;
   const clean = line.replace(/\u001b\[[0-9;]*m/g, '').replace(/§[0-9a-fk-or]/gi, '');
   // Drop "[12:00:00] [Server thread/INFO] [logger]:" style prefixes; a chat line ("<Steve> ...") keeps its text.
-  const message = clean.replace(/^\s*(?:\[[^\]]*\]\s*)+:?\s*/, '').trim();
+  const message = clean.replace(/^\s*(?:\[[^\]]*\]\s*)+:?\s*/, '').replace(/^System chat: /, '').trim(); // Minecraft 26 adds that.
   return PROBE_REPLIES.some((pattern) => pattern.test(message));
 }
 

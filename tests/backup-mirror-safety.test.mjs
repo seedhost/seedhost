@@ -16,7 +16,7 @@ async function fixture(t) {
     await mkdir(path.join(source, 'world'), { recursive: true });
     await writeFile(path.join(source, 'world', 'level.dat'), text);
     const snapshot = await createSnapshot(source, storeDir);
-    return { storeDir, snapshotId: snapshot.id, mirrorDir, forbiddenRoots: [source, storeDir], serverId: key.repeat(32), serverName: 'Valley One' };
+    return { storeDir, snapshotId: snapshot.id, mirrorDir, forbiddenRoots: [source, storeDir], serverId: key.repeat(32), serverName: 'Valley One', retentionCount: 1 };
   }
   return { mirrorDir, revision };
 }

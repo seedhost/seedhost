@@ -4,13 +4,15 @@ import path from 'node:path';
 import { durableWriteFile } from './atomic-fs.js';
 import { isServerId } from './saved-state.js';
 
-export const DEFAULT_BACKUP_RETENTION = 1;
+export const DEFAULT_BACKUP_RETENTION = 5;
 /** Hard product cap: SeedHost keeps at most this many backups per server, pinned ones included. */
-export const MAX_BACKUP_RETENTION = 3;
-export const RECOMMENDED_BACKUP_RETENTION = MAX_BACKUP_RETENTION;
+export const MAX_BACKUP_RETENTION = 20;
+export const RECOMMENDED_BACKUP_RETENTION = DEFAULT_BACKUP_RETENTION;
 export const MIN_BACKUP_RETENTION = 1;
 /** The latest backup always survives, so pins may use every other slot under the cap. */
 export const MAX_PINNED_BACKUPS = MAX_BACKUP_RETENTION - 1;
+/** Of those, the ones SeedHost pins by itself before a reset, Optimize or version switch: each can be a whole old world. */
+export const MAX_AUTOMATIC_PINS = 2;
 export const MAX_CRASH_RESTARTS_WINDOW = 3;
 export const CRASH_RESTART_WINDOW_MS = 10 * 60 * 1000;
 
@@ -135,7 +137,7 @@ export function validateServerHostingPrefsPatch(input: unknown): ServerHostingPr
   return patch;
 }
 
-/** Files written by earlier preview builds may exceed today's 3-backup cap; fold them into it instead of failing to load. */
+/** Files written by other builds may exceed today's cap; fold them into it instead of failing to load. */
 function normalizeStoredServerPrefs(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const p = { ...(value as Record<string, unknown>) };
