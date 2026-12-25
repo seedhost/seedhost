@@ -69,7 +69,7 @@ import { initializeOnboardingScope, readOnboarding, saveOnboarding, validateOnbo
 import { readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
 import { LIVE_BACKUP_INTERVAL_MS, excludeWhileRunning, liveBackupsToKeep, readLiveBackups, whileSavingIsPaused, writeLiveBackups, type LiveBackups } from './live-backup.js';
-import { ServerSetupClient, discoverJava, probeJava, setupNameForExistingServer, SUPPORTED_SERVER_LOADERS, type CreateServerInput, type ServerLoader } from './server-setup.js';
+import { ServerSetupClient, discoverJava, probeJava, setupNameForExistingServer, isServerLoader, type CreateServerInput, type ServerLoader } from './server-setup.js';
 import { validateSimpleProfileInput, validateCustomJavaArgs, withCustomJavaArgs, withoutJvmHeapArgs, type SimpleProfileInput } from './java-arguments.js';
 import { findAlwaysOnPC, normalizePairingCode, pairingInvite, type FoundAlwaysOn } from './always-on.js';
 import { readGameGateway, saveGameGatewayConfig, validateGameGateway } from './game-gateway-config.js';
@@ -4199,7 +4199,7 @@ export class SeedHostApplication {
   async listUpgradeVersions(id: string, input: { loader?: ServerLoader } = {}) {
     const server = this.selectedServer(id);
     const target = await modTarget(server.serverDir, await readModIndex(server.serverDir)).catch(() => null);
-    const currentLoader: ServerLoader = target?.loader === 'quilt' ? 'fabric' : target?.loader ?? 'vanilla';
+    const currentLoader: ServerLoader = target?.loader ?? 'vanilla';
     const loader = input.loader ?? currentLoader;
     const versions = await (this.options.serverSetup ?? new ServerSetupClient()).listLoaderVersions(loader);
     const current = target?.gameVersion ?? null;
@@ -4215,7 +4215,7 @@ export class SeedHostApplication {
   async upgradeServer(id: string, input: { targetGameVersion: string; targetLoader?: ServerLoader; updateMods: boolean; allowOlder?: boolean }) {
     this.assertStopped();
     if (!isGameVersion(input.targetGameVersion)) throw new Error('Choose a valid target Minecraft version');
-    if (input.targetLoader !== undefined && !(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(input.targetLoader)) {
+    if (input.targetLoader !== undefined && !isServerLoader(input.targetLoader)) {
       throw new Error('Choose a supported server loader');
     }
     return this.operation('upgradeServer', token => this.editGroupWorld(token, async () => {
@@ -4226,7 +4226,7 @@ export class SeedHostApplication {
       await Promise.all([assertModInstallComplete(server.serverDir), assertServerFileTransactionsComplete(server.serverDir)]);
       const index = await readModIndex(server.serverDir);
       const currentTarget = await modTarget(server.serverDir, index);
-      const fallbackLoader: ServerLoader = currentTarget.loader && currentTarget.loader !== 'quilt' ? currentTarget.loader : 'vanilla';
+      const fallbackLoader: ServerLoader = currentTarget.loader ?? 'vanilla';
       const targetLoader: ServerLoader = input.targetLoader ?? fallbackLoader;
       const backupName = switchBackupName(targetLoader, input.targetGameVersion);
       const previousGameVersion = currentTarget.gameVersion ?? null;
@@ -7172,14 +7172,15 @@ export class SeedHostApplication {
   }
 
   /** Read-only, so it is allowed while hosting and on any PC that has the files. */
-  async exportClientPack(destination: string): Promise<{ mods: number; bytes: number }> {
+  async exportClientPack(destination: string, options: { address?: string | null } = {}): Promise<{ mods: number; bytes: number }> {
     return this.operation('exportClientPack', async () => {
       await this.refreshBeforeExport();
       const server = this.activeServer();
       if (!server) throw new Error('No server imported');
       await assertModInstallComplete(server.serverDir);
-      await readModIndex(server.serverDir);
-      const result = await exportClientPack(server.serverDir, destination);
+      const target = await modTarget(server.serverDir, await readModIndex(server.serverDir)), kind = await this.serverKind(server, target);
+      const loader = kind.loader === 'vanilla' ? null : kind.loader;
+      const result = await exportClientPack(server.serverDir, destination, { name: server.name, gameVersion: kind.gameVersion, loader, loaderVersion: await this.detectLoaderVersion(server.serverDir, loader), address: options.address ?? null });
       this.log(`Exported ${result.mods} client mod(s) to ${destination}.`);
       return result;
     });
@@ -8600,7 +8601,8 @@ export class SeedHostApplication {
         if (!status) throw new Error('The group’s always-on PC no longer has a copy of the world.' + unchanged);
         if (status.state !== 'transferred' || status.owner === me) return status;
         const name = status.ownerName ?? 'Another member';
-        if (status.hosting && (!yielded || (stillHandingOver && Date.now() < handoverDeadline))) {
+        // While it hands over, its server is already off and the world is still being stored: not hosting, not free yet.
+        if (stillHandingOver ? Date.now() < handoverDeadline : status.hosting && !yielded) {
           // "Address + server": the always-on PC runs the world only while nobody else does; it hands it over now.
           const keep = await relayAlwaysOnStatus(this.identity, relay).catch(() => null);
           if (keep?.alwaysOn?.mode === 'server' && keep.alwaysOn.device === status.owner) {
@@ -8608,6 +8610,7 @@ export class SeedHostApplication {
             // Asked before and still at it: an always-on PC with an older version answers at once, so don't hurry it.
             if (yielded) await new Promise(resolve => setTimeout(resolve, 1000));
             yielded = true;
+            stillHandingOver = false;
             await relayAlwaysOnYield(this.identity, relay).catch((error) => {
               // Its answer is only that 90 seconds have passed: a big world is still being saved and stored.
               if (/hand the world over in time/.test(String((error as Error)?.message ?? error)) && Date.now() < handoverDeadline) { stillHandingOver = true; return; }

@@ -10,7 +10,7 @@ import { MAX_PROFILE_BATCH, MAX_PROFILE_PHOTO_BYTES, profileBio, profileColor } 
 import { validateOnboarding } from './onboarding.js';
 import { NOTIFY_DESTINATIONS, NOTIFY_KINDS } from './notify-kinds.js';
 import { validateSimpleProfileInput } from './java-arguments.js';
-import { SUPPORTED_SERVER_LOADERS, type ServerLoader } from './server-setup.js';
+import { isServerLoader, SUPPORTED_SERVER_LOADERS, type ServerLoader } from './server-setup.js';
 import { MIN_BACKUP_RETENTION, MAX_BACKUP_RETENTION } from './hosting-prefs.js';
 import { isCrashReportFilename } from './crash-reports.js';
 import { isMinecraftPlayerName, isOperatorPlayerAction } from './player-admin.js';
@@ -348,16 +348,16 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
     }
     case 'previewServerUpgrade':{
       const allowed=new Set(['id','targetGameVersion','targetLoader']);
-      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!isGameVersion(p.targetGameVersion)||('targetLoader' in p&&!(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(String(p.targetLoader))))throw new Error('Invalid server upgrade preview request');
+      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!isGameVersion(p.targetGameVersion)||('targetLoader' in p&&!isServerLoader(p.targetLoader)))throw new Error('Invalid server upgrade preview request');
       return {id:p.id,targetGameVersion:p.targetGameVersion,...('targetLoader' in p?{targetLoader:p.targetLoader as ServerLoader}:{})};
     }
     case 'listUpgradeVersions':{
-      if(Object.keys(p).some(k=>k!=='id'&&k!=='loader')||!isServerId(p.id)||('loader' in p&&!(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(String(p.loader))))throw new Error('Invalid version list request');
+      if(Object.keys(p).some(k=>k!=='id'&&k!=='loader')||!isServerId(p.id)||('loader' in p&&!isServerLoader(p.loader)))throw new Error('Invalid version list request');
       return {id:p.id,...('loader' in p?{loader:p.loader as ServerLoader}:{})};
     }
     case 'upgradeServer':{
       const allowed=new Set(['id','targetGameVersion','targetLoader','updateMods','allowOlder']);
-      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!isGameVersion(p.targetGameVersion)||typeof p.updateMods!=='boolean'||('allowOlder' in p&&p.allowOlder!==true)||('targetLoader' in p&&!(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(String(p.targetLoader))))throw new Error('Invalid server upgrade request');
+      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!isGameVersion(p.targetGameVersion)||typeof p.updateMods!=='boolean'||('allowOlder' in p&&p.allowOlder!==true)||('targetLoader' in p&&!isServerLoader(p.targetLoader)))throw new Error('Invalid server upgrade request');
       return {id:p.id,targetGameVersion:p.targetGameVersion,updateMods:p.updateMods,...('targetLoader' in p?{targetLoader:p.targetLoader as ServerLoader}:{}),...(p.allowOlder===true?{allowOlder:true}:{})};
     }
     case 'previewOptimize':case 'optimizeServer':{

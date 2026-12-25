@@ -91,7 +91,7 @@ export async function previewServerUpgrade(
   const index = await readModIndex(serverDir);
   const current = await modTarget(serverDir, index);
   const currentLoader = current.loader ?? 'vanilla';
-  const targetLoader: ServerLoader = input.targetLoader ?? (currentLoader === 'quilt' ? 'fabric' : currentLoader);
+  const targetLoader: ServerLoader = input.targetLoader ?? currentLoader;
   const entries: Array<{ kind: ModKind; name: string; projectId: string | null; versionId: string | null; title: string; currentVersion: string | null; sha512: string | null }> = [];
   for (const kind of ['server', 'client'] as const) {
     for (const entry of await indexedMods(serverDir, kind, index, undefined, current.loader)) {
@@ -215,7 +215,8 @@ export async function applyPreparedServerUpgrade(
   const obsoleteJars = ['server.jar', 'fabric-server-launch.jar', 'fabric-server-launcher.jar', 'quilt-server-launch.jar', 'quilt-server-launcher.jar', 'paper-server.jar', 'purpur-server.jar'];
   const staleLoaderMarkers: string[] = ['.quilt'];
   if (prepared.loader !== 'purpur') staleLoaderMarkers.push('purpur.yml');
-  if (prepared.loader !== 'fabric') staleLoaderMarkers.push('.fabric');
+  if (prepared.loader !== 'fabric') staleLoaderMarkers.push('.fabric', 'fabric-server-launcher.properties');
+  if (prepared.loader !== 'quilt') staleLoaderMarkers.push('quilt-server-launcher.properties');
 
   const toStage = new Set<string>([...obsoleteJars, 'libraries', ...incomingNames, ...staleLoaderMarkers]);
   const rollbackDir = path.join(serverDir, `.seedhost-upgrade-rollback-${randomUUID()}`);

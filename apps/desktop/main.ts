@@ -1677,7 +1677,10 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const saved=await dialog.showSaveDialog(window,{title:'Save the client mod pack',buttonLabel:'Save pack',defaultPath:path.join(app.getPath('downloads'),(state.server?.name||'server').replace(/[^\w .-]+/g,'_')+' client mods.zip'),filters:[{name:'Zip archive',extensions:['zip']}]});
           if(saved.canceled||!saved.filePath)return;
           const destination=/\.zip$/i.test(saved.filePath)?saved.filePath:saved.filePath+'.zip';
-          return backend.exportClientPack(destination);
+          // The address players use: the group's one address, or this server's own.
+          const id=state.server?.id,entry=state.servers.find(server=>server.id===id);
+          const shared=id?await backend.groupAddressStatus(id).catch(()=>null):null;
+          return backend.exportClientPack(destination,{address:shared?.address??(entry&&!entry.group?publicAddress.status(entry).reservedAddress:null)??null});
         }
         case 'exportClientMrpack':{
           const state=await backend.getState();
