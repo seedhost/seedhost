@@ -136,7 +136,7 @@ test('a group kept online: Start writes the group’s voice address into the wor
 
   await owner.startGroup(pin, true);
   const running = (await owner.getState()).server;
-  assert.equal(await readFile(config(running.serverDir), 'utf8'), `# keep me\nport=${mods.owner.port}\nvoice_host=voice.at.ply.gg:41234\ncodec=VOIP\n`);
+  assert.equal(await readFile(config(running.serverDir), 'utf8'), `# keep me\nport=${mods.owner.port}\nvoice_host=voice.at.ply.gg:41234\ncodec=VOIP\nforce_voice_chat=true\n`, 'and nobody joins without the mod');
   assert.ok(asked >= 2, 'it waited for playit to finish the address');
   assert.match(await say(player, voicePort, 'hi'), /^owner:/);
   for (let i = 0; i < 100 && (await owner.getState()).server.voice.live?.state !== 'ready'; i++) await delay(20);

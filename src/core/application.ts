@@ -76,7 +76,8 @@ import { readGameGateway, saveGameGatewayConfig, validateGameGateway } from './g
 import { gatewayStatus, startHostGameGateway } from './game-gateway.js';
 import { relayVoiceAddress, startHostVoiceGateway } from './voice-gateway.js';
 import { chooseVoicePort, hasVoiceChat, ownVoiceHost, pingVoiceChat, readVoiceSettings, saveVoiceSettings, voiceHostOf, type VoiceEndpoint } from './voice-chat.js';
-import { disableExtra, enableExtra, extraTitle, extraView, isServerExtra, pairedVersion, updateLimit, type ServerExtra } from './server-extras.js';
+import { disableExtra, enableExtra, extraTitle, extraView, isServerExtra, pairedVersion, seedgenFile, updateLimit, type ServerExtra } from './server-extras.js';
+import { terrainCheck, TerrainGate, type TerrainCheck } from './required-mods.js';
 import { privateLanAddresses, readServerPort } from './network-info.js';
 import { GROUP_ADDRESS_DELETED, GROUP_ADDRESS_DELETED_MEMBER, GroupSharedAddress, groupAddressDir, groupAddressGoneAtPlayit, groupMembershipRefused, type SharedAddressDeps, type SharedAddressRecord, type SharedAddressStatus } from './group-address.js';
 import { PlayitCleanupJobs } from './playit-cleanup.js';
@@ -239,6 +240,8 @@ interface ApplicationOptions {
   voiceAddress?: (serverId: string, port: number) => Promise<VoiceEndpoint | null>;
   /** How long Start waits for a voice chat address before going on without it. Default 20 s. */
   voiceWaitMs?: number;
+  /** How long a joining player's SeedGen has to answer. */
+  terrainJoinWaitMs?: number;
   confirmIncomingHandoff?: (source: string, snapshot: SnapshotManifest, offer: TransferOffer) => Promise<boolean>;
   /** playit vault/API seam for the group's one shared public address (a fake agent in tests). */
   groupAddress?: SharedAddressDeps;
@@ -507,6 +510,8 @@ export class SeedHostApplication {
   /** The UDP port Geyser was started with, for the process that is running now. */
   private bedrockLaunch?: { process: ServerProcess; serverId: string; port: number };
   private voiceLaunch?: VoiceLaunch & { process: ServerProcess; serverId: string };
+  /** Far terrain on the running server: whether players without its mods are turned away. */
+  private terrainLaunch?: TerrainCheck & { process: ServerProcess; serverId: string };
   private groupVoiceTunnel?: { close: () => Promise<void> };
   private failedStop?: { serverId: string; attemptId: string; process: ServerProcess };
   /** A group world a refused Quit stopped but couldn't hand to the always-on PC; the next Quit retries the hand-off. */
@@ -795,7 +800,7 @@ export class SeedHostApplication {
         location: this.locationView(active),
         bedrock: isRust ? { supported: false, enabled: false, platform: null, address: null, port: null, reason: 'Bedrock cross-play is for Minecraft servers.' } : await this.bedrockView(active, target.loader),
         voice: isRust ? null : await this.voiceView(active, target.loader),
-        terrain: isRust ? null : await extraView(serverDir, 'terrain', target.loader),
+        terrain: isRust ? null : await this.terrainView(active, target.loader),
         modSafety: isRust ? null : await this.modSafetyView(active, target.loader),
         optimized: isRust ? null : await this.optimizeStatusView(active, target),
         ...(rustSummary ? { rust: rustSummary } : {}) };
@@ -5397,6 +5402,7 @@ export class SeedHostApplication {
         let launchArgs = [...approval.profile.args];
         let bedrockPort: number | null = null;
         let voice: VoiceLaunch | null = null;
+        let terrain: TerrainCheck | null = null;
         if (!isRustServer) {
           const [logGuard, aot] = await Promise.all([
             guardOversizedServerLog(approval.serverDir),
@@ -5424,6 +5430,7 @@ export class SeedHostApplication {
           if (bedrockPort !== null) this.log(`Bedrock players can join on UDP port ${bedrockPort}${bedrockPort === wantedBedrockPort ? '' : ` (${wantedBedrockPort} is in use on this PC)`}.`, server.id);
           // Voice chat is an extra: whatever goes wrong with it, the world still starts.
           voice = await this.prepareVoice(server).catch((error) => { this.log('Voice chat could not be set up: ' + String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300), server.id); return null; });
+          terrain = await this.prepareTerrain(server).catch(() => null);
         }
         revalidate();
         this.tickHealth.reset();
@@ -5450,15 +5457,21 @@ export class SeedHostApplication {
         this.launchHeap = { process: launched, maxMiB: isRustServer ? null : parseMaxHeapMiB(launchArgs) };
         this.bedrockLaunch = bedrockPort === null ? undefined : { process: launched, serverId: server.id, port: bedrockPort };
         this.voiceLaunch = voice ? { ...voice, process: launched, serverId: server.id } : undefined;
+        this.terrainLaunch = terrain ? { ...terrain, process: launched, serverId: server.id } : undefined;
+        const terrainGate = terrain?.enforced ? new TerrainGate({ waitMs: this.options.terrainJoinWaitMs, kick: (command, name) => {
+          if (launched.state !== 'running') return;
+          try { launched.sendCommand(command); this.log(`${name} was removed: they don’t have SeedGen, which far terrain needs.`, server.id); } catch { /* it is stopping */ }
+        } }) : null;
         launched.on('line', (line: string) => {
           this.tickHealth.ingestLine(line);
           this.ingestPlayerLog(server.id, line);
+          terrainGate?.ingestLine(line);
           if (this.hideTickProbeReply(launched, line)) return;
           this.log(line, server.id);
         });
         let spawnNotified = false;
         launched.on('state', (state: string) => {
-          if (state === 'offline' || state === 'failed') this.clearLivePlayers(server.id);
+          if (state === 'offline' || state === 'failed') { this.clearLivePlayers(server.id); terrainGate?.close(); }
           // 'starting' is emitted synchronously after spawn; even a child that immediately exits
           // counts as launched. ENOENT with no child PID is provably pre-spawn.
           if (launched.pid !== undefined) spawned = true;
@@ -6798,6 +6811,21 @@ export class SeedHostApplication {
     const view = await extraView(server.serverDir, 'voice', loader), voice = this.voiceLaunch;
     const running = voice && view.enabled && voice.serverId === server.id && voice.process === this.process && voice.process.pid !== undefined ? voice : null;
     return { ...view, live: running ? { port: running.port, address: running.address, state: running.state, detail: running.detail } : null };
+  }
+
+  /** Before Minecraft starts: can players without the far terrain mods be turned away? null: far terrain is off. */
+  private async prepareTerrain(server: SavedServer): Promise<TerrainCheck | null> {
+    const { loader } = await modTarget(server.serverDir), seedgen = await seedgenFile(server.serverDir, loader);
+    if (!seedgen) return null;
+    const check = await terrainCheck(server.serverDir, loader, seedgen);
+    if (!check.enforced) this.log(`Players without the far terrain mods can still join. ${check.detail}`, server.id);
+    return check;
+  }
+
+  private async terrainView(server: SavedServer, loader: Awaited<ReturnType<typeof modTarget>>['loader']) {
+    const view = await extraView(server.serverDir, 'terrain', loader), launch = this.terrainLaunch;
+    const running = launch && view.enabled && launch.serverId === server.id && launch.process === this.process && launch.process.pid !== undefined ? launch : null;
+    return { ...view, live: running ? { enforced: running.enforced, detail: running.detail } : null };
   }
 
   /** Mods change the world's files, so they follow the same rule as snapshots: stopped, and owned by this PC. */

@@ -56,10 +56,10 @@ export function parseVoiceSettings(text: string | null): VoiceSettings {
 }
 
 /** Change only these keys; every other line, comment and line ending stays. The mod adds whatever is missing itself. */
-export function withVoiceSettings(text: string | null, changes: Partial<VoiceSettings>): string {
+export function withVoiceSettings(text: string | null, changes: Partial<VoiceSettings> & { /** Turn away players without the mod. */ required?: boolean }): string {
   let next = text ?? '';
   const newline = next.includes('\r\n') ? '\r\n' : '\n';
-  for (const [key, value] of [['port', changes.port], ['voice_host', changes.host]] as const) {
+  for (const [key, value] of [['port', changes.port], ['voice_host', changes.host], ['force_voice_chat', changes.required]] as const) {
     if (value === undefined) continue;
     const line = `${key}=${value}`, pattern = new RegExp(`^[ \\t]*${key}[ \\t]*[=:][^\\r\\n]*`, 'gm');
     if (pattern.test(next)) next = next.replace(pattern, () => line);
@@ -88,7 +88,8 @@ export async function ownVoiceHost(serverDir: string, loader: ModLoader | null):
 }
 
 /**
- * Write this start's port and public address. null: there is none, so players use the address they joined with.
+ * Write this start's port and public address, and that everyone needs the mod: voice chat on means nobody joins without
+ * it (the mod removes them itself after its `login_timeout`). null: there is none, so players use the address they joined with.
  * undefined: it could not be looked up right now, so the last one stays (a tunnel keeps its address).
  */
 export async function saveVoiceSettings(serverDir: string, loader: ModLoader | null, port: number, endpoint: UdpEndpoint | null | undefined): Promise<void> {
@@ -97,7 +98,7 @@ export async function saveVoiceSettings(serverDir: string, loader: ModLoader | n
   const theirs = Boolean(before.host) && before.host !== await managedHost(serverDir);
   // Remembered first: a crash in between can only make Seed Hosting forget its own value, never claim a typed one.
   if (!theirs && host && host !== before.host) await durableWriteJson(path.join(serverDir, VOICE_FILE), { version: 1, host }, { mode: 0o644 });
-  const next = withVoiceSettings(text, { ...(before.port !== port || text === null ? { port } : {}), ...(!theirs && before.host !== host ? { host } : {}) });
+  const next = withVoiceSettings(text, { ...(before.port !== port || text === null ? { port } : {}), ...(!theirs && before.host !== host ? { host } : {}), required: true });
   if (next !== (text ?? '')) await durableWriteFile(file, next, { mode: 0o644, ensureDir: true });
 }
 

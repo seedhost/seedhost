@@ -34,13 +34,23 @@ const EXTRAS: Record<ServerExtra, { title: string; loaders: readonly string[]; n
 };
 export const extraTitle = (extra: ServerExtra): string => EXTRAS[extra].title;
 
-export interface ExtraView { supported: boolean; reason: string | null; enabled: boolean; mods: string[] }
+export interface ExtraView { supported: boolean; reason: string | null; enabled: boolean; mods: string[]; /** Needed to join, but not in the players' mods that "Export client pack" shares. */ playersMissing: string[] }
 export async function extraView(serverDir: string, extra: ServerExtra, loader: ModLoader | null): Promise<ExtraView> {
   const info = EXTRAS[extra], supported = Boolean(loader && info.loaders.includes(loader));
-  const names = (await listMods(serverDir, 'server', loader).catch(() => [])).map((mod) => mod.name);
   const index = await readModIndex(serverDir).catch((): ModIndex | null => null);
-  const has = (mod: ExtraMod) => names.some((name) => mod.file.test(name) || index?.mods.some((entry) => entry.kind === 'server' && entry.name === name && entry.source.projectId === mod.projectId));
-  return { supported, reason: supported ? null : info.needs, enabled: info.mods.every(has), mods: info.mods.map((mod) => mod.title) };
+  const absent = async (kind: ModKind) => { const files = await extraFiles(serverDir, extra, kind, loader, index); return info.mods.filter((_, i) => !files[i]).map((mod) => mod.title); };
+  const enabled = !(await absent('server')).length;
+  return { supported, reason: supported ? null : info.needs, enabled, mods: info.mods.map((mod) => mod.title), playersMissing: enabled && loader && !isPluginLoader(loader) ? await absent('client') : [] };
+}
+/** The installed file of each of its mods, in order; null where there is none. */
+async function extraFiles(serverDir: string, extra: ServerExtra, kind: ModKind, loader: ModLoader | null, index: ModIndex | null): Promise<Array<string | null>> {
+  const names = (await listMods(serverDir, kind, loader).catch(() => [])).map((mod) => mod.name);
+  return EXTRAS[extra].mods.map((mod) => names.find((name) => mod.file.test(name) || index?.mods.some((entry) => entry.kind === kind && entry.name === name && entry.source.projectId === mod.projectId)) ?? null);
+}
+/** The server's SeedGen file when far terrain is on, else null. */
+export async function seedgenFile(serverDir: string, loader: ModLoader | null): Promise<string | null> {
+  const [horizons, seedgen] = await extraFiles(serverDir, 'terrain', 'server', loader, await readModIndex(serverDir).catch(() => null));
+  return horizons && seedgen ? seedgen : null;
 }
 
 type Target = { loader: ModLoader; gameVersion: string };
