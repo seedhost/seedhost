@@ -57,7 +57,10 @@ test('a server folder becomes a ready-to-start world with the chosen name, and t
 
 test('an imported folder server starts with the detected command', async t => {
   const f = await fixture(t);
-  await f.app.importServerFolder(await f.folder('starts', serverLayout('vanilla')), { name: 'Starts', eulaAccepted: true });
+  // Its own port: the zip import test starts the same fixture server at the same time.
+  const source = await f.folder('starts', serverLayout('vanilla'));
+  await writeFile(path.join(source, 'server.properties'), 'motd=Imported world\nserver-port=25573\n');
+  await f.app.importServerFolder(source, { name: 'Starts', eulaAccepted: true });
   const dir = (await f.app.getState()).server.serverDir;
   await f.app.startServer(true);
   try {
