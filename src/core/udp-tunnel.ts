@@ -66,6 +66,8 @@ export interface UdpTunnelOptions {
   createVisibleMs?: number;
   agentReadyMs?: number;
   agentLogPath?: string;
+  /** True once this PC stopped hosting: nothing is created or re-pointed after that. */
+  cancelled?: () => boolean;
 }
 
 /** Exactly one tunnel with this name on this agent, forwarding to 127.0.0.1:localPort. Its public address never changes. */
@@ -74,7 +76,9 @@ export async function ensureUdpTunnel(api: PlayitApi, key: string, kind: UdpTunn
   if (!uuid(agentId) || typeof name !== 'string' || !name.startsWith(kind.prefix) || !/^[\w -]{1,80}$/.test(name.slice(kind.prefix.length)) || !portOK(localPort)) {
     throw new Error(`Invalid ${kind.label} tunnel request`);
   }
+  const stillWanted = () => { if (options.cancelled?.()) throw new Error(`The ${kind.label} address is no longer needed on this PC.`); };
   let tunnels = (await list(api, key)).filter((t) => matches(t, kind, agentId, name));
+  stillWanted();
   if (tunnels.length > 1) throw new Error(`playit lists more than one ${kind.label} tunnel for this server. Remove the extra one in your playit account.`);
   let tunnel = tunnels[0];
   if (!tunnel) {
@@ -96,11 +100,13 @@ export async function ensureUdpTunnel(api: PlayitApi, key: string, kind: UdpTunn
     for (;;) {
       tunnels = (await list(api, key)).filter((t) => matches(t, kind, agentId, name) && (!uuid(created?.id) || t.id === created.id));
       if (tunnels.length) { tunnel = tunnels[0]; break; }
+      stillWanted();
       if (Date.now() >= deadline) throw new Error(`playit accepted the ${kind.label} address but has not listed it yet. It is checked again on the next start.`);
       await sleep(Math.max(1, options.pollMs ?? 1500));
     }
   }
   if (localPortOf(tunnel) !== localPort) {
+    stillWanted();
     // Same tunnel, same public address: only where it forwards to on this PC changes.
     await api(key, '/tunnels/update', { tunnel_id: tunnel.id, local_ip: '127.0.0.1', local_port: localPort, agent_id: agentId, enabled: true });
     tunnel = (await list(api, key)).find((t) => t?.id === tunnel.id);

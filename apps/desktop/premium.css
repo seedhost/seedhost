@@ -915,3 +915,12 @@
 dialog.sheet.cloud-backups-dialog { width: min(560px, 100vw - 48px); padding: 0 var(--s-8) var(--s-8); color: var(--c-text); }
 .cloud-backups-body { display: grid; gap: var(--s-5, 12px); }
 .cloud-backups-body > .field-help { margin: 0; }
+
+/* Zoomed in, the plan goes under the add-ons and the page scrolls. */
+@media (max-width: 860px) {
+  .premium-storefront, #premium-panel.is-compact .premium-storefront { grid-template-columns: minmax(0, 1fr); }
+  .premium-header { flex-wrap: wrap; }
+}
+@media (max-width: 680px) {
+  .premium-header-actions { flex-wrap: wrap; }
+}

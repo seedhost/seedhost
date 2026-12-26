@@ -61,6 +61,16 @@ test('a request that can’t be used says why instead of opening an empty dialog
   assert.deepEqual(errors, []);
 });
 
+test('missing mods are named, and a world that arrives during another import is offered next', async () => {
+  await arrive({ pendingWorldHandoff: { value: WORLD }, importSingleplayerWorld: { value: { serverId: 'alpha', missingMods: ['lithium.jar'] } } });
+  await page.waitForSelector('#zip-import-dialog[open]');
+  await page.evaluate(world => { const f = window.dashboardFixture.read(); f.responses.pendingWorldHandoff = { value: world }; window.dashboardFixture.set(f); window.dispatchEvent(new Event('focus')); }, { ...WORLD, token: TOKEN.replace('0123abcd', '4567abcd'), name: 'Second' });
+  await page.locator('#zip-import-go').click();
+  await page.waitForFunction(() => document.querySelector('#zip-import-dialog').open && document.querySelector('#zip-import-name').value === 'Second');
+  assert.match(await page.evaluate(() => document.body.innerText), /imported without lithium\.jar/);
+  await page.locator('#zip-import-cancel').click();
+});
+
 test('the new calls take a request id, never a path, and are wired everywhere', async () => {
   const url = 'file:///app/index.html', call = (m, p) => validateCall(m, p, url, url, { senderId: 1, expectedSenderId: 1, isMainFrame: true });
   assert.deepEqual(call('pendingWorldHandoff', undefined), {});

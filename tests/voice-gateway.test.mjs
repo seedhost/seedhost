@@ -93,6 +93,10 @@ test('voice reaches the hosting PC through the group, each player at an address 
   clearInterval(talking);
   assert.equal(await say(ann, port, 'still here'), a.replace('hi', 'still here'));
 
+  // Nor in one burst between two packets of a player.
+  for (let i = 0; i < 150; i++) { const stranger = createSocket('udp4'); await new Promise((resolve) => stranger.send('x', port, '127.0.0.1', resolve)); stranger.close(); }
+  assert.equal(await say(ann, port, 'after the burst'), a.replace('hi', 'after the burst'));
+
   // This PC no longer holds the world: the always-on PC cuts it off without being asked.
   await rm(path.join(root, 'ownership.sqlite'), { force: true });
   await delay(1500);

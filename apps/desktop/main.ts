@@ -427,7 +427,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     // Register the seedhost:// protocol only for packaged non-test profiles so dev/test runs never mutate OS registry.
     if(app.isPackaged&&!profileArgument){try{app.setAsDefaultProtocolClient('seedhost');}catch{/* best-effort protocol registration */}}
     // Tells the SeedHost mod that this app understands its links: an older app would open and do nothing.
-    if(app.isPackaged||profileArgument)try{mkdirSync(handoffDir,{recursive:true});writeFileSync(path.join(handoffDir,'app.json'),JSON.stringify({format:1,version:app.getVersion()}),'utf8');void forgetWorldHandoff(handoffDir,null);}catch{/* the mod then asks for an update */}
+    if(app.isPackaged||profileArgument||process.env.SEEDHOST_LAUNCHER)try{mkdirSync(handoffDir,{recursive:true});writeFileSync(path.join(handoffDir,'app.json'),JSON.stringify({format:1,version:app.getVersion()}),'utf8');void forgetWorldHandoff(handoffDir,null);}catch{/* the mod then asks for an update */}
     if(!safeStorage.isEncryptionAvailable())throw new Error(keyStoreMissing(process.platform));
     let publicSelectionEpoch=0;
     const selectionEpochNow=()=>publicSelectionEpoch;
@@ -1037,7 +1037,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         }
         case 'setServerExtra':{
           const result=await backend.setServerExtra(p.id,p.extra,p.enabled);
-          if(p.extra==='voice'&&!p.enabled)await publicAddress.removeVoice(p.id).catch(error=>console.log('Voice chat address: '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)));
+          if(p.extra==='voice'&&!p.enabled)await publicAddress.removeVoice(p.id).catch(error=>{appNotice='Voice chat is off, but its public address could not be removed yet. Seed Hosting tries again the next time it opens. '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300);});
           return result;
         }
         case 'deleteServer':{
@@ -1485,7 +1485,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'importSingleplayerWorld':{
           const world=await readWorldHandoff(handoffDir,p.token as string);
           const created=await backend.importSingleplayerWorld(world,{name:p.name as string,eulaAccepted:p.eulaAccepted===true});
-          queuedWorldHandoff=null;
+          if(queuedWorldHandoff===p.token)queuedWorldHandoff=null; // Another world may have arrived meanwhile.
           await forgetWorldHandoff(handoffDir,p.token as string);
           // Same as a created server: an approved PC reserves the world's own address right away.
           try{

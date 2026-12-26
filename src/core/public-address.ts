@@ -1437,9 +1437,9 @@ export class PerServerPublicAddresses {
   async release(serverId: string): Promise<{ released: boolean; detail: string }> {
     const directory = createHash('sha256').update(serverId).digest('hex');
     // A Bedrock tunnel goes with the server; a failure keeps its record, so releaseOrphans() retries it next launch.
-    let bedrockFailure: string | null = null, rustFailure: string | null = null;
+    let bedrockFailure: string | null = null, rustFailure: string | null = null, voiceFailure: string | null = null;
     // Its record stays when playit can't confirm, and releaseOrphans() tries again next launch.
-    await this.removeVoice(serverId).catch(() => undefined);
+    await this.removeVoice(serverId).catch((error) => { voiceFailure = String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 200); });
     await this.disableRust(serverId).catch((error) => { rustFailure = String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 200); });
     await this.disableBedrock(serverId).catch((error) => { bedrockFailure = String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 200); });
     const existing = this.bindings.get(serverId);
@@ -1461,6 +1461,7 @@ export class PerServerPublicAddresses {
         if (pending.includes(serverId)) await this.writePending(pending.filter(id => id !== serverId));
       }
       if (rustFailure) return { released: false, detail: `The server’s Rust address could not be removed from playit yet (${rustFailure}). Seed Hosting keeps trying automatically.` };
+      if (voiceFailure) return { released: false, detail: `The server’s voice chat address could not be removed from playit yet (${voiceFailure}). Seed Hosting keeps trying automatically.` };
       if (bedrockFailure) return { released: false, detail: `The server’s Bedrock address could not be removed from playit yet (${bedrockFailure}). Seed Hosting keeps trying automatically.` };
       return result;
     } finally { ++this.reservationRevision; }
@@ -1484,6 +1485,8 @@ export class PerServerPublicAddresses {
       if (bedrock.some((name) => name.endsWith('.json'))) return kept('A Bedrock address on this PC is still to be removed.');
       const rust = await readdir(path.join(this.root, 'public-rust')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
       if (rust.some((name) => name.endsWith('.json'))) return kept('A Rust address on this PC is still to be removed.');
+      const voice = await readdir(path.join(this.root, 'public-voice')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
+      if (voice.some((name) => name.endsWith('.json'))) return kept('A voice chat address on this PC is still to be removed or still in use.');
     } catch { return kept('Seed Hosting could not check which playit addresses this PC still has.'); }
     if (!await this.owner.hasSaved()) return kept('No playit agent is saved on this PC.');
     const agentId = await this.owner.retire();
@@ -1617,7 +1620,7 @@ export class PerServerPublicAddresses {
       if (!match) continue;
       const saved = await readFile(path.join(bedrockBase, name), 'utf8').then(JSON.parse).catch(() => null);
       const serverId = saved?.serverId;
-      if (typeof serverId !== 'string' || !/^[\w-]{1,128}$/.test(serverId) || createHash('sha256').update(serverId).digest('hex') !== match[1] || live.has(serverId) || isGroupGatewayId(serverId) || results.some(entry => entry.serverId === serverId)) continue;
+      if (typeof serverId !== 'string' || !/^[\w-]{1,128}$/.test(serverId) || createHash('sha256').update(serverId).digest('hex') !== match[1] || (!(kind === 'voice' && saved.removing === true) && (live.has(serverId) || isGroupGatewayId(serverId))) || results.some(entry => entry.serverId === serverId)) continue;
       try { await (kind === 'rust' ? this.disableRust(serverId) : kind === 'voice' ? this.removeVoice(serverId) : this.disableBedrock(serverId)); results.push({ serverId, released: true, detail: `The deleted server’s ${kind === 'rust' ? 'Rust' : kind === 'voice' ? 'voice chat' : 'Bedrock'} address was removed.` }); }
       catch (error) { results.push({ serverId, released: false, detail: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) }); }
     }
@@ -1745,6 +1748,8 @@ export class PerServerPublicAddresses {
   async removeVoice(id: string): Promise<void> {
     const saved = await readFile(this.voiceFile(id), 'utf8').then(JSON.parse).catch(() => null);
     if (saved?.serverId === id && uuid(saved.agentId) && typeof saved.name === 'string') {
+      // Marked first: a removal playit can't confirm is tried again at the next launch, even for a world that is still here.
+      if (saved.removing !== true) await durableWriteJson(this.voiceFile(id), { ...saved, removing: true });
       if (!await this.owner.hasSaved()) throw new Error('This PC’s playit agent is no longer approved, so the voice chat tunnel could not be removed. Delete it in your playit account.');
       await removeUdpTunnels(this.deps.api, await this.agentKey(), VOICE_TUNNEL, { agentId: saved.agentId, name: saved.name, pollMs: this.deps.pollMs });
     }

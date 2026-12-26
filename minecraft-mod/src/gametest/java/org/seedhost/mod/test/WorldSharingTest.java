@@ -132,7 +132,7 @@ public final class WorldSharingTest implements FabricClientGameTest {
 	}
 
 	private static List<Path> requests(Path folder) {
-		return list(folder).stream().filter(file -> !file.endsWith("app.json")).toList();
+		return list(folder).stream().filter(file -> file.toString().endsWith(".json") && !file.endsWith("app.json")).toList();
 	}
 
 	private static void check(boolean ok, String message) {

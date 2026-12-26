@@ -119,12 +119,17 @@ async function listWorld(root: string): Promise<{ files: WorldFile[]; folders: s
 
 const OPEN_WORLD = 'This world is still open in Minecraft. Save and quit to the title screen, then try again.';
 
-/** Windows refuses to read a session.lock that a running game holds. Elsewhere the before/after check below decides. */
+/** Windows refuses to read a session.lock that a running game holds; Linux lists the lock. The before/after check below backs both up. */
 async function assertWorldClosed(worldDir: string): Promise<void> {
   let handle;
   try {
     handle = await open(path.join(worldDir, 'session.lock'), 'r');
     await handle.read(Buffer.alloc(8), 0, 8, 0);
+    if (process.platform === 'linux') {
+      // "1: POSIX  ADVISORY  WRITE 4242 00:2f:1234 0 EOF". Only the inode is compared: btrfs reports another device here.
+      const { ino } = await handle.stat({ bigint: true }), locks = await readFile('/proc/locks', 'utf8').catch(() => '');
+      if (locks.split('\n').some(line => /\bWRITE\b/.test(line) && line.includes(`:${ino} `))) throw new Error('locked');
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(OPEN_WORLD, { cause: error });
   } finally { await handle?.close().catch(() => undefined); }

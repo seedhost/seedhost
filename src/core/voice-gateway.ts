@@ -23,6 +23,8 @@ export const MAX_VOICE_SESSIONS = 64;
 const MAX_DATAGRAM = 4096;
 const MAX_BACKLOG = 64 * 1024;
 const SESSION_IDLE_MS = 60_000;
+/** Players send every second; only an address quiet for longer than this may lose its place to a new one. */
+const SESSION_QUIET_MS = 5_000;
 const KEEPALIVE_MS = 5_000;
 const DEAD_MS = 20_000;
 type RelayEndpoint = { host: string; port: number; fingerprint: string };
@@ -106,9 +108,10 @@ export class RelayVoiceGateway {
     const key = `${address}:${port}`;
     let session = this.sessions.get(key);
     if (!session) {
-      // Full: the quietest address goes. Players send every second, so strangers' packets can't push them out.
+      // Full: only an address that went quiet gives up its place, so a burst of strangers can't push a player out.
       if (this.sessions.size >= MAX_VOICE_SESSIONS) {
         const [quiet, old] = [...this.sessions].reduce((a, b) => b[1].at < a[1].at ? b : a);
+        if (Date.now() - old.at < SESSION_QUIET_MS) return;
         this.sessions.delete(quiet); this.byId.delete(old.id);
       }
       while (this.byId.has(this.nextId)) this.nextId = this.nextId % 65535 + 1;

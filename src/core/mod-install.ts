@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { ModrinthClient, assertModTarget, isPluginLoader, isProjectKey, versionCompatible, type ModProject, type ModSide, type ModVersion } from './modrinth.js';
 import { addModBatch, isModKind, isModName, modsDirectory, ordinaryDirectory } from './mods.js';
@@ -218,8 +218,15 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
     }
     for (const mod of selected.values()) if (!mod.targets.length) throw new Error(`${mod.project.title} does not support the required mod target`);
     if (!pending.length) return { installed: [] };
-    for (const mod of pending) {
-      const sourceFile = files.get(mod.project.id)!;
+    for (const [i, mod] of pending.entries()) {
+      let sourceFile = files.get(mod.project.id)!;
+      // A jar reused from the other side may have been renamed; the list and the folder must agree on the name.
+      if (path.basename(sourceFile) !== mod.version.file.filename) {
+        const renamed = path.join(stage, `reused-${i}`, mod.version.file.filename);
+        await mkdir(path.dirname(renamed));
+        await copyFile(sourceFile, renamed);
+        sourceFile = renamed;
+      }
       const source: ModSource = { provider: 'modrinth', projectId: mod.project.id, versionId: mod.version.id, slug: mod.project.slug, title: mod.project.title,
         versionNumber: mod.version.versionNumber, sha512: mod.version.file.sha512, loader: target.loader, gameVersion: target.gameVersion };
       for (const kind of mod.targets) {
@@ -251,6 +258,7 @@ async function sidesNeededByJars(serverDir: string, platform: ModPlatform, mods:
     // A Set visits what is added while it is walked, so a library's own libraries follow it.
     for (const projectId of here) {
       for (const need of jars.get(projectId)?.depends ?? []) {
+        if (side === 'client' && need.serverOnly) continue;
         const provides = (id: string) => jars.get(id)?.provides.some((entry) => entry.id === need.id) ?? false;
         if ([...here].some(provides)) continue;
         const library = mods.find((mod) => !here.has(mod.project.id) && provides(mod.project.id));

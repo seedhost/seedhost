@@ -362,6 +362,8 @@ export class KeepOnlineService {
     if (!local) {
       runner?.stop();
       this.runners.delete(fingerprint);
+      this.voices.delete(fingerprint);
+      await this.deps.publicAddress.removeVoice?.(groupGatewayId(fingerprint)).catch(() => undefined);
       await this.stopGroupAgent(fingerprint);
       await this.deps.publicAddress.disableGroupGateway?.(fingerprint).catch(() => undefined);
       return;
@@ -371,7 +373,8 @@ export class KeepOnlineService {
     const port = await local.host.ensureKeepOnlineListener();
     const on = local.relay.alwaysOn;
     if (port === null) {
-      if (this.voices.delete(fingerprint)) await this.deps.publicAddress.removeVoice?.(groupGatewayId(fingerprint)).catch(() => undefined);
+      this.voices.delete(fingerprint);
+      await this.deps.publicAddress.removeVoice?.(groupGatewayId(fingerprint)).catch(() => undefined);
       this.groupPorts.delete(fingerprint);
       this.gatewayRecovery.delete(fingerprint);
       local.relay.setKeepOnlineAddress(null);
@@ -379,6 +382,8 @@ export class KeepOnlineService {
       await this.deps.publicAddress.disableGroupGateway?.(fingerprint).catch(() => undefined);
     } else {
       this.groupPorts.set(fingerprint, port);
+      // A repaired address may come from a new playit agent, so the voice address is looked up again too.
+      if (options.retry && !this.voices.get(fingerprint)?.run) this.voices.delete(fingerprint);
       const shared = this.deps.groupAgent ? local.relay.sharedAddressCredential() : null;
       if (shared && shared !== 'unreadable') {
         const run = this.groupRuns.get(fingerprint);
@@ -714,6 +719,7 @@ export class KeepOnlineService {
     if (!shared && !await this.deps.publicAddress.agentApproved()) {
       if (!this.deps.publicAddress.connectAgent) throw new Error('This build of Seed Hosting can’t set up playit.gg here.');
       this.approving.add(fingerprint);
+      if (!this.voices.get(fingerprint)?.run) this.voices.delete(fingerprint);
       await this.deps.publicAddress.connectAgent();
       return this.status(fingerprint);
     }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -143,4 +144,12 @@ test('no EULA consent, or a failed download, leaves no server behind', async t =
   await assert.rejects(f.app.importSingleplayerWorld(handoff, { name: 'X', eulaAccepted: true }), /timeout/);
   assert.equal((await f.app.getState()).servers.length, 0);
   assert.deepEqual((await readdir(f.root)).filter(name => /^zip-import-|^ownership-.*\.sqlite/.test(name)), []);
+});
+
+test('Linux: a world whose lock is held is refused, even though its files can be read', { skip: process.platform !== 'linux' }, async t => {
+  const dir = await scratchDir(t, 'sh-handoff-'), world = await save(dir), lock = path.join(world, 'session.lock');
+  const holder = spawn('flock', ['-x', lock, 'sh', '-c', 'echo held; exec sleep 30'], { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
+  t.after(() => { try { process.kill(-holder.pid, 'SIGKILL'); } catch { /* gone */ } });
+  await new Promise(resolve => holder.stdout.once('data', resolve));
+  await assert.rejects(copyClosedWorld(world, path.join(dir, 'copy')), /still open in Minecraft/);
 });

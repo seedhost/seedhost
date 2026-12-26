@@ -518,8 +518,8 @@ export class GroupSharedAddress {
    * The group's voice chat address, pointed at `port` on this PC (made once, then the same whoever hosts). Needs only
    * the group's key, so it is known before Minecraft starts; audio flows once the group's agent runs here.
    */
-  async voiceEndpoint(record: SharedAddressRecord, key: string, port: number): Promise<UdpEndpoint | null> {
-    return (await ensureUdpTunnel(this.deps.api, key, VOICE_TUNNEL, { agentId: validateSharedAddressRecord(record).agentId, name: GROUP_VOICE_TUNNEL, localPort: port, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs })).endpoint;
+  async voiceEndpoint(record: SharedAddressRecord, key: string, port: number, cancelled?: () => boolean): Promise<UdpEndpoint | null> {
+    return (await ensureUdpTunnel(this.deps.api, key, VOICE_TUNNEL, { agentId: validateSharedAddressRecord(record).agentId, name: GROUP_VOICE_TUNNEL, localPort: port, cancelled, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs })).endpoint;
   }
 
   /** The group's Bedrock address and port while this PC hosts with Bedrock on, else null. */

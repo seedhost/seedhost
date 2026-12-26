@@ -1,12 +1,10 @@
-import { rm } from 'node:fs/promises';
-import path from 'node:path';
 import { FABRIC_API_PROJECT } from './bedrock.js';
 import { installMod } from './mod-install.js';
-import { modTarget, readModIndex, writeModIndex, type ModIndex } from './mod-index.js';
+import { adoptInstalledMods, modTarget, readModIndex, writeModIndex, type ModIndex } from './mod-index.js';
 import { assertModInstallComplete } from './mod-transaction.js';
 import { listMods, removeMod, type ModKind } from './mods.js';
 import { isGameVersion, isPluginLoader, type ModLoader, type ModrinthClient, type ModVersion } from './modrinth.js';
-import { VOICE_CHAT_PROJECT, VOICE_FILE } from './voice-chat.js';
+import { VOICE_CHAT_PROJECT, forgetVoiceSettings } from './voice-chat.js';
 
 /*
  * Mods that are one switch in Server settings, because they only work when several pieces are in place:
@@ -69,6 +67,8 @@ export async function enableExtra(serverDir: string, stagingRoot: string, client
   const info = EXTRAS[extra], target = await modTarget(serverDir), loader = target.loader;
   if (!loader || !info.loaders.includes(loader)) throw new Error(info.needs);
   if (!isGameVersion(target.gameVersion)) throw new Error(`Set this server’s Minecraft version before turning on ${info.title.toLowerCase()}.`);
+  // Jars copied in by hand get their version from Modrinth, and records of jars that are gone are dropped.
+  await adoptInstalledMods(serverDir, client);
   const sides: ModKind[] = isPluginLoader(loader) ? ['server'] : ['server', 'client'];
   const added: Array<{ kind: ModKind; name: string; title: string }> = [];
   const install = async (mod: { projectId: string; title: string; file: RegExp }, pinned?: string) => {
@@ -78,6 +78,8 @@ export async function enableExtra(serverDir: string, stagingRoot: string, client
     // A copy put there by hand (no record) also counts: adding a second one would stop the server from starting.
     for (const side of sides) if (!records.some((entry) => entry.kind === side) && !(await listMods(serverDir, side, loader)).some((entry) => mod.file.test(entry.name))) missing.push(side);
     if (!missing.length) return;
+    // Players must get the server's version. A copy nobody can name can't be matched, so nothing is guessed.
+    if (!records.length && missing.length < sides.length && mod.projectId !== FABRIC_API_PROJECT) throw new Error(`Seed Hosting can’t tell which version of ${mod.title} this server has, so it can’t add the same one everywhere. Check your internet connection, or remove that file in the Mods tab and try again. Nothing was changed.`);
     let result;
     try { result = await installMod(serverDir, stagingRoot, client, { projectId: mod.projectId, targets: missing, ...(records[0] ? { versionId: records[0].source.versionId } : pinned ? { versionId: pinned } : {}) }); }
     catch (error) {
@@ -136,6 +138,6 @@ export async function disableExtra(serverDir: string, extra: ServerExtra): Promi
     }
   }
   await removeFiles(serverDir, loader, files);
-  if (extra === 'voice') await rm(path.join(serverDir, VOICE_FILE), { force: true });
+  if (extra === 'voice') await forgetVoiceSettings(serverDir, loader);
   return { removed: [...new Set(files.map((file) => file.name))] };
 }

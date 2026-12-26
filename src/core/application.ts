@@ -1991,6 +1991,8 @@ export class SeedHostApplication {
   private groupAddressRetry?: { timer?: NodeJS.Timeout };
   /** The retry running right now, if any: Stop waits for it, so it can't start an agent afterwards. */
   private groupAddressAttempt: Promise<void> = Promise.resolve();
+  /** A voice address lookup that may outlive Start's wait; it must not re-point the group's tunnel once this PC stops hosting. */
+  private voiceLookup?: { cancelled: boolean; done: Promise<unknown> };
 
   private retryGroupSharedAddress(serverId: string, attempt = 0): void {
     if (this.groupAddressRetry || this.closing) return;
@@ -2017,6 +2019,8 @@ export class SeedHostApplication {
   private async stopGroupSharedAddress(): Promise<void> {
     this.stopGroupOnlineWatch();
     this.endGroupAddressRetry();
+    const voice = this.voiceLookup;
+    if (voice) { voice.cancelled = true; await voice.done; if (this.voiceLookup === voice) this.voiceLookup = undefined; }
     await this.groupAddressAttempt;
     this.endGroupAddressRetry(); // It may have planned another one.
     await this.closeGroupGameTunnel();
@@ -4337,7 +4341,7 @@ export class SeedHostApplication {
                   }
                   await writeModIndex(server.serverDir, { ...freshIdx, mods: freshIdx.mods.filter(m => m.source.projectId !== projectId) });
                   return installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, {
-                    projectId, targets: [...new Set(items.map(i => i.kind))], keepSides: true,
+                    projectId, versionId: latest.id, targets: [...new Set(items.map(i => i.kind))], keepSides: true,
                   });
                 }, value => value.installed.find(m => m.projectId === projectId)?.title ?? fallbackTitle,
                 { restoreOnRefusal: true, restoreOnError: true, excludeFromKnownFiles: itemNames });
@@ -4473,6 +4477,12 @@ export class SeedHostApplication {
     if (added) {
       this.saved.servers = this.saved.servers.filter(server => server.serverDir !== serverDir);
       if (!this.saved.servers.some(server => server.id === this.saved.activeServerId)) this.saved.activeServerId = this.saved.servers[0]?.id ?? null;
+      // The failed save may still have reached the disk. A saved library must never list a server whose files are gone.
+      try { await this.persist(); }
+      catch {
+        const onDisk = await readFile(path.join(this.root, 'state.json'), 'utf8').then(JSON.parse).catch(() => null);
+        if (!Array.isArray(onDisk?.servers) || onDisk.servers.some((server: { serverDir?: unknown }) => server?.serverDir === serverDir)) return;
+      }
     }
     if (serverDir) await rm(serverDir, { recursive: true, force: true }).catch(() => undefined);
     if (ledgerFile) await rm(ledgerFile, { force: true }).catch(() => undefined);
@@ -6792,8 +6802,12 @@ export class SeedHostApplication {
     let found: VoiceLookup = { endpoint: undefined, viaGroup: false, problem: 'playit is still making the voice chat address. It is used from the next start.' };
     const waitMs = this.options.voiceWaitMs ?? 20_000;
     let late: NodeJS.Timeout | undefined;
+    const run = { cancelled: false, done: Promise.resolve() as Promise<unknown> };
+    const lookup = this.voiceEndpointFor(server, port, Date.now() + waitMs, () => run.cancelled);
+    run.done = lookup.catch(() => undefined);
+    this.voiceLookup = run;
     try {
-      found = await Promise.race([this.voiceEndpointFor(server, port, Date.now() + waitMs), new Promise<VoiceLookup>((resolve) => { late = setTimeout(() => resolve({ ...found, viaGroup: this.keptOnline(server) }), waitMs); })]);
+      found = await Promise.race([lookup, new Promise<VoiceLookup>((resolve) => { late = setTimeout(() => resolve({ ...found, viaGroup: this.keptOnline(server) }), waitMs); })]);
     } catch (error) { found = { endpoint: undefined, viaGroup: this.keptOnline(server), problem: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) }; }
     finally { clearTimeout(late); }
     await saveVoiceSettings(server.serverDir, loader, port, found.endpoint);
@@ -6805,7 +6819,7 @@ export class SeedHostApplication {
   private keptOnline(server: SavedServer): boolean { return Boolean(server.group && this.groupKeepOnline.get(server.group.fingerprint)?.alwaysOn); }
 
   /** The group's voice address (on whichever PC runs the group's agent), else this PC's own; null when neither exists. */
-  private async voiceEndpointFor(server: SavedServer, port: number, until: number): Promise<VoiceLookup> {
+  private async voiceEndpointFor(server: SavedServer, port: number, until: number, cancelled: () => boolean): Promise<VoiceLookup> {
     if (server.group) {
       const relay = this.requireRelay();
       if (this.keptOnline(server)) {
@@ -6820,13 +6834,13 @@ export class SeedHostApplication {
           catch (error) { if (error instanceof RelayTooOld) return ownInstead(error.message); throw error; }
           if (answer.state === 'ready') return { endpoint: answer.endpoint!, viaGroup: true, problem: null };
           if (answer.state !== 'pending') return ownInstead(answer.detail);
-          if (Date.now() + 1500 >= until) return { endpoint: undefined, viaGroup: true, problem: 'playit is still making the voice chat address. It is used from the next start.' };
+          if (cancelled() || Date.now() + 1500 >= until) return { endpoint: undefined, viaGroup: true, problem: 'playit is still making the voice chat address. It is used from the next start.' };
           await new Promise((resolve) => setTimeout(resolve, 1500));
         }
       }
       if (this.options.groupAddress && (await relaySharedAddress(this.identity, relay)).configured) {
         const { record, key } = await relaySharedAddressKey(this.identity, relay);
-        return { endpoint: await this.groupAddressFor(server.group.fingerprint).voiceEndpoint(record, key, port) ?? undefined, viaGroup: false, problem: null };
+        return { endpoint: await this.groupAddressFor(server.group.fingerprint).voiceEndpoint(record, key, port, cancelled) ?? undefined, viaGroup: false, problem: null };
       }
     }
     return { endpoint: await this.options.voiceAddress?.(server.id, port) ?? null, viaGroup: false, problem: null };

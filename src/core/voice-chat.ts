@@ -1,7 +1,7 @@
 import { createSocket } from 'node:dgram';
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { durableWriteFile, durableWriteJson } from './atomic-fs.js';
 import { isUdpPortFree } from './bedrock.js';
@@ -47,8 +47,8 @@ async function readSmall(file: string): Promise<string | null> {
 
 export interface VoiceSettings { port: number; host: string }
 const valueOf = (text: string, key: string): string | null => {
-  const found = [...text.matchAll(new RegExp(`^[ \\t]*${key}[ \\t]*[=:][ \\t]*(.*?)[ \\t]*\\r?$`, 'gm'))].at(-1);
-  return found ? found[1]!.replace(/\\([:=#!\\ ])/g, '$1') : null;
+  const found = [...text.matchAll(new RegExp(`^[ \\t]*${key}[ \\t]*[=:](.*)$`, 'gm'))].at(-1);
+  return found ? found[1]!.trim().replace(/\\([:=#!\\ ])/g, '$1') : null;
 };
 export function parseVoiceSettings(text: string | null): VoiceSettings {
   const port = Number(valueOf(text ?? '', 'port') ?? DEFAULT_VOICE_PORT);
@@ -99,6 +99,13 @@ export async function saveVoiceSettings(serverDir: string, loader: ModLoader | n
   if (!theirs && host && host !== before.host) await durableWriteJson(path.join(serverDir, VOICE_FILE), { version: 1, host }, { mode: 0o644 });
   const next = withVoiceSettings(text, { ...(before.port !== port || text === null ? { port } : {}), ...(!theirs && before.host !== host ? { host } : {}) });
   if (next !== (text ?? '')) await durableWriteFile(file, next, { mode: 0o644, ensureDir: true });
+}
+
+/** Voice chat is turned off: drop the address Seed Hosting wrote, then its note. One the person typed stays. */
+export async function forgetVoiceSettings(serverDir: string, loader: ModLoader | null): Promise<void> {
+  const file = voiceConfigFile(serverDir, loader), text = await readSmall(file).catch(() => null), managed = await managedHost(serverDir);
+  if (text !== null && managed && parseVoiceSettings(text).host === managed) await durableWriteFile(file, withVoiceSettings(text, { host: '' }), { mode: 0o644 });
+  await rm(path.join(serverDir, VOICE_FILE), { force: true });
 }
 
 /** The world's own voice port when it is free on this PC, else the next free one. */

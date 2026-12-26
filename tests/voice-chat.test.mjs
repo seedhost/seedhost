@@ -92,3 +92,16 @@ test('one voice tunnel per name: created once, re-pointed in place, and removed 
   assert.equal(await removeUdpTunnels(api, KEY, KIND, { agentId: AGENT, name: options.name, pollMs: 1 }), 1);
   assert.equal(tunnels.length, 1, 'the Minecraft tunnel is still there');
 });
+
+test('a settings line full of spaces is read at once', () => {
+  const started = performance.now();
+  assert.equal(parseVoiceSettings('voice_host=x' + ' '.repeat(200_000) + 'x\r\nport=24460 \r\n').port, 24460);
+  assert.ok(performance.now() - started < 1000);
+});
+
+test('a PC that stopped hosting never re-points the group’s voice tunnel', async () => {
+  const agentId = '239a25b9-9377-4d34-be26-94f11ec1813e', routes = [];
+  const api = async (_key, route) => { routes.push(route); return { tunnels: [] }; };
+  await assert.rejects(ensureUdpTunnel(api, 'c'.repeat(64), VOICE_TUNNEL, { agentId, name: VOICE_TUNNEL.prefix + 'world', localPort: 24454, cancelled: () => true }), /no longer needed/);
+  assert.deepEqual(routes, ['/v1/tunnels/list']);
+});

@@ -983,9 +983,11 @@
     $('zip-import-name').focus(); $('zip-import-name').select();
   }
   /** A singleplayer world the SeedHost mod handed over from inside Minecraft: same dialog, nothing to pick. */
-  let handoffChecking = false;
+  let handoffChecking = false, handoffWaiting = false;
   async function checkWorldHandoff() {
-    if (handoffChecking || !importAllowed() || $('zip-import-dialog').open) return;
+    if (handoffChecking) return;
+    handoffWaiting = !importAllowed() || $('zip-import-dialog').open; // Asked again once that is over.
+    if (handoffWaiting) return;
     handoffChecking = true;
     try {
       const world = await window.seedhost.call('pendingWorldHandoff');
@@ -1004,9 +1006,10 @@
   window.addEventListener('focus', () => void checkWorldHandoff()); // One that arrived while something else was running.
   function closeZipImport() {
     if (zipImporting) return;
-    if (importKind() === 'world' && zipChoice) void window.seedhost.call('dismissWorldHandoff', { token: zipChoice.token }).catch(() => undefined);
+    const dismissed = importKind() === 'world' && zipChoice ? window.seedhost.call('dismissWorldHandoff', { token: zipChoice.token }).catch(() => undefined) : Promise.resolve();
     zipChoice = null;
     if ($('zip-import-dialog').open) $('zip-import-dialog').close();
+    void dismissed.then(() => { if (handoffWaiting) return checkWorldHandoff(); });
   }
   async function runZipImport() {
     if (!zipChoice || zipImporting || $('zip-import-go').disabled) return;
@@ -1025,7 +1028,11 @@
       window.seedSounds?.action('importServer');
       // The new world is already selected: open its Overview, ready to Start.
       if (state?.server && (!result?.serverId || state.server.id === result.serverId)) window.seedDashboard?.selectPage('operate');
-      window.seedToast?.(`${name} is ready. Press Start.`, 'success');
+      const gone = Array.isArray(result?.missingMods) ? result.missingMods.map(String) : [];
+      if (gone.length) {
+        const warning = `${name} was imported without ${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ` and ${gone.length - 3} more` : ''}: ${gone.length === 1 ? 'that mod file is' : 'those mod files are'} no longer on this PC. Add ${gone.length === 1 ? 'it' : 'them'} in the Mods tab before you press Start.`;
+        showError(warning); window.seedToast?.(warning, 'error');
+      } else window.seedToast?.(`${name} is ready. Press Start.`, 'success');
     } catch (error) {
       zipImporting = false;
       const reason = errorMessage(error);
@@ -1033,7 +1040,7 @@
       if (/choose the server (?:\.zip|folder) again/i.test(reason)) zipChoice = null;
       if (refreshInFlight) await refreshInFlight;
       await refresh();
-    } finally { zipImporting = false; renderZipImport(); }
+    } finally { zipImporting = false; renderZipImport(); if (handoffWaiting) void checkWorldHandoff(); }
   }
   $('zip-import-name').addEventListener('input', renderZipImport);
   $('zip-import-name').addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); void runZipImport(); } });
@@ -4488,6 +4495,7 @@
         return false;
       } finally {
         refreshInFlight = null;
+        if (handoffWaiting) void checkWorldHandoff();
       }
     });
     return refreshInFlight;

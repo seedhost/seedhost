@@ -8,7 +8,8 @@ import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { SeedHostApplication } from '../dist/src/core/application.js';
 import { ModrinthClient } from '../dist/src/core/modrinth.js';
 import { DISTANT_HORIZONS_PROJECT as DH, SEEDGEN_PROJECT as SEEDGEN, pairedVersion } from '../dist/src/core/server-extras.js';
-import { VOICE_CHAT_PROJECT as VOICE } from '../dist/src/core/voice-chat.js';
+import { VOICE_CHAT_PROJECT as VOICE, ownVoiceHost, readVoiceSettings, saveVoiceSettings } from '../dist/src/core/voice-chat.js';
+import { modsDirectory } from '../dist/src/core/mods.js';
 import { FABRIC_API_PROJECT as FABRIC_API } from '../dist/src/core/bedrock.js';
 import { validateCall } from '../dist/src/core/ipc-policy.js';
 
@@ -109,6 +110,27 @@ test('voice chat: one switch on Fabric and Paper; other servers and versions say
   const old = await world(t, { loader: 'fabric', gameVersion: '1.16.5' });
   await assert.rejects(old.app.setServerExtra(old.id, 'terrain', true), /isn’t available for Minecraft 1\.16\.5 on this server type yet\. Nothing was changed/);
   assert.deepEqual(await old.names('server'), []);
+});
+
+test('voice chat: off and on again gets a fresh address; a jar deleted by hand comes back; an unknown jar is never guessed', async (t) => {
+  const f = await world(t), dir = (await f.app.getState()).server.serverDir;
+  await f.app.setServerExtra(f.id, 'voice', true);
+  await saveVoiceSettings(dir, 'fabric', 24454, { address: 'old.at.ply.gg', port: 40001 });
+  await f.app.setServerExtra(f.id, 'voice', false);
+  assert.equal((await readVoiceSettings(dir, 'fabric')).host, '', 'the address of a removed tunnel must not look like the person’s own');
+  await f.app.setServerExtra(f.id, 'voice', true);
+  assert.equal(await ownVoiceHost(dir, 'fabric'), null);
+
+  const jar = 'voicechat-fabric-2.6.28+26.3.jar', client = modsDirectory(dir, 'client', 'fabric');
+  await rm(path.join(client, jar));
+  assert.deepEqual((await f.view('voice')).playersMissing, ['Simple Voice Chat']);
+  await f.app.setServerExtra(f.id, 'voice', true);
+  assert.deepEqual(await f.names('client'), [jar]);
+
+  await f.app.setServerExtra(f.id, 'voice', false);
+  await writeFile(path.join(modsDirectory(dir, 'server', 'fabric'), 'voicechat-fabric-2.5.0.jar'), zip('unknown'));
+  await assert.rejects(f.app.setServerExtra(f.id, 'voice', true), /can’t tell which version of Simple Voice Chat/);
+  assert.deepEqual([await f.names('server'), await f.names('client')], [['voicechat-fabric-2.5.0.jar'], []]);
 });
 
 test('only the two known switches cross the app boundary', () => {

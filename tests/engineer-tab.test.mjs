@@ -71,6 +71,12 @@ test('Premium is one screen at every window size, and Cloud backups shows only w
       else { assert.ok(box.need <= box.have + 1, `${name} ${w}x${h}: ${box.need} > ${box.have}`); assert.deepEqual([box.wide, box.cut], [0, []], `${name} ${w}x${h}`); }
     }
   }
+  // Zoomed in, nothing is cut off at the side: the plan goes under the add-ons.
+  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.setSize(960, 660); w.webContents.setZoomFactor(1.5); }); await page.waitForTimeout(500);
+  const zoomed = await page.evaluate(() => { const p = document.querySelector('#premium-panel'), box = p.getBoundingClientRect(), pay = document.querySelector('#premium-checkout-btn').getBoundingClientRect(); return { wide: p.scrollWidth - p.clientWidth, inside: pay.left >= box.left && pay.right <= box.right + 1, scrolls: getComputedStyle(p).overflowY !== 'hidden' }; });
+  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'premium-zoomed.png') });
+  assert.deepEqual(zoomed, { wide: 0, inside: true, scrolls: true });
+  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.webContents.setZoomFactor(1); w.setSize(1280, 820); }); await page.waitForTimeout(300);
   await page.locator('#premium-cloud-backups-btn').click();
   assert.equal(await page.locator('#cloud-sync-upload-btn').isVisible(), true);
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'premium-cloud-backups.png') });

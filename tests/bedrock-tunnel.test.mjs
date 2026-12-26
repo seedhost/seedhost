@@ -171,3 +171,32 @@ test('per-server: a server whose Bedrock tunnel could not be deleted is not repo
   assert.deepEqual(results.map((entry) => [entry.serverId, entry.released]), [['gone', true]]);
   assert.equal(playit.tunnels.filter((tunnel) => tunnel.tunnel_type === 'minecraft-bedrock').length, 0);
 });
+
+test('a voice chat address playit could not remove keeps the agent and is removed at the next launch, also for a world still here', async (t) => {
+  const root = await mkdtemp(path.join(process.env.TMPDIR, 'voice-public-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const voice = { ...structuredClone(JAVA), id: '693875ca-042a-49ea-87ce-0734209d40f8', name: 'Seed Hosting Voice world-a', tunnel_type: 'mc-simple-voice-chat', port_type: 'udp' };
+  let tunnels = [voice], down = false;
+  const api = async (_key, route, payload) => {
+    if (route === '/v1/agents/rundata') return { agent_id: AGENT };
+    if (down) throw new Error('playit is down');
+    if (route === '/v1/tunnels/list') return { tunnels: structuredClone(tunnels) };
+    if (route === '/tunnels/update') return {};
+    if (route === '/tunnels/delete') { tunnels = tunnels.filter((entry) => entry.id !== payload.tunnel_id); return {}; }
+    throw new Error('unexpected playit route ' + route);
+  };
+  const deps = { vault: { encrypt: (v) => Buffer.from('encrypted:' + v), decrypt: (v) => v.toString().slice(10) }, externalAgent: true, adoptKey: async () => KEY,
+    createVisibleMs: 200, pollMs: 1, claim: async () => { throw new Error('unexpected claim'); }, probe: async () => true, api };
+  const manager = new PerServerPublicAddresses(root, deps);
+  t.after(() => manager.close());
+  await manager.connectAgent(); await manager.connected();
+  const local = Number(voice.origin.details.config_data.fields.find((field) => field.name === 'local_port').value);
+  await manager.voiceEndpoint('world-a', local);
+  assert.deepEqual(await manager.releaseOrphans(['world-a']), [], 'one in use is left alone');
+  down = true;
+  await assert.rejects(manager.removeVoice('world-a'), /playit is down/);
+  assert.equal((await manager.retireAgentIfUnused([])).retired, false, 'its key is still needed');
+  down = false;
+  assert.deepEqual((await manager.releaseOrphans(['world-a'])).map((entry) => [entry.serverId, entry.released]), [['world-a', true]]);
+  assert.deepEqual(tunnels, []);
+});
