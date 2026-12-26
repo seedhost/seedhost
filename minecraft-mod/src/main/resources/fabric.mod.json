@@ -1,0 +1,25 @@
+{
+	"schemaVersion": 1,
+	"id": "seedhost",
+	"version": "${version}",
+	"name": "SeedHost World Sharing",
+	"description": "Turn a singleplayer world into a server your friends can take turns hosting. Works with the free SeedHost desktop app.",
+	"authors": ["SeedHost"],
+	"contact": {
+		"homepage": "https://seedhost.org",
+		"sources": "https://github.com/seedhost/seedhost/tree/main/minecraft-mod",
+		"issues": "https://github.com/seedhost/seedhost/issues"
+	},
+	"license": "MIT",
+	"icon": "assets/seedhost/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["org.seedhost.mod.SeedHostMod"]
+	},
+	"depends": {
+		"fabricloader": ">=0.19.0",
+		"minecraft": ">=26.3",
+		"java": ">=25",
+		"fabric-screen-api-v1": "*"
+	}
+}
