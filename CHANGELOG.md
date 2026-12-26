@@ -4,7 +4,7 @@
 
 - **Voice chat:** A new switch on Overview and in Server settings adds Simple Voice Chat and gives it a public address, so friends outside your network can hear each other. It also works for servers that already have the mod. Seed Hosting checks that the address answers and tells you if it doesn’t. In a hosting group the address stays the same whoever hosts. If a PC keeps your group online, update Seed Hosting there too.
 - **Far terrain:** Another switch adds Distant Horizons and its SeedGen add-on, for the server and for the client pack your friends get. Seed Hosting picks versions that work together: SeedGen 0.9.1 breaks with Distant Horizons 3.4 and newer, and mod updates now respect that.
-- **Required mods:** While voice chat or far terrain is on, players without the mods can’t stay: they are removed shortly after joining, with a message that names what they need. The switches say so, and warn you when your client pack lacks a mod your players need. This also applies to servers that already had Simple Voice Chat, or both Distant Horizons and SeedGen. In a hosting group, everyone who hosts needs this version.
+- **Before you turn them on:** Both switches first tell you which mods your friends need. Friends without the mods can still join. If your client pack lacks one of these mods, one button adds it.
 - **Mods for players:** When a mod your players get needs another mod, that one is now added for them too, even if Modrinth lists it as server-only. Before, friends’ games could refuse to start (Tectonic without Lithostitched, for example).
 - **Rust servers:** New public addresses work again. playit now wants to know what each address is for, and refused the old request.
 

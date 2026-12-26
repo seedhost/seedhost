@@ -39,12 +39,13 @@ test('voice chat and far terrain are one switch each, and call the backend with 
     await page.waitForFunction((k) => !document.querySelector(`#settings-${k}-switch`).disabled, kind);
     assert.equal(await page.locator(`#settings-${kind}-switch`).isChecked(), false);
     await page.locator(`#settings-${kind}-switch`).click();
+    await page.locator(`#settings-${kind}-confirm-yes`).click();
     await page.waitForFunction((k) => window.dashboardFixture.read().calls.some((c) => c.method === 'setServerExtra' && c.payload.extra === k), kind);
     await page.waitForFunction((k) => /^On\./.test(document.querySelector(`#settings-${k}-help`).textContent), kind);
   }
   const calls = await page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').map((c) => c.payload));
   assert.deepEqual(calls, [{ id: 'alpha', extra: 'voice', enabled: true }, { id: 'alpha', extra: 'terrain', enabled: true }]);
-  assert.equal(await help('terrain'), 'On. Players also need the server’s world generation mods.');
+  assert.equal(await help('terrain'), 'On. Players need both mods too, and the same world generation mods as the server.');
   if (process.env.EXTRAS_SHOTS) { await page.locator('#server-voice-card').scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, 'on.png') }); }
 });
 
@@ -74,6 +75,7 @@ test('both switches are on Overview, work there, and stay in step with Server se
     await page.waitForFunction((k) => !document.querySelector(`#overview-${k}-switch`).disabled, kind);
     assert.equal(await page.locator(`#overview-${kind}-switch`).isVisible(), true);
     await page.locator(`#overview-${kind}-switch`).click();
+    await page.locator(`#overview-${kind}-confirm-yes`).click();
     await page.waitForFunction((k) => ['overview', 'settings'].every((place) => /^On\./.test(document.querySelector(`#${place}-${k}-help`).textContent) && document.querySelector(`#${place}-${k}-switch`).checked), kind);
   }
   assert.equal(await page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').length), 2);
@@ -89,24 +91,40 @@ test('both switches are on Overview, work there, and stay in step with Server se
   await page.waitForFunction(() => document.querySelector('#overview-extras').hidden);
 });
 
-test('while a switch is on, it warns that players can’t join without the mods', async () => {
-  const required = (kind) => page.locator(`#overview-${kind}-required`);
+test('turning a switch on warns first which mods friends need; nothing changes before it is accepted', async () => {
+  const calls = () => page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').map((c) => c.payload));
   await show({ voice: voice(), terrain: terrain() }, 'overview');
-  await page.waitForFunction(() => /nobody can join without the mod/.test(document.querySelector('#overview-voice-help').textContent));
-  assert.equal(await required('voice').isVisible(), false);
+  const expected = { voice: /needs the Simple Voice Chat mod to talk and hear others\. Friends without it can still join\./, terrain: /needs the Distant Horizons and SeedGen mods to see far terrain\. Friends without them can still join\./ };
+  for (const kind of ['voice', 'terrain']) {
+    const toggle = page.locator(`#overview-${kind}-switch`), confirm = page.locator(`#overview-${kind}-confirm`);
+    await page.waitForFunction((k) => !document.querySelector(`#overview-${k}-switch`).disabled, kind);
+    assert.equal(await confirm.isVisible(), false);
+    await toggle.click();
+    await confirm.waitFor();
+    assert.match(await page.locator(`#overview-${kind}-confirm-text`).textContent(), expected[kind]);
+    assert.equal(await toggle.isChecked(), false);
+    if (process.env.EXTRAS_SHOTS) await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, `confirm-${kind}.png`) });
+    await page.locator(`#overview-${kind}-confirm-no`).click();
+    assert.deepEqual([await confirm.isVisible(), await toggle.isChecked()], [false, false]);
+    await toggle.click(); await confirm.waitFor(); await page.keyboard.press('Escape');
+    assert.equal(await confirm.isVisible(), false);
+  }
+  assert.deepEqual(await calls(), []);
+  await page.locator('#overview-voice-switch').click(); await page.locator('#overview-voice-confirm-yes').click();
+  await page.waitForFunction(() => document.querySelector('#overview-voice-switch').checked && !document.querySelector('#overview-voice-switch').disabled);
+  assert.equal(await page.locator('#overview-voice-confirm').isVisible(), false);
+  await page.locator('#overview-voice-switch').click();
+  await page.waitForFunction(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').length === 2);
+  assert.deepEqual((await calls()).map((c) => c.enabled), [true, false], 'turning off needs no warning');
+});
 
+test('a client pack that lacks one of the mods gets it with one button', async () => {
   await show({ voice: voice({ enabled: true, playersMissing: ['Simple Voice Chat'] }), terrain: terrain({ enabled: true, playersMissing: [] }) }, 'overview');
-  await page.waitForFunction(() => !document.querySelector('#overview-voice-required').hidden);
-  assert.equal(await required('voice').textContent(), 'Players can’t join without Simple Voice Chat. Your client pack doesn’t have Simple Voice Chat yet.');
-  assert.equal(await required('terrain').textContent(), 'Players can’t join without Distant Horizons and SeedGen.');
+  await page.waitForFunction(() => !document.querySelector('#overview-voice-missing').hidden);
+  assert.equal(await page.locator('#overview-voice-missing').textContent(), 'Your client pack doesn’t have Simple Voice Chat yet.');
   assert.equal(await page.locator('#overview-terrain-pack').isVisible(), false);
-  if (process.env.EXTRAS_SHOTS) await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, 'overview-required.png') });
+  if (process.env.EXTRAS_SHOTS) await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, 'overview-missing.png') });
   await page.locator('#overview-voice-pack').click();
   await page.waitForFunction(() => window.dashboardFixture.read().calls.some((c) => c.method === 'setServerExtra'));
   assert.deepEqual(await page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').map((c) => c.payload)), [{ id: 'alpha', extra: 'voice', enabled: true }]);
-
-  await show({ state: 'running', bedrock: { supported: true, enabled: true, platform: 'fabric', address: null, port: null, reason: null }, voice: voice({ enabled: true, playersMissing: ['Simple Voice Chat'] }), terrain: terrain({ enabled: true, live: { enforced: false, detail: 'This SeedGen version doesn’t report who has it.' } }) }, 'overview');
-  await page.waitForFunction(() => /Bedrock players can’t join/.test(document.querySelector('#overview-voice-required').textContent));
-  assert.match(await required('terrain').textContent(), /can still join without\. This SeedGen version/);
-  assert.equal(await page.locator('#overview-voice-pack').isDisabled(), true, 'not while it runs');
 });

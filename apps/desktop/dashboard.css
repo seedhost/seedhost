@@ -25,9 +25,11 @@
 .bedrock-switch .bedrock-address-row { margin-top: 0; }
 .extra-card .field-help { margin: 8px 0 0; }
 .extra-card .field-help.is-warning, .overview-extra .field-help.is-warning { color: var(--warning); }
-.extra-required[hidden], .extra-pack[hidden] { display: none; }
+.extra-missing[hidden], .extra-pack[hidden], .extra-confirm[hidden] { display: none; }
 .extra-pack { margin-top: 8px; }
 .overview-extra .extra-pack { margin-left: 14px; }
+.extra-confirm { margin-top: 10px; border-color: color-mix(in srgb, var(--warning) 45%, var(--line)); background: color-mix(in srgb, var(--warning) 7%, transparent); }
+.overview-extra .extra-confirm .field-help { margin: 6px 0 0; }
 /* Overview: the same two switches side by side. */
 .overview-extras { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
 .overview-extras[hidden], .overview-extra[hidden] { display: none; }

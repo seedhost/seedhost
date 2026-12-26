@@ -59,7 +59,7 @@ const PAIR = ['Distant Horizons SeedGen 0.9.1 for 26.3 Fabric.jar', 'DistantHori
 
 test('far terrain: SeedGen with the Distant Horizons it works with, for the server and for players, and gone when turned off', async (t) => {
   const f = await world(t);
-  assert.deepEqual(await f.view('terrain'), { supported: true, reason: null, enabled: false, mods: ['Distant Horizons', 'Distant Horizons SeedGen'], playersMissing: [], live: null });
+  assert.deepEqual(await f.view('terrain'), { supported: true, reason: null, enabled: false, mods: ['Distant Horizons', 'Distant Horizons SeedGen'], playersMissing: [] });
   await f.app.setServerExtra(f.id, 'terrain', true);
   assert.deepEqual(await f.names('server'), PAIR, 'not Distant Horizons 3.5.0, the newest');
   assert.deepEqual(await f.names('client'), PAIR, 'players get the same versions');
