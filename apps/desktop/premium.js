@@ -1024,7 +1024,6 @@
       });
     });
 
-    $('open-agent-helper-btn')?.addEventListener('click', () => void openAgentDrawer());
     $('premium-open-agent-btn')?.addEventListener('click', () => void openAgentDrawer());
     $('error-ask-ai')?.addEventListener('click', () => {
       const errText = $('error-text')?.textContent?.trim() || '';

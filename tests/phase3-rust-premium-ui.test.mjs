@@ -264,7 +264,8 @@ test('Redesigned SeedHost Premium storefront calculates live modular totals ($2.
   assert.equal(await page.locator('#modular-total-price').textContent(), '$2.50/mo');
 
   // Open DeepSeek V4.1 Flash Agentic Helper drawer and verify monthly allowance + diagnostic trace + diff proposal card!
-  await page.locator('#open-agent-helper-btn').click();
+  assert.equal(await page.locator('#open-agent-helper-btn').count(), 0, 'no helper pill in the top bar');
+  await page.evaluate(() => window.seedPremium.openAgent());
   await page.waitForFunction(() => document.querySelector('#agent-helper-drawer').open);
   assert.match(await page.locator('#agent-quota-text').textContent(), /Monthly allowance: 3\.0% used \(4 turns\)/);
   assert.match(await page.locator('#agent-messages').textContent(), /Inspected server summary/);

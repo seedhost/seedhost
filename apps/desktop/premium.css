@@ -590,24 +590,6 @@
 }
 
 /* ---- DeepSeek V4.1 Flash Agentic Helper Drawer ---- */
-.agent-launch-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: var(--r-full, 999px);
-  font: var(--t-small);
-  font-weight: 700;
-  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
-  background: var(--accent-soft);
-  color: var(--c-text);
-  cursor: pointer;
-}
-
-.agent-launch-pill:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
 .agent-drawer {
   margin: 0 0 0 auto;
   height: 100vh;
