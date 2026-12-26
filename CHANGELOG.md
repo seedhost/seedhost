@@ -15,6 +15,7 @@ Stable release for Windows and Linux x64. Both portable builds are unsigned. Thi
   - A friend’s Start waits while the always-on PC stores a big world, instead of failing after 90 seconds.
   - A group address that couldn’t start keeps trying while the server runs.
   - If Quit is refused, the groups this PC keeps online come back.
+  - If a server crashes right after it starts, the group gets the world back. It could stay locked as “hosting” on that PC.
 - **When something breaks:** If the window crashes, a running server stays on and you can open the window again. If the file with your server list is damaged, the last good copy is used. Dismissed notices stay away and no longer hide the ones behind them.
 - **Linux:** If your PC has no keyring, the message says which package to install.
 

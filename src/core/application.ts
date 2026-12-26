@@ -5473,6 +5473,9 @@ export class SeedHostApplication {
         });
         pauseChecks();
         await this.timed('Minecraft loaded in', () => launched.start());
+        // It is up: from here an exit is a crash, also while the group is still being told that this PC hosts. Without
+        // this the exit went unnoticed, and the world stayed hosted by a PC that ran nothing.
+        this.controlledProcess = undefined;
         // These mods started: remember them, so a later change that breaks the server can be undone exactly.
         await this.rememberWorkingModsFor(server);
         if (server.group) {
