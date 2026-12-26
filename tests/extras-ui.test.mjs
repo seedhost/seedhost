@@ -19,7 +19,7 @@ after(async () => { if (app) { app.process().kill(); await app.close().catch(() 
 
 const voice = (more = {}) => ({ supported: true, reason: null, enabled: false, mods: ['Simple Voice Chat'], live: null, ...more });
 const terrain = (more = {}) => ({ supported: true, reason: null, enabled: false, mods: ['Distant Horizons', 'Distant Horizons SeedGen'], ...more });
-async function show(server) {
+async function show(server, tab = 'settings') {
   await page.bringToFront(); await page.evaluate(() => window.dashboardFixture.reset()); await page.reload();
   await page.waitForFunction(() => document.querySelector('#splash').hidden);
   await page.evaluate((server) => {
@@ -29,7 +29,7 @@ async function show(server) {
     window.dashboardFixture.set({ state: f.state });
     document.dispatchEvent(new Event('visibilitychange'));
   }, server);
-  for (const selector of ['#server-list [data-action="open"][data-id="alpha"]', '#world-settings-tab', '#server-settings-tab']) await page.locator(selector).click();
+  for (const selector of ['#server-list [data-action="open"][data-id="alpha"]', ...(tab === 'settings' ? ['#world-settings-tab', '#server-settings-tab'] : ['#operate-tab'])]) await page.locator(selector).click();
 }
 const help = (kind) => page.locator(`#settings-${kind}-help`).textContent();
 
@@ -44,7 +44,7 @@ test('voice chat and far terrain are one switch each, and call the backend with 
   }
   const calls = await page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').map((c) => c.payload));
   assert.deepEqual(calls, [{ id: 'alpha', extra: 'voice', enabled: true }, { id: 'alpha', extra: 'terrain', enabled: true }]);
-  assert.equal(await help('terrain'), 'On. Players need both mods too.');
+  assert.equal(await help('terrain'), 'On. Players need both mods too, and the same world generation mods as the server.');
   if (process.env.EXTRAS_SHOTS) { await page.locator('#server-voice-card').scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, 'on.png') }); }
 });
 
@@ -66,4 +66,25 @@ test('server types that cannot run them say why, and Rust servers show neither',
   assert.equal(await page.locator('#settings-terrain-switch').isDisabled(), true);
   await show({ voice: null, terrain: null });
   await page.waitForFunction(() => document.querySelector('#server-voice-card').hidden && document.querySelector('#server-terrain-card').hidden);
+});
+
+test('both switches are on Overview, work there, and stay in step with Server settings', async () => {
+  await show({ voice: voice(), terrain: terrain() }, 'overview');
+  for (const kind of ['voice', 'terrain']) {
+    await page.waitForFunction((k) => !document.querySelector(`#overview-${k}-switch`).disabled, kind);
+    assert.equal(await page.locator(`#overview-${kind}-switch`).isVisible(), true);
+    await page.locator(`#overview-${kind}-switch`).click();
+    await page.waitForFunction((k) => ['overview', 'settings'].every((place) => /^On\./.test(document.querySelector(`#${place}-${k}-help`).textContent) && document.querySelector(`#${place}-${k}-switch`).checked), kind);
+  }
+  assert.equal(await page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').length), 2);
+  if (process.env.EXTRAS_SHOTS) await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, 'overview-on.png') });
+
+  await show({ state: 'running', voice: voice({ enabled: true, live: { port: 24454, address: null, state: 'problem', detail: 'Voice chat needs a newer Seed Hosting on the PC that keeps the group online. Update it there.' } }), terrain: terrain({ enabled: true }) }, 'overview');
+  await page.waitForFunction(() => document.querySelector('#overview-voice-help').classList.contains('is-warning'));
+  assert.match(await page.locator('#overview-voice-help').textContent(), /needs a newer Seed Hosting on the PC that keeps the group online/);
+  assert.equal(await page.locator('#overview-voice-switch').isDisabled(), true);
+  if (process.env.EXTRAS_SHOTS) await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, 'overview-problem.png') });
+
+  await show({ voice: null, terrain: null }, 'overview');
+  await page.waitForFunction(() => document.querySelector('#overview-extras').hidden);
 });

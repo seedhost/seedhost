@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Voice chat:** A new switch in Server settings adds Simple Voice Chat and gives it a public address, so friends outside your network can hear each other. It also works for servers that already have the mod. Seed Hosting checks that the address answers and tells you if it doesn’t. In a hosting group the address stays the same whoever hosts. If a PC keeps your group online, update Seed Hosting there too.
+- **Voice chat:** A new switch on Overview and in Server settings adds Simple Voice Chat and gives it a public address, so friends outside your network can hear each other. It also works for servers that already have the mod. Seed Hosting checks that the address answers and tells you if it doesn’t. In a hosting group the address stays the same whoever hosts. If a PC keeps your group online, update Seed Hosting there too.
 - **Far terrain:** Another switch adds Distant Horizons and its SeedGen add-on, for the server and for the client pack your friends get. Seed Hosting picks versions that work together: SeedGen 0.9.1 breaks with Distant Horizons 3.4 and newer, and mod updates now respect that.
 
 ## 1.1.6

@@ -752,15 +752,17 @@
   }
   // Voice chat and far terrain: one switch each (extras.js, loaded before this file).
   const seedExtras = window.seedExtras ?? null;
-  const extraCards = (seedExtras?.kinds ?? []).map(kind => {
-    const card = seedExtras.createCard(kind);
-    settingsBody.append(card);
+  const overviewExtras = el('section', 'card overview-extras'); overviewExtras.id = 'overview-extras'; overviewExtras.setAttribute('aria-label', 'Extras');
+  const extraCards = ['overview', 'settings'].flatMap(place => (seedExtras?.kinds ?? []).map(kind => {
+    const card = seedExtras.createCard(kind, place);
+    (place === 'overview' ? overviewExtras : settingsBody).append(card);
     seedExtras.bind(card, { server: () => state?.server ?? null, run: (method, payload) => hooks ? hooks.runAction(method, payload) : Promise.resolve(false), after: () => renderBedrock() });
     return card;
-  });
+  }));
   function renderBedrock() {
     renderAddressesBedrock();
     for (const card of extraCards) seedExtras.render(card, state?.server ?? null, { editable: stoppedShared(), blocker: groupEditBlocker(), busy: blocked });
+    overviewExtras.hidden = !seedExtras || seedExtras.kinds.every(kind => !state?.server?.[kind]);
     if (bedrockSwitch) seedBedrock.render(bedrockSwitch, state?.server ?? null, { editable: stoppedShared(), blocker: groupEditBlocker(), busy: blocked, group: Boolean(state?.server?.group) });
   }
   const memoryCard = el('section', 'card dashboard-card'); memoryCard.id = 'server-memory-card';
@@ -1637,7 +1639,7 @@
   for (const [id, label] of [['players', 'Players online'], ['version', 'Version'], ['backup', 'Last backup'], ['port', 'Port'], ['mods', 'Server mods']]) {
     const item = el('div', 'overview-fact'); const dt = el('dt', '', label); dt.id = 'overview-' + id + '-label'; const value = el('dd', '', '—'); value.id = 'overview-' + id; item.append(dt, value); facts.append(item);
   }
-  performance.before(facts);
+  performance.before(facts, overviewExtras);
   const crashCard = el('section', 'card dashboard-card crash-diagnosis-card'); crashCard.id = 'crash-diagnosis-card'; crashCard.hidden = true; crashCard.setAttribute('role', 'alert');
   crashCard.innerHTML = '<div class="compact-heading"><div><span id="crash-category-badge" class="badge is-failed">Crash</span><h2 id="crash-headline">Server crashed unexpectedly</h2></div><div class="page-actions"><button id="crash-start-again" type="button" class="button button-small" hidden>Start again</button><button id="crash-open-reports" type="button" class="button button-small">Inspect crash reports</button><button id="crash-dismiss" type="button" class="text-button">Dismiss</button></div></div><p id="crash-suggestion" class="crash-suggestion"></p><p id="crash-meta" class="field-help"></p>';
   facts.before(crashCard);
