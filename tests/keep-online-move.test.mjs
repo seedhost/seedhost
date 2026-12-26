@@ -97,7 +97,9 @@ test('a move that never commits changes nothing: the group stays on the old PC, 
   // The old PC dies mid-copy: simulated by closing it while the snapshot streams.
   const target = path.join(f.root, 'mini-home');
   const moving = receiveGroupHome(f.mini.identity, f.peer, target, vault);
-  await assert.rejects(Promise.all([moving, (async () => { await new Promise(r => setTimeout(r, 5)); await f.relay.close(); })()]));
+  // Wait for the close itself too: the receiver fails first, and a relay is only reopened once it has fully closed.
+  const closing = new Promise(r => setTimeout(r, 5)).then(() => f.relay.close());
+  await assert.rejects(moving); await closing;
   await assert.rejects(access(target), 'no half-received group is left behind');
   // It reopens: the cancelled move left no trace and members work as before.
   await f.relay.open(); await f.relay.listen({ port: f.peer.port });
