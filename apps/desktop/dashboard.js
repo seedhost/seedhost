@@ -592,7 +592,7 @@
     $('property-difficulty-lock').hidden = !hardcore;
     const unknown = Array.isArray(dashboard?.settings?.unknownKeys) ? ` (${dashboard.settings.unknownKeys.length} extra kept)` : '';
     const propHelp = $('properties-help');
-    propHelp.textContent = !dashboard ? 'Refresh data to read properties.'
+    propHelp.textContent = !dashboard ? 'Loading properties…'
       : dashboard.settingsError ? `Properties unavailable: ${dashboard.settingsError}.`
       : isRunning ? `Server is running — stop to edit properties. Applies next start.${unknown}`
       : stopped ? `Saves automatically. Applies next start.${unknown}`
@@ -750,8 +750,19 @@
     settingsBody.append(bedrockCard);
     seedBedrock.bind(bedrockSwitch, { server: () => state?.server ?? null, run: (method, payload) => hooks ? hooks.runAction(method, payload) : Promise.resolve(false), after: () => renderBedrock() });
   }
+  // Voice chat and far terrain: one switch each (extras.js, loaded before this file).
+  const seedExtras = window.seedExtras ?? null;
+  const overviewExtras = el('section', 'card overview-extras'); overviewExtras.id = 'overview-extras'; overviewExtras.setAttribute('aria-label', 'Extras');
+  const extraCards = ['overview', 'settings'].flatMap(place => (seedExtras?.kinds ?? []).map(kind => {
+    const card = seedExtras.createCard(kind, place);
+    (place === 'overview' ? overviewExtras : settingsBody).append(card);
+    seedExtras.bind(card, { server: () => state?.server ?? null, run: (method, payload) => hooks ? hooks.runAction(method, payload) : Promise.resolve(false), after: () => renderBedrock() });
+    return card;
+  }));
   function renderBedrock() {
     renderAddressesBedrock();
+    for (const card of extraCards) seedExtras.render(card, state?.server ?? null, { editable: stoppedShared(), blocker: groupEditBlocker(), busy: blocked });
+    overviewExtras.hidden = !seedExtras || seedExtras.kinds.every(kind => !state?.server?.[kind]);
     if (bedrockSwitch) seedBedrock.render(bedrockSwitch, state?.server ?? null, { editable: stoppedShared(), blocker: groupEditBlocker(), busy: blocked, group: Boolean(state?.server?.group) });
   }
   const memoryCard = el('section', 'card dashboard-card'); memoryCard.id = 'server-memory-card';
@@ -998,18 +1009,11 @@
     }
   });
   settingsBody.append($('profile-details'));
-  // Danger area: Reset world (removes world folders only, backs up first, respects owner/group permission).
-  settingsBody.insertAdjacentHTML('beforeend',
-    '<section id="reset-world-card" class="card dashboard-card group-danger reset-world-card">' +
-      '<h2 data-hint="Saves a backup first, then replaces only the world map folders. Server properties, mods, ops, bans and whitelist stay intact.">Reset world</h2>' +
-      '<p class="field-help">Start fresh with a new map. Keeps settings and mods.</p>' +
-      '<div class="page-actions"><button id="reset-world-btn" type="button" class="button button-danger">Reset world…</button></div>' +
-      '<p id="reset-world-feedback" class="field-help" role="status" aria-live="polite"></p>' +
-    '</section>');
+  // Reset world ends the world's tab row (removes world folders only, backs up first, respects owner/group permission).
+  const resetWorldBtn = button('Reset world…', 'button button-small button-danger'); resetWorldBtn.id = 'reset-world-btn';
   let resetWorldBusy = false;
   function renderResetWorld() {
-    const btn = $('reset-world-btn');
-    if (!btn) return;
+    const btn = resetWorldBtn;
     const server = state?.server;
     const inGroup = Boolean(server?.group);
     const matched = groupMembership?.id === selectedId() && groupMembership?.fingerprint === state?.relay?.fingerprint;
@@ -1024,7 +1028,7 @@
     else if (!stopped) disableReason = 'Stop the server before resetting the world.';
     const disabled = Boolean(blocked || resetWorldBusy || disableReason);
     btn.disabled = disabled;
-    const hint = disableReason || 'Always saves a backup first, then generates a fresh map.';
+    const hint = disableReason || 'Start fresh with a new map. Saves a backup first and keeps settings and mods.';
     btn.dataset.hint = hint;
     btn.title = hint;
   }
@@ -1047,8 +1051,8 @@
     err.textContent = msg || '';
     err.hidden = !msg;
   }
-  $('reset-world-btn')?.addEventListener('click', () => {
-    if ($('reset-world-btn').disabled || !selectedId()) return;
+  resetWorldBtn.addEventListener('click', () => {
+    if (resetWorldBtn.disabled || !selectedId()) return;
     $('reset-world-seed-random').checked = true;
     $('reset-world-custom-seed').value = '';
     setResetDialogError('');
@@ -1082,17 +1086,15 @@
     setResetDialogError('');
     syncResetDialogUi();
     renderResetWorld();
-    let result = null, failure = null;
+    let failure = null;
     const payload = seedMode === 'custom' ? { id, seedMode, customSeed } : { id, seedMode };
-    const ok = await hooks.runAction('resetWorld', payload, value => { result = value; }, why => { failure = why; });
+    const ok = await hooks.runAction('resetWorld', payload, () => {}, why => { failure = why; });
     resetWorldBusy = false;
     syncResetDialogUi();
     if (generation !== selectionGeneration || selectedId() !== id) { $('reset-world-dialog')?.close(); return; }
     renderResetWorld();
     if (ok) {
       $('reset-world-dialog')?.close();
-      $('reset-world-feedback').textContent = `World reset. Backup “${result?.backupName || 'Before resetting world'}” saved in Backups.`;
-      $('reset-world-feedback').classList.remove('is-error');
       window.seedToast?.('World reset — backup saved in Backups', 'success');
     } else {
       setResetDialogError(failure || 'Could not reset the world. Nothing was lost.');
@@ -1294,7 +1296,7 @@
   const modsBody = addPage('mods', 'Mods', 'Modrinth & client pack', 'i-puzzle'); modsBody.append($('mods-details'));
 
   // Friends is a static global page: its account card never moves between ordinary and hosting contexts.
-  pages.splice(pages.length - 1, 0, 'friends', 'premium');
+  pages.splice(pages.length - 1, 0, 'friends', 'engineer', 'premium');
   // Direct device trust is an advanced app setting, not friend enrollment.
   $('settings-advanced').append($('advanced-peers'));
 
@@ -1507,7 +1509,7 @@
         for (const [action, text] of [['edit', 'Edit'], ['run', 'Run now'], ['delete', 'Delete']]) { const b = button(text); b.dataset.jobAction = action; b.dataset.jobId = job.id; actions.append(b); }
         item.append(copy, actions); return item;
       },
-    })), dashboard ? 'No schedules yet. Add one below.' : 'Refresh data to load schedules.', 'field-help empty-line');
+    })), dashboard ? 'No schedules yet. Add one below.' : 'Loading schedules…', 'field-help empty-line');
     const owned = locallyOwned() || stoppedShared(), stopped = stoppedOwned(), canManage = canManagePlayers();
     $('login-world-row').hidden=!!state?.server?.group || !/Win/i.test(globalThis.navigator?.platform ?? '');
     $('login-world').checked=!!(state?.settings?.startAtLogin && dashboard?.hostingPrefs?.autoStart);
@@ -1584,7 +1586,7 @@
   serverHeader.append(document.querySelector('.server-identity'), $('header-address-bubble'), lifecycleStepper, $('server-recovery-reminder'), $('group-recovery-status'), $('group-recovery-actions'), $('server-action-hint'));
   const dashboardBar = el('div', 'dashboard-bar');
   const dashboardStatus = el('p', 'field-help'); dashboardStatus.id = 'dashboard-status'; dashboardStatus.setAttribute('role', 'status');
-  const dashboardRefresh = button('Refresh data'); dashboardRefresh.id = 'dashboard-refresh'; dashboardBar.append(dashboardStatus, dashboardRefresh); serverHeader.append(dashboardBar);
+  dashboardBar.append(dashboardStatus, resetWorldBtn); serverHeader.append(dashboardBar);
  const backupsBody = addPage('backups', 'Backups', 'Local world revisions', 'i-backup');
  const backupActions = el('div', 'page-actions'); backupActions.append($('create-snapshot'), $('clean-up')); backupsBody.append(backupActions, $('snapshot-history'));
  $('operate-tab').querySelector('.nav-text').textContent = 'Overview'; $('operate-tab').querySelector('.nav-sub').textContent = 'Status & performance';
@@ -1628,7 +1630,20 @@
   for (const [id, label] of [['players', 'Players online'], ['version', 'Version'], ['backup', 'Last backup'], ['port', 'Port'], ['mods', 'Server mods']]) {
     const item = el('div', 'overview-fact'); const dt = el('dt', '', label); dt.id = 'overview-' + id + '-label'; const value = el('dd', '', '—'); value.id = 'overview-' + id; item.append(dt, value); facts.append(item);
   }
-  performance.before(facts);
+  performance.before(facts, overviewExtras);
+  // Overview never scrolls: normal layout if it fits, else the compact one (worlds.css).
+  function fitOverview() {
+    const panel = $('operate-panel'); if (!panel.clientHeight) return;
+    const fits = () => panel.scrollHeight <= panel.clientHeight + 1;
+    panel.classList.remove('is-compact');
+    if (!fits()) panel.classList.add('is-compact');
+    panel.classList.toggle('is-fitted', fits());
+  }
+  if (typeof ResizeObserver === 'function') {
+    let queued = 0;
+    const observer = new ResizeObserver(() => { cancelAnimationFrame(queued); queued = requestAnimationFrame(fitOverview); });
+    observer.observe($('operate-panel')); observer.observe($('operate-panel').querySelector('.page-inner'));
+  }
   const crashCard = el('section', 'card dashboard-card crash-diagnosis-card'); crashCard.id = 'crash-diagnosis-card'; crashCard.hidden = true; crashCard.setAttribute('role', 'alert');
   crashCard.innerHTML = '<div class="compact-heading"><div><span id="crash-category-badge" class="badge is-failed">Crash</span><h2 id="crash-headline">Server crashed unexpectedly</h2></div><div class="page-actions"><button id="crash-start-again" type="button" class="button button-small" hidden>Start again</button><button id="crash-open-reports" type="button" class="button button-small">Inspect crash reports</button><button id="crash-dismiss" type="button" class="text-button">Dismiss</button></div></div><p id="crash-suggestion" class="crash-suggestion"></p><p id="crash-meta" class="field-help"></p>';
   facts.before(crashCard);
@@ -2111,7 +2126,6 @@
         helpEl.dataset.hint = 'Stop the server before saving a backup.';
       }
     }
-    $('console-peek-line').textContent = logs.at(-1) || 'No process output yet.';
     if ($('console-jump')) $('console-jump').hidden = $('follow-logs').checked || logs.length === 0;
   }
   // Following pauses by itself when someone scrolls up to read, and resumes from Jump to latest or at the bottom.
@@ -2211,7 +2225,7 @@
   async function refreshDashboard(force = false) {
     const id = selectedId(); if (!id || !hooks || blocked || (dashboardInFlight && !force)) return false;
     const finishLoading = force ? window.seedLoading?.begin('Refreshing performance and server details…') : null;
-    const token = ++dashboardRequest; dashboardInFlight = true; requestedAt = Date.now(); dashboardStatus.textContent = 'Loading server data…';
+    const token = ++dashboardRequest; dashboardInFlight = true; requestedAt = Date.now(); dashboardStatus.textContent = 'Loading server data…'; dashboardStatus.classList.remove('is-error');
     const stateLogs = JSON.stringify(state?.logs || []);
     try {
       const next = await window.seedhost.call('getServerDashboard', { id });
@@ -2219,11 +2233,10 @@
       if (!next || next.serverId !== id) throw new Error('The response belongs to a different server. Refresh to try again.');
       dashboard = next; dashboardId = id; dashboardStateLogs = stateLogs; renderDashboard(); dashboardStatus.textContent = 'Updated from this server'; return true;
     } catch (error) {
-      if (token === dashboardRequest && selectedId() === id) { dashboard = null; renderDashboard(); dashboardStatus.textContent = `Couldn’t load server data: ${reason(error)}. Use Refresh data to retry.`; }
+      if (token === dashboardRequest && selectedId() === id) { dashboard = null; renderDashboard(); dashboardStatus.textContent = `Couldn’t load server data: ${reason(error)}. Trying again…`; dashboardStatus.classList.add('is-error'); }
       return false;
     } finally { finishLoading?.(); if (token === dashboardRequest) dashboardInFlight = false; }
   }
-  dashboardRefresh.addEventListener('click', () => void refreshDashboard(true));
   const dashboardPages = new Set(['operate', 'players', 'scheduler', 'server-settings']);
   const DASHBOARD_SAMPLE_INTERVAL = 5000;
   const railList = $('rail-servers');
@@ -2317,7 +2330,7 @@
   }
   $('rail-add-server')?.addEventListener('click', () => { if (!$('add-server').disabled) $('add-server').click(); else selectPage('home'); });
   function syncRoute() {
-    const serverPage = !['home', 'friends', 'premium', 'settings'].includes(currentPage);
+    const serverPage = !['home', 'friends', 'engineer', 'premium', 'settings'].includes(currentPage);
     // Remembered backend selection is not an opened workspace. Home stays a library;
     // its stop-first control remains available if a server is running.
     const workspaceOpen = serverPage && Boolean(state?.server);
@@ -2326,7 +2339,6 @@
     serverHeader.hidden = !workspaceOpen;
     document.body?.classList.toggle('in-workspace', workspaceOpen);
     renderRail();
-    dashboardRefresh.disabled = blocked || !selectedId();
     renderPlayers(); renderSchedules(); renderProperties(); renderBedrock(); renderMemoryCard(); renderFiles(); renderResetWorld(); renderLifecycleStepper();
 
     if (dashboardPages.has(currentPage) && !dashboard && !dashboardInFlight) void refreshDashboard();
@@ -2335,8 +2347,8 @@
 
   function selectPage(name, focus = false) {
     if (TAB_GROUPS[name]) { const group = name; name = groupMemory[group] || TAB_GROUPS[group][0]; if (focus) { selectPage(name); $(group + '-tab').focus(); return; } }
-    if (!pages.includes(name)) return;
-    if (!['home', 'friends', 'premium', 'settings'].includes(name) && !state?.server) return;
+    if (!pages.includes(name) || (name === 'engineer' && $('engineer-tab').hidden)) return;
+    if (!['home', 'friends', 'engineer', 'premium', 'settings'].includes(name) && !state?.server) return;
     const pageChanged = currentPage !== name;
     currentPage = name;
     for (const p of pages) {
@@ -2355,7 +2367,7 @@
     syncRoute();
     if (focus) $(name + '-tab').focus();
     // Seeing the place a notification is about clears its badge.
-    window.seedNotifications?.seen?.(['home', 'friends', 'premium', 'settings'].includes(name) ? { page: name } : { serverId: state?.server?.id });
+    window.seedNotifications?.seen?.(['home', 'friends', 'engineer', 'premium', 'settings'].includes(name) ? { page: name } : { serverId: state?.server?.id });
     // Ordinary page changes are observable so the guide closes instead of floating over another workspace.
     if (pageChanged) window.dispatchEvent(new Event('seedhost-page-changed'));
   }
@@ -2363,8 +2375,8 @@
   // One fixed information architecture (redesign 2/7): app places in the sidebar (Home, Friends, App settings in the
   // footer), then the open world's seven tabs. Sharing and Settings group the tools that used to be separate tabs;
   // those keep their old tab ids as sub-tabs, so every existing click target and panel id is unchanged.
-  const TAB_ORDER = ['home', 'friends', 'settings', 'premium', 'operate', 'console', 'players', 'mods', 'backups', 'peers', 'tunnels', 'scheduler', 'server-settings', 'server-files'];
-  const GLOBAL_PAGES = ['home', 'friends', 'settings', 'premium'];
+  const TAB_ORDER = ['home', 'friends', 'engineer', 'settings', 'premium', 'operate', 'console', 'players', 'mods', 'backups', 'peers', 'tunnels', 'scheduler', 'server-settings', 'server-files'];
+  const GLOBAL_PAGES = ['home', 'friends', 'engineer', 'settings', 'premium'];
   const TAB_GROUPS = { sharing: ['peers', 'tunnels'], 'world-settings': ['server-settings', 'scheduler', 'server-files'] };
   const WORLD_TABS = ['operate', 'console', 'players', 'mods', 'backups', 'sharing', 'world-settings'];
   const groupMemory = {}, groupTabs = {};
@@ -2507,7 +2519,7 @@
       // reports this exact address as the verified join address of this exact server.
       const record = joinAddressFor((await window.seedhost.call('getState').catch(() => null))?.servers?.find(s => s.id === id));
       if (token !== addressCopyToken) return;
-      if (!record) { label('This address is no longer available. Refresh data.'); return; }
+      if (!record) { label('This address is no longer available.'); return; }
       await navigator.clipboard.writeText(record.address);
       // The completion claim is based on this live verdict again: a reading that changed during the write never claims success.
       const current = joinAddressFor((await window.seedhost.call('getState').catch(() => null))?.servers?.find(s => s.id === id));
@@ -2730,7 +2742,7 @@
       selectionGeneration++;
       memoryDirty = false; renderedConsoleKey = null; renderedLines = []; resetRemoteConsole();
       dismissedCrashAt = null; liveCrashOverride = null;
-      dashboardRequest++; dashboardInFlight = false; dashboard = null; dashboardId = selectedId(); requestedAt = 0; resetPropertiesAutosave(); resetFiles(); resetSchedule(); resetUpgrade(); resetCrashReports(); clearOperatorConfirm(); clearPlayerConfirm(); clearLeaveConfirm(); clearDisbandConfirm(); $('operator-feedback').textContent = ''; $('schedule-feedback').textContent = ''; $('player-feedback').textContent = ''; $('disband-feedback').textContent = ''; $('hosting-prefs-feedback').textContent = ''; if ($('reset-world-feedback')) $('reset-world-feedback').textContent = ''; renderDashboard();
+      dashboardRequest++; dashboardInFlight = false; dashboard = null; dashboardId = selectedId(); requestedAt = 0; resetPropertiesAutosave(); resetFiles(); resetSchedule(); resetUpgrade(); resetCrashReports(); clearOperatorConfirm(); clearPlayerConfirm(); clearLeaveConfirm(); clearDisbandConfirm(); $('operator-feedback').textContent = ''; $('schedule-feedback').textContent = ''; $('player-feedback').textContent = ''; $('disband-feedback').textContent = ''; $('hosting-prefs-feedback').textContent = ''; renderDashboard();
     }
     syncRoute();
     renderFacts();
@@ -2742,5 +2754,5 @@
   }
   document.addEventListener?.('visibilitychange', () => syncRemoteConsole(document.visibilityState === 'visible'));
   window.addEventListener?.('seedhost-hosting-changed', () => syncRemoteConsole(true));
-  window.seedDashboard = Object.freeze({ bind, update, renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
+  window.seedDashboard = Object.freeze({ bind, update, refresh: () => refreshDashboard(true), renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
 })();

@@ -19,6 +19,11 @@ async function playit(t) {
     f.calls.push(route);
     if (route === '/v1/agents/rundata') return { agent_id: AGENT };
     if (route === '/v1/tunnels/list') { if (f.hide) { f.hide = false; return { tunnels: [] }; } return { tunnels: structuredClone(f.tunnels).map(tunnel => f.noAddress ? { ...tunnel, connect_addresses: [] } : tunnel) }; }
+    if (route === '/tunnels/create' && !body.tunnel_type) throw new Error('playit refused the request (TunnelTypeRequiresDescription)');
+    if (route === '/v1/tunnels/create') {
+      const { port_type, software_description } = body.protocol.details; assert.ok(software_description);
+      body = { name: body.name, tunnel_type: null, port_type, origin: { data: Object.fromEntries(body.origin.data.config.fields.map(field => [field.name, field.value])) } }; route = '/tunnels/create';
+    }
     if (route === '/tunnels/create') {
       const id = randomUUID(), host = `w${f.tunnels.length}.tun.ply.gg`;
       f.tunnels.push({ id, name: body.name, tunnel_type: body.tunnel_type, port_type: body.port_type, user_enabled: true, offline_reasons: null, connect_addresses: [{ type: 'domain', value: { address: body.port_type === 'udp' ? `${host}:40000` : host } }],

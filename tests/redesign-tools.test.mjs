@@ -125,6 +125,7 @@ test('Server settings: grouped sections with plain labels; edits autosave and cl
 
 test('Mods: adding a mod ends with a toast that offers Undo, and Undo puts back the mods that last worked', async () => {
   await reset(f => { f.simulateMods = true; }); await openWorld(); await click('#mods-tab');
+  await click('#installed-mods-toggle');
   await click('#add-server-mods');
   const toast = page.locator('#toast-stack .toast').filter({ hasText: /Mods updated/ });
   await toast.waitFor();

@@ -4,8 +4,8 @@ This is an operator checklist, not a release or deployment authorization. Follow
 
 | Monthly add-on | Price before tax | Included |
 | --- | ---: | --- |
-| Agentic Helper Standard | $2.50 | $1.50 maximum monthly DeepSeek spend |
-| Agentic Helper Pro | $5.00 | $3.00 maximum monthly DeepSeek spend |
+| Agentic Server Engineer Standard | $2.50 | $1.50 maximum monthly DeepSeek spend |
+| Agentic Server Engineer Pro | $5.00 | $3.00 maximum monthly DeepSeek spend |
 | Cloud Sync 15 GB | $2.50 | 15 GiB of encrypted snapshots |
 | Cloud Sync 50 GB | $5.00 | 50 GiB of encrypted snapshots |
 

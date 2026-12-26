@@ -1,4 +1,4 @@
-/* SeedHost Premium — Redesigned Storefront, Cloud Backups & DeepSeek V4.1 Flash Agentic Helper
+/* SeedHost Premium — Redesigned Storefront, Cloud Backups & DeepSeek V4.1 Flash Agentic Server Engineer
    Built strictly on SeedHost native design tokens (tokens.css) for dark & light theme parity. */
 
 .premium-page {
@@ -9,53 +9,43 @@
 
 /* ---- Header ---- */
 .premium-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-5, 12px);
-  flex-wrap: wrap;
-  padding: var(--s-6, 16px) var(--s-7, 20px);
-  border-radius: var(--r-lg, 14px);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--accent) 12%, var(--c-surface-1)),
-    var(--c-surface-1) 68%
-  );
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--c-border));
-  box-shadow: var(--e-1);
-}
-
-.premium-header-copy {
-  max-width: 58ch;
-}
-
-.premium-header-copy .eyebrow {
-  margin: 0 0 var(--s-2, 4px);
-  color: var(--accent-text);
-  font: var(--t-label);
 }
 
 .premium-header-copy h1 {
-  margin: 0 0 var(--s-2, 4px);
-  font: var(--t-display);
+  margin: 0;
+  font: var(--t-title);
+  font-family: var(--font-display);
   color: var(--c-text);
 }
 
 .premium-header-copy .page-lead {
-  margin: 0;
+  margin: 2px 0 0;
   color: var(--c-text-2);
-  font: var(--t-body-lg);
+  font: var(--t-body);
 }
 
 .premium-header-actions {
   display: flex;
   align-items: center;
   gap: var(--s-4, 8px);
-  flex-wrap: wrap;
 }
 
 /* ---- Collapsible Account Drawer ---- */
+/* Opens over the page, so the plans below never move. */
+.premium-page { position: relative; }
+.premium-account-drawer[hidden] { display: none; }
 .premium-account-drawer {
+  position: absolute;
+  z-index: 5;
+  top: 48px;
+  right: 0;
+  width: min(460px, 100%);
+  box-shadow: var(--e-3);
   display: flex;
   flex-direction: column;
   gap: var(--s-5, 12px);
@@ -87,41 +77,13 @@
   margin-top: var(--s-4, 8px);
 }
 
-/* ---- Sub-tabs ---- */
-.premium-subtabs {
-  display: inline-flex;
-  align-self: flex-start;
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--r-md, 10px);
-  background: var(--c-inset);
-  border: 1px solid var(--c-border);
-}
-
-.premium-subtabs .button {
-  border-radius: var(--r-sm, 8px);
-  border-color: transparent;
-  background: transparent;
-  color: var(--c-text-2);
-}
-
-.premium-subtabs .button:hover {
-  color: var(--c-text);
-}
-
-.premium-subtabs .button.is-active {
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-weight: 700;
-}
-
 /* ---- Quick Pick Bundles ---- */
 .premium-presets {
   display: flex;
   align-items: center;
   gap: var(--s-4, 8px);
   flex-wrap: wrap;
-  margin-bottom: var(--s-6, 16px);
+  margin-bottom: var(--s-5, 12px);
 }
 
 .premium-presets-label {
@@ -175,22 +137,23 @@
 /* ---- Storefront 2-Column Layout ---- */
 .premium-storefront {
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(280px, 1fr);
-  gap: var(--s-6, 16px);
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: var(--s-5, 12px);
+  align-items: stretch;
 }
 
 .premium-modules {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-6, 16px);
+  display: grid;
+  grid-auto-rows: 1fr;
+  gap: var(--s-5, 12px);
 }
 
 .premium-module-card {
   display: flex;
   flex-direction: column;
-  gap: var(--s-6, 16px);
-  padding: var(--s-7, 20px);
+  gap: var(--s-5, 12px);
+  margin: 0;
+  padding: var(--s-6, 16px);
 }
 
 .premium-module-head {
@@ -201,8 +164,8 @@
 
 .premium-module-icon {
   flex: 0 0 auto;
-  width: 42px;
-  height: 42px;
+  width: 38px;
+  height: 38px;
   border-radius: var(--r-md, 10px);
   display: grid;
   place-items: center;
@@ -235,12 +198,12 @@
   align-items: center;
   gap: var(--s-4, 8px);
   flex-wrap: wrap;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .premium-module-title-row h2 {
   margin: 0;
-  font: var(--t-world);
+  font: var(--t-heading);
   color: var(--c-text);
 }
 
@@ -261,8 +224,8 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: var(--s-5, 12px) var(--s-5, 12px) var(--s-6, 16px);
+  gap: 3px;
+  padding: 10px var(--s-5, 12px);
   border-radius: var(--r-md, 10px);
   border: 1.5px solid var(--c-border-strong);
   background: var(--c-surface-2);
@@ -291,6 +254,7 @@
   justify-content: space-between;
   gap: 6px;
   width: 100%;
+  min-height: 20px;
 }
 
 .modular-tier-radio {
@@ -332,7 +296,7 @@
 }
 
 .modular-tier-price {
-  font: var(--t-world);
+  font: var(--t-heading);
   font-weight: 700;
   color: var(--accent-text);
 }
@@ -351,11 +315,10 @@
 .premium-perks-list {
   list-style: none;
   margin: 0;
-  padding: var(--s-4, 8px) 0 0;
-  border-top: 1px solid var(--c-border-subtle);
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--s-3, 6px);
+  gap: 3px;
 }
 
 .premium-perks-list li {
@@ -374,17 +337,22 @@
   color: var(--accent-text);
 }
 
-/* ---- Sticky "Your Plan" Receipt Card ---- */
+/* ---- "Your Plan" ---- */
 .premium-receipt-col {
-  position: sticky;
-  top: var(--s-5, 12px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.premium-receipt {
+  min-width: 0;
 }
 
 .premium-receipt {
   display: flex;
   flex-direction: column;
   gap: var(--s-5, 12px);
-  padding: var(--s-7, 20px);
+  margin: 0;
+  padding: var(--s-6, 16px);
   border-color: color-mix(in srgb, var(--accent) 28%, var(--c-border));
 }
 
@@ -454,7 +422,9 @@
   text-align: center;
 }
 
+/* The total and the button sit at the bottom, level with the add-ons. */
 .premium-receipt-divider {
+  margin-top: auto;
   height: 1px;
   background: var(--c-border);
 }
@@ -476,10 +446,6 @@
   font-weight: 700;
   color: var(--c-text);
   line-height: 1.1;
-}
-
-.modular-selected-summary {
-  margin: 0;
 }
 
 .premium-cta {
@@ -589,25 +555,7 @@
   border: 1px solid var(--c-border);
 }
 
-/* ---- DeepSeek V4.1 Flash Agentic Helper Drawer ---- */
-.agent-launch-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: var(--r-full, 999px);
-  font: var(--t-small);
-  font-weight: 700;
-  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
-  background: var(--accent-soft);
-  color: var(--c-text);
-  cursor: pointer;
-}
-
-.agent-launch-pill:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
+/* ---- DeepSeek V4.1 Flash Agentic Server Engineer Drawer ---- */
 .agent-drawer {
   margin: 0 0 0 auto;
   height: 100vh;
@@ -633,6 +581,11 @@
   flex-direction: column;
   height: 100%;
 }
+
+/* With the add-on the same chat fills its own page. */
+.engineer-page:not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
+.engineer-page > .agent-drawer-inner { flex: 1; width: 100%; height: auto; min-height: 0; max-width: var(--content-max); margin: 0 auto; overflow: hidden; border: 1px solid var(--c-border); border-radius: var(--r-lg, 14px); background: var(--c-surface-1); }
+.engineer-page #agent-drawer-close { display: none; }
 
 .agent-drawer-head {
   display: flex;
@@ -927,15 +880,6 @@
   display: none;
 }
 
-@media (max-width: 960px) {
-  .premium-storefront {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .premium-receipt-col {
-    position: static;
-  }
-}
-
 @media (max-width: 680px) {
   .modular-tier-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -946,3 +890,37 @@
 .cloud-group-card { margin-bottom: var(--s-6); }
 .cloud-group-address-row { display: flex; align-items: center; gap: var(--s-4); margin-top: var(--s-4); }
 .cloud-group-address { font-family: var(--font-mono, ui-monospace, monospace); user-select: all; overflow-wrap: anywhere; }
+
+/* ---- One screen (fitPremium in premium.js) ---- */
+#premium-panel.is-fitted { overflow-y: hidden; }
+#premium-panel.is-compact { padding-top: 10px; padding-bottom: 10px; }
+#premium-panel.is-compact .premium-page { gap: 10px; }
+#premium-panel.is-compact .premium-presets { margin-bottom: 10px; }
+#premium-panel.is-compact .premium-preset-pill { padding: 4px 10px; }
+#premium-panel.is-compact .premium-storefront { grid-template-columns: minmax(0, 1fr) 256px; gap: 10px; }
+#premium-panel.is-compact .premium-modules { gap: 10px; }
+#premium-panel.is-compact :is(.premium-module-card, .premium-receipt) { gap: 9px; padding: 12px; }
+#premium-panel.is-compact .premium-perks-list { display: none; }
+#premium-panel.is-compact .premium-module-icon { width: 32px; height: 32px; }
+#premium-panel.is-compact .modular-tier { padding: 8px 10px; }
+#premium-panel.is-compact .premium-receipt-items { gap: 6px; }
+#premium-panel.is-compact .modular-total { font: var(--t-title); font-weight: 700; }
+#premium-panel.is-compact .premium-cta { padding-inline: 8px; font-size: var(--fs-small); }
+#premium-panel.is-compact .premium-receipt-head { flex-wrap: wrap; }
+#premium-panel.is-compact .premium-receipt-row { padding: 6px 10px; }
+#premium-panel.is-compact .premium-free-box { padding: 8px 10px; }
+#premium-panel.is-compact .premium-receipt:has(> :is(.premium-billing-alert, .premium-pending-box):not([hidden])) .premium-free-box { display: none; }
+
+/* ---- Cloud backups sheet ---- */
+dialog.sheet.cloud-backups-dialog { width: min(560px, 100vw - 48px); padding: 0 var(--s-8) var(--s-8); color: var(--c-text); }
+.cloud-backups-body { display: grid; gap: var(--s-5, 12px); }
+.cloud-backups-body > .field-help { margin: 0; }
+
+/* Zoomed in, the plan goes under the add-ons and the page scrolls. */
+@media (max-width: 860px) {
+  .premium-storefront, #premium-panel.is-compact .premium-storefront { grid-template-columns: minmax(0, 1fr); }
+  .premium-header { flex-wrap: wrap; }
+}
+@media (max-width: 680px) {
+  .premium-header-actions { flex-wrap: wrap; }
+}

@@ -30,6 +30,15 @@ test('installed mods come first, filter both sections, and keep discovery and op
   });
   await click('#server-list [data-action="open"][data-id="alpha"]'); await click('#mods-tab');
   assert.equal(await page.evaluate(()=>document.querySelector('#server-mods').compareDocumentPosition(document.querySelector('#mod-browser')) & Node.DOCUMENT_POSITION_FOLLOWING),4,'installed lists precede discovery');
+  // Closed at first, with the count in view, so the Modrinth search is never pushed out of sight.
+  const toggle=page.locator('#installed-mods-toggle');
+  assert.deepEqual([await toggle.getAttribute('aria-expanded'),await page.locator('#server-mods').isVisible(),await page.locator('#installed-mod-query').isVisible()],['false',false,false]);
+  assert.equal(await page.locator('#mods-summary').textContent(),'3 installed');
+  assert.equal(await page.locator('#mod-query').evaluate(n=>{const b=n.getBoundingClientRect();return b.top>=0&&b.bottom<=innerHeight;}),true,'search is on screen without scrolling');
+  await toggle.click();
+  assert.deepEqual([await toggle.getAttribute('aria-expanded'),await page.locator('#server-mods').isVisible(),await page.locator('#client-mods').isVisible()],['true',true,true]);
+  await page.locator('#installed-mod-query').fill('sodium'); await toggle.click(); await toggle.click();
+  assert.equal(await page.locator('#server-mods .mod-name').count(),2,'closing clears the filter');
   await page.locator('#installed-mod-query').fill('lItHiUm');
   assert.deepEqual(await page.locator('#server-mods .mod-name').allTextContents(),['Lithium.jar']);
   assert.deepEqual(await page.locator('#client-mods .mod-name').allTextContents(),[]);

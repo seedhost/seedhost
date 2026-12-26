@@ -4,6 +4,7 @@ import { createSocket, type Socket as UdpSocket } from 'node:dgram';
 import { mkdir, readFile, rename, rm, open } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import path from 'node:path';
+import { durableWriteJson } from './atomic-fs.js';
 import { randomUUID } from 'node:crypto';
 import { RelayNode, DEFAULT_RELAY_PORT, type RelayStorageTier } from './relay.js';
 import { encodeInvite } from './invites.js';
@@ -420,6 +421,21 @@ export class AlwaysOnHost {
   get groupRelay(): RelayNode | undefined { return this.relay; }
 
   private get keepOnlineFile(): string { return path.join(this.root, 'keep-online.json'); }
+  private async savedKeepOnlinePorts(): Promise<{ port?: number; voicePort?: number }> {
+    const valid = (value: unknown) => Number.isInteger(value) && (value as number) > 0 && (value as number) <= 65535 ? value as number : undefined;
+    try { const value = JSON.parse(await readFile(this.keepOnlineFile, 'utf8')); return { port: valid(value?.port), voicePort: valid(value?.voicePort) }; }
+    catch { return {}; /* first time */ }
+  }
+  private async saveKeepOnlinePorts(changes: { port?: number; voicePort?: number }): Promise<void> {
+    await durableWriteJson(this.keepOnlineFile, { version: 1, ...await this.savedKeepOnlinePorts(), ...changes });
+  }
+  /** The loopback UDP port for the group's voice chat, the same across restarts; null while this PC doesn't keep the group online. */
+  async ensureVoiceListener(): Promise<number | null> {
+    if (await this.ensureKeepOnlineListener() === null || !this.relay) return null;
+    const saved = (await this.savedKeepOnlinePorts()).voicePort, port = await this.relay.listenVoice(saved ?? 0);
+    if (port !== saved) await this.saveKeepOnlinePorts({ voicePort: port });
+    return port;
+  }
 
   /**
    * "Keep this group online" on this PC: the player port the group's address forwards from. Loopback only (this PC's
@@ -433,21 +449,15 @@ export class AlwaysOnHost {
     const keeper = relay.alwaysOn?.device;
     const local = this.options.localDevice?.();
     const mine = Boolean(keeper && !relay.movedAway && (!this.options.localDevice || local === keeper));
-    if (!mine) { if (this.keepOnlineListening) { await relay.closeGame(); this.keepOnlineListening = false; } return null; }
+    if (!mine) { if (this.keepOnlineListening) { await relay.closeGame(); await relay.closeVoice(); this.keepOnlineListening = false; } return null; }
     if (relay.gameEndpoint) return relay.gameEndpoint.port;
-    let saved: number | undefined;
-    try { const value = JSON.parse(await readFile(this.keepOnlineFile, 'utf8')); if (Number.isInteger(value?.port) && value.port > 0 && value.port <= 65535) saved = value.port; } catch { /* first time */ }
+    let saved = (await this.savedKeepOnlinePorts()).port;
     if (saved !== undefined && this.options.reservedGamePorts?.includes(saved)) saved = undefined;
     try { await relay.listenGame({ host: '127.0.0.1', port: saved ?? 0 }); }
     catch (error) { if (saved === undefined) throw error; await relay.listenGame({ host: '127.0.0.1', port: 0 }); }
     this.keepOnlineListening = true;
     const port = relay.gameEndpoint!.port;
-    if (port !== saved) {
-      const temporary = `${this.keepOnlineFile}.${randomUUID()}.tmp`;
-      const handle = await open(temporary, 'wx', 0o600);
-      try { await handle.writeFile(JSON.stringify({ version: 1, port })); await handle.sync(); } finally { await handle.close(); }
-      await rename(temporary, this.keepOnlineFile);
-    }
+    if (port !== saved) await this.saveKeepOnlinePorts({ port });
     return port;
   }
 

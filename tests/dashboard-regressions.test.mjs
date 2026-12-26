@@ -127,7 +127,7 @@ test('scheduler read-back must accept actual backend trimmed names without an un
 });
 
 test('disabled scheduler state must be displayed and prevent unavailable mutation controls', async () => {
-  const h = await harness(); h.dashboards[A].scheduleError = 'Scheduler disabled: Invalid schedule metadata'; await h.$('dashboard-refresh').fire('click');
+  const h = await harness(); h.dashboards[A].scheduleError = 'Scheduler disabled: Invalid schedule metadata'; await h.ctx.window.seedDashboard.refresh();
   console.log('OBSERVED scheduleError / disabled / displayed help:', JSON.stringify({ error: h.dashboards[A].scheduleError, disabled: h.$('schedule-save').disabled, help: h.$('scheduler-help').textContent, list: h.$('schedule-list').textContent }));
   assert.equal(h.$('schedule-save').disabled, true, 'backend explicitly disabled scheduling; save must not remain enabled');
 });
@@ -139,7 +139,7 @@ test('disabled scheduler state must be displayed and prevent unavailable mutatio
 
 
 test('fresher selected-server getState logs must not be masked forever by dashboard cache on Home', async () => {
-  const h = await harness(); h.dashboards[A].logs = ['older dashboard line']; await h.$('dashboard-refresh').fire('click'); h.select('home'); await h.change(A, false, ['older dashboard line', 'new output']);
+  const h = await harness(); h.dashboards[A].logs = ['older dashboard line']; await h.ctx.window.seedDashboard.refresh(); h.select('home'); await h.change(A, false, ['older dashboard line', 'new output']);
   const logs = h.ctx.window.seedDashboard.logsFor(h.ctx.state);
   console.log('OBSERVED fresher state logs / exposed console logs:', JSON.stringify({ stateLogs: h.ctx.state.logs, exposedLogs: logs }));
   assert.equal(logs.at(-1), 'new output');

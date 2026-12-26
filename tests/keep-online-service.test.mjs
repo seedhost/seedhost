@@ -253,3 +253,35 @@ test('the group home PC can turn Keep this group online back on when the owner i
   );
   assert.ok(f.mini.publicAddress.enabled.get(f.pin) > 0, 'the group home PC re-enables its own gateway address');
 });
+
+test('voice chat: the PC keeping the group online makes one UDP address when asked, the same after a restart, and drops it when turned off', async (t) => {
+  const { relayVoiceAddress } = await import('../dist/src/core/voice-gateway.js');
+  const f = await pcs(t), calls = [], removed = [];
+  let fail = true;
+  f.owner.publicAddress.voiceEndpoint = async (id, port) => { calls.push([id, port]); if (fail) throw new Error('playit is down'); return { address: 'voice.at.ply.gg', port: 41234 }; };
+  f.owner.publicAddress.removeVoice = async (id) => { removed.push(id); };
+  await f.owner.service.restore();
+  assert.equal(calls.length, 0, 'a group without voice chat gets no tunnel');
+  const peer = (await f.mini.app.getState()).peers.find((entry) => entry.fingerprint === f.pin);
+  const ask = () => relayVoiceAddress(f.mini.app.identity, peer);
+  assert.deepEqual(await ask(), { state: 'error', endpoint: null, detail: 'playit is down' });
+  fail = false;
+  await ask();
+  assert.equal(calls.length, 1, 'a failure is not hammered');
+  await new Promise((resolve) => setTimeout(resolve, 5100));
+  assert.deepEqual(await ask(), { state: 'ready', endpoint: { address: 'voice.at.ply.gg', port: 41234 }, detail: 'The group’s voice chat address' });
+  assert.deepEqual(await ask(), await ask());
+  assert.equal(calls.length, 2);
+  assert.match(calls[0][0], /^group-[a-f0-9]{40}$/);
+  assert.notEqual(calls[1][1], f.owner.publicAddress.enabled.get(f.pin), 'its own port, not the player port');
+
+  await f.owner.service.stop(); await f.owner.helpers.closeAll();
+  const again = f.owner.makeService({}, await f.owner.reopenHelpers());
+  await again.restore();
+  const moved = (await f.mini.app.getState()).peers.find((entry) => entry.fingerprint === f.pin);
+  const local = again.localGroups().get(f.pin);
+  assert.equal((await relayVoiceAddress(f.mini.app.identity, { ...moved, ...local.relay.endpoint })).state, 'ready');
+  assert.deepEqual(calls.at(-1), calls[1], 'the tunnel never needs re-pointing');
+  await again.set(f.pin, 'off');
+  assert.deepEqual(removed, [calls[0][0]]);
+});

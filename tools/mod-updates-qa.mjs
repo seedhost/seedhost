@@ -39,7 +39,7 @@ export const SCENARIOS = [
   { name: 'mods-updates-available', async run(qa) {
     const { page } = qa;
     await qa.reset(f => fabricWorld(f));
-    await qa.open(); await qa.tab('mods-tab');
+    await qa.open(); await qa.tab('mods-tab'); await qa.page.locator('#installed-mods-toggle').click();
     await page.waitForFunction(() => document.querySelectorAll('#server-mods .mod-update-strip').length === 3);
     assert.equal(await qa.text('#mod-updates-pill'), '3 updates available');
     if (!BEFORE) {
@@ -54,7 +54,7 @@ export const SCENARIOS = [
   { name: 'mods-after-one-update', async run(qa) {
     const { page } = qa;
     await qa.reset(f => fabricWorld(f));
-    await qa.open(); await qa.tab('mods-tab');
+    await qa.open(); await qa.tab('mods-tab'); await qa.page.locator('#installed-mods-toggle').click();
     await page.waitForFunction(() => document.querySelectorAll('#server-mods .mod-update-strip').length === 3);
     await page.locator('#server-mods button[data-mod-action="update"]').first().click();
     await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'updateMod'));
@@ -69,7 +69,7 @@ export const SCENARIOS = [
     if (BEFORE) return;
     const { page } = qa;
     await qa.reset(f => fabricWorld(f, MODS.map((m, i) => ({ ...m, update: i === 0 ? m.update : null }))));
-    await qa.open(); await qa.tab('mods-tab');
+    await qa.open(); await qa.tab('mods-tab'); await qa.page.locator('#installed-mods-toggle').click();
     await page.waitForFunction(() => document.querySelectorAll('#server-mods .mod-update-strip').length === 1);
     assert.equal(await qa.text('#mod-updates-pill'), '1 update available');
     assert.equal(await page.locator('#update-all-mods').isHidden(), true, 'Update all is hidden with only one update');
@@ -79,7 +79,7 @@ export const SCENARIOS = [
     if (BEFORE) return;
     const { page } = qa;
     await qa.reset(f => fabricWorld(f));
-    await qa.open(); await qa.tab('mods-tab');
+    await qa.open(); await qa.tab('mods-tab'); await qa.page.locator('#installed-mods-toggle').click();
     await page.waitForFunction(() => document.querySelectorAll('#server-mods .mod-update-strip').length === 3);
     await page.locator('#update-all-mods').click();
     await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'updateAllMods'));
@@ -94,7 +94,7 @@ export const SCENARIOS = [
     if (BEFORE) return;
     const { page } = qa;
     await qa.reset(f => { fabricWorld(f); f.updateAllFails = { 'voicechat-fabric-2.6.26+26.3.jar': 'Simple Voice Chat fabric-2.6.27+26.3 needs Fabric API 0.170 or later. Kept the old version.' }; });
-    await qa.open(); await qa.tab('mods-tab');
+    await qa.open(); await qa.tab('mods-tab'); await qa.page.locator('#installed-mods-toggle').click();
     await page.waitForFunction(() => document.querySelectorAll('#server-mods .mod-update-strip').length === 3);
     await page.locator('#update-all-mods').click();
     await page.waitForFunction(() => document.querySelectorAll('#server-mods .mod-update-strip').length === 0);
@@ -108,7 +108,7 @@ export const SCENARIOS = [
     if (BEFORE) return;
     const { page } = qa;
     await qa.reset(f => { fabricWorld(f); f.responses.updateMod = { error: 'Kept the old version. Lithium mc26.3-0.26.6-fabric needs Minecraft 26.4.' }; });
-    await qa.open(); await qa.tab('mods-tab');
+    await qa.open(); await qa.tab('mods-tab'); await qa.page.locator('#installed-mods-toggle').click();
     await page.waitForFunction(() => document.querySelectorAll('#server-mods .mod-update-strip').length === 3);
     // The backend stops offering a version it couldn't install: the next describe has no update for Lithium.
     await page.evaluate(() => { const f = window.dashboardFixture.read(); f.modDetails.mods[0].update = null; window.dashboardFixture.set({ modDetails: f.modDetails }); });

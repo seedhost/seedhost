@@ -90,7 +90,8 @@ test('a Rust server shows no Minecraft settings, and its guide talks about Rust'
   const { page, refresh } = await open(t, f, { getRustInfo: () => ({ runtimeInstalled: true, oxide: null, config: R.rust.config, plugins: [] }) });
   await page.evaluate(() => window.seedNav.select('server-settings')); const minecraft = ['#optimize-card', '.properties-card', '#server-bedrock-card', '#server-memory-card', '#server-upgrade-card'];
   for (const card of minecraft) assert.equal(await page.locator(card).isVisible(), false, card);
-  for (const card of ['#hosting-prefs-card', '#reset-world-card']) assert.equal(await page.locator(card).isVisible(), true, card);
+  assert.equal(await page.locator('#hosting-prefs-card').isVisible(), true);
+  await page.evaluate(() => window.seedNav.select('operate')); assert.equal(await page.locator('#reset-world-btn').isVisible(), true, 'Rust worlds can be reset too');
   assert.equal(await page.locator('#mods-tab').isVisible(), false);
   await page.locator('#nav-setup').click(); assert.deepEqual(await page.locator('[data-setup-step]:visible .step-name').allTextContents(), ['Your server', 'Multi-host group', 'Done']);
   await page.locator('[data-setup-step="ready"]').click(); const text = await page.locator('#setup-ready').innerText();
@@ -104,7 +105,7 @@ test('cloud backups: the button names the world it uploads, comes back after an 
   const subscription = { username: 'alex', status: 'active', selection: { agent: 'none', cloudSync: 'sync_15gb' }, monthlyCents: 250, formattedMonthly: '$2.50/mo', cancelAtPeriodEnd: false, currentPeriodEnd: null, hasStripeCustomer: true, hasActiveSubscription: true, devMock: false, entitlements: { active: true, agentTier: 'none', cloudSyncTier: 'sync_15gb', cloudSyncQuotaBytes: 15 * 1024 ** 3 }, aiUsage: { budgetMicroUsd: 0 }, cloudSync: { usedBytes: 1, quotaBytes: 15 * 1024 ** 3, snapshotCount: 1 } };
   const { page, calls, refresh } = await open(t, f, { premiumStatus: () => ({ signedIn, account: { signedIn, username: signedIn ? 'alex' : null }, baseUrl: 'x', autoSyncOnStop: false, catalog: getPremiumCatalog(), subscription: signedIn ? subscription : null, error: null }),
     cloudSyncList: () => ({ entitled: true, usedBytes: 5e6, quotaBytes: 15 * 1024 ** 3, snapshots }), cloudSyncUpload: () => ({ snapshot: snapshots[0] }), cloudSyncDelete: () => { snapshots = []; return { deleted: true }; } });
-  await page.evaluate(() => window.seedPremium.openTab('sync')); const upload = page.locator('#cloud-sync-upload-btn'), remove = page.locator('#cloud-sync-list .button-stop');
+  await page.locator('#premium-tab').click(); assert.equal(await page.locator('.premium-subtabs').count(), 0); await page.locator('#premium-cloud-backups-btn').click(); const upload = page.locator('#cloud-sync-upload-btn'), remove = page.locator('#cloud-sync-list .button-stop');
   await page.waitForFunction(() => /World A/.test(document.querySelector('#cloud-sync-upload-btn').textContent)); f.state = stateOf(B, [A]); await refresh();
   assert.match(await upload.textContent(), /World B/); await upload.click(); await page.waitForTimeout(500);
   assert.equal(calls.find(c => c.method === 'cloudSyncUpload').payload.serverId, B.id); assert.equal(await upload.isEnabled(), true); assert.equal(await remove.isEnabled(), true);

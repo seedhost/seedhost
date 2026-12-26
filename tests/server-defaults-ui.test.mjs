@@ -103,7 +103,7 @@ test('Players shows the whitelist is off and turns it on with one click on a sto
 test('Players turns the whitelist on through the running server when it is running', async () => {
   await reset(); await click('#server-list [data-action="open"][data-id="alpha"]'); await click('#players-tab');
   const f = await fixture(); f.state.server.state = 'running'; f.state.server.ownership.state = 'hosting';
-  await set({ state: f.state }); await click('#dashboard-refresh');
+  await set({ state: f.state }); await page.evaluate(() => { void window.seedDashboard.refresh(); });
   await page.waitForFunction(() => /Whitelist is off/.test(document.querySelector('#whitelist-state').textContent) && !document.querySelector('#whitelist-toggle').disabled);
   await click('#whitelist-toggle');
   await page.waitForFunction(() => /Whitelist is on/.test(document.querySelector('#whitelist-state').textContent));

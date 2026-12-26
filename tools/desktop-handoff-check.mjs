@@ -71,7 +71,7 @@ try{
  console.log('STEP 3 folder opens exact managed path; visible Mods options and optional guide');
  await pa.locator('#world-settings-tab').click(); await pa.locator('#server-files-tab').click();await pa.locator('#file-open-folder').click();await pa.waitForFunction(()=>document.querySelector('#file-feedback').textContent.startsWith('Opened'));assert.deepEqual(await a.app.evaluate(()=>globalThis.__folderPaths),[imported.serverDir]);
  await assert.rejects(pa.evaluate(id=>window.seedhost.call('openServerFolder',{id,path:'C:/arbitrary'}),imported.id),/Invalid server id/);
- await pa.locator('#mods-tab').click();assert.equal(await pa.locator('#mods-details').evaluate(e=>e.tagName),'SECTION');assert.equal(await pa.locator('#mods-details select:visible').count(),0);
+ await pa.locator('#mods-tab').click();await pa.locator('#installed-mods-toggle').click();assert.equal(await pa.locator('#mods-details').evaluate(e=>e.tagName),'SECTION');assert.equal(await pa.locator('#mods-details select:visible').count(),0);
  for(const id of ['mod-query','server-mods','client-mods'])assert.equal(await pa.locator('#'+id).isVisible(),true);
  await pa.locator('#nav-setup').click();assert.equal(await pa.locator('[data-setup-step="gateway"]').count(),0);await pa.locator('#setup-later').click();await idle(pa);await pa.screenshot({path:path.join(root,'expanded-mods.png')});await profile(pa);
  console.log('STEP 4 pinned loopback listeners/trust; replication grants no ownership');

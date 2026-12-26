@@ -112,7 +112,7 @@ try {
   step('Start the actual official Minecraft server through visible controls and verify measured PID/resources/status');
   await click('#start-server');
   await page.waitForFunction(async () => (await window.seedhost.call('getState')).server?.state === 'running', undefined, { timeout: 300000 });
-  await click('#operate-tab'); await click('#dashboard-refresh');
+  await click('#operate-tab'); await page.evaluate(() => { void window.seedDashboard.refresh(); });
   await page.waitForFunction(() => document.querySelector('#performance-memory').textContent.includes('MiB'));
   await page.waitForFunction(() => document.querySelector('#performance-cpu').textContent.includes('%'), undefined, { timeout: 20000 });
   const dash = await page.evaluate(id => window.seedhost.call('getServerDashboard', { id }), firstId);

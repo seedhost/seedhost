@@ -19,6 +19,7 @@ import { validateCall } from '../../src/core/ipc-policy.js';
 import { buildIssueReportUrl, type IssueReportInput } from '../../src/core/issue-report.js';
 import { decodeInvite, previewInvite } from '../../src/core/invites.js';
 import { extractProtocolUrlFromArgv, parseGroupJoinLink, parsePremiumReturnDeepLink, type GroupJoinLinkPreview } from '../../src/core/deep-link.js';
+import { HANDOFF_FOLDER, forgetWorldHandoff, parseWorldHandoffLink, readWorldHandoff } from '../../src/core/world-handoff.js';
 import { applicationMenuTemplate } from './menu.js';
 import { ServerSetupClient, discoverJava, probeJava, type CreateServerInput, type ServerLoader } from '../../src/core/server-setup.js';
 import type { SimpleProfileInput } from '../../src/core/java-arguments.js';
@@ -219,6 +220,17 @@ function captureGroupDeepLink(rawUrl: string | null | undefined): boolean {
   }
   return true;
 }
+/** The singleplayer world the SeedHost mod last handed over, until it is imported or dismissed. */
+let queuedWorldHandoff: string | null = null;
+async function worldHandoffView(token: string): Promise<{ token: string; name: string; gameVersion: string; mods: number } | { token: string; error: string }> {
+  try {
+    const world = await readWorldHandoff(handoffDir, token);
+    return { token, name: world.worldName, gameVersion: world.gameVersion, mods: world.mods.length };
+  } catch (error) {
+    if (queuedWorldHandoff === token) queuedWorldHandoff = null;
+    return { token, error: String((error as Error).message).slice(0, 300) };
+  }
+}
 function captureProtocolDeepLink(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   const premiumReturn = parsePremiumReturnDeepLink(rawUrl);
@@ -228,6 +240,13 @@ function captureProtocolDeepLink(rawUrl: string | null | undefined): boolean {
     }
     return true;
   }
+  const handoff = parseWorldHandoffLink(rawUrl);
+  if (handoff) {
+    queuedWorldHandoff = handoff;
+    // The window may still be opening; then the page asks for it with pendingWorldHandoff.
+    if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('seedhost:event', { type: 'world-handoff' });
+    return true;
+  }
   return captureGroupDeepLink(rawUrl);
 }
 captureProtocolDeepLink(extractProtocolUrlFromArgv(process.argv));
@@ -235,6 +254,8 @@ const defaultRoot=path.join(app.getPath('appData'),'SeedHost');
 const movedRoot=profileArgument?null:readDataLocationSync(defaultRoot);
 const root=profileArgument?path.resolve(profileArgument.slice('--profile-root='.length)):(movedRoot??defaultRoot);
 app.setPath('userData',root);
+// The mod can't know that the app's data was moved, so requests always arrive in the default folder.
+const handoffDir=path.join(profileArgument?root:defaultRoot,HANDOFF_FOLDER);
 function acquireSingleInstanceAfterUpdate():boolean{
   if(!restartedAfterUpdate)return false;
   // Right after an in-app update swap, the exiting instance's OS lock may still be releasing.
@@ -405,6 +426,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
   app.whenReady().then(async()=>{
     // Register the seedhost:// protocol only for packaged non-test profiles so dev/test runs never mutate OS registry.
     if(app.isPackaged&&!profileArgument){try{app.setAsDefaultProtocolClient('seedhost');}catch{/* best-effort protocol registration */}}
+    // Tells the SeedHost mod that this app understands its links: an older app would open and do nothing.
+    if(app.isPackaged||profileArgument||process.env.SEEDHOST_LAUNCHER)try{mkdirSync(handoffDir,{recursive:true});writeFileSync(path.join(handoffDir,'app.json'),JSON.stringify({format:1,version:app.getVersion()}),'utf8');void forgetWorldHandoff(handoffDir,null);}catch{/* the mod then asks for an update */}
     if(!safeStorage.isEncryptionAvailable())throw new Error(keyStoreMissing(process.platform));
     let publicSelectionEpoch=0;
     const selectionEpochNow=()=>publicSelectionEpoch;
@@ -579,7 +602,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         return publicAddress.newServerPort(id,occupied);
       },confirmIncomingHandoff:async(source,snapshot)=>{
         show();return incomingHandoff.request(source,snapshot.id);
-      },onMemberCopyRemoved:async id=>{await publicAddress.release(id);},onServerSpawned:info=>{
+      },voiceAddress:async(id,port)=>process.env.SEEDHOST_TEST_LOOPBACK==='1'||!publicAddress?null:publicAddress.voiceEndpoint(id,port),onMemberCopyRemoved:async id=>{await publicAddress.release(id);},onServerSpawned:info=>{
         if(process.env.SEEDHOST_TEST_LOOPBACK==='1'||!publicAddress)return;
         // Start this PC's playit agent/tunnel in parallel while Minecraft loads (never opens playit sign-in).
         void (async()=>{
@@ -702,7 +725,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         return address;
       };
       keepOnline=new KeepOnlineService({app:backend,helpers,publicAddress,vault,
-        groupAgent:{start:async(fingerprint,record,key,port)=>{await keepOnlineAddress(fingerprint).startHosting(record,key,port);},stop:async fingerprint=>{await keepOnlineAddresses.get(fingerprint)?.stopHosting();}},log:line=>console.log('Keep online: '+line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)),
+        groupAgent:{start:async(fingerprint,record,key,port)=>{await keepOnlineAddress(fingerprint).startHosting(record,key,port);},stop:async fingerprint=>{await keepOnlineAddresses.get(fingerprint)?.stopHosting();},
+          voice:(fingerprint,record,key,port)=>keepOnlineAddress(fingerprint).voiceEndpoint(record,key,port)},log:line=>console.log('Keep online: '+line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)),
         javaProblem:async()=>{
           const runtimes=await discoverJava(path.join(root,'runtimes')).catch(()=>[]);
           return runtimes.length?null:'Seed Hosting found no Java runtime here. Create or open a world on this PC once so Seed Hosting sets Java up, or choose Java in a world’s Settings.';
@@ -1009,6 +1033,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const result=await backend.setBedrock(p.id,p.enabled);
           // Off removes the server's Bedrock tunnel too (a group's is removed by its next host); Java is untouched.
           if(!p.enabled)await publicAddress.disableBedrock(p.id).catch(error=>{appNotice='Bedrock players are off, but the Bedrock public address could not be removed yet: '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300);});
+          return result;
+        }
+        case 'setServerExtra':{
+          const result=await backend.setServerExtra(p.id,p.extra,p.enabled);
+          if(p.extra==='voice'&&!p.enabled)await publicAddress.removeVoice(p.id).catch(error=>{appNotice='Voice chat is off, but its public address could not be removed yet. Seed Hosting tries again the next time it opens. '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300);});
           return result;
         }
         case 'deleteServer':{
@@ -1448,6 +1477,29 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           pickedServerFolders.set(token,folder);
           return {token,filename:path.basename(folder),kind:'folder'};
         }
+        case 'pendingWorldHandoff':return queuedWorldHandoff?worldHandoffView(queuedWorldHandoff):null;
+        case 'dismissWorldHandoff':
+          if(queuedWorldHandoff===p.token)queuedWorldHandoff=null;
+          await forgetWorldHandoff(handoffDir,p.token as string);
+          return {dismissed:true};
+        case 'importSingleplayerWorld':{
+          const world=await readWorldHandoff(handoffDir,p.token as string);
+          const created=await backend.importSingleplayerWorld(world,{name:p.name as string,eulaAccepted:p.eulaAccepted===true});
+          if(queuedWorldHandoff===p.token)queuedWorldHandoff=null; // Another world may have arrived meanwhile.
+          await forgetWorldHandoff(handoffDir,p.token as string);
+          // Same as a created server: an approved PC reserves the world's own address right away.
+          try{
+            const state=await backend.getState(),server=state.servers.find(entry=>entry.id===created.serverId);
+            if(server){
+              if(await publicAddress.agentApproved())await publicAddress.enable(server,state.servers);
+              else{
+                await publicAddress.markPending(server.id);
+                if(!profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK!=='1')void publicAddress.prefetchBinary().catch(()=>undefined);
+              }
+            }
+          }catch{appNotice='World imported. Its public address needs attention: open its Tunnels tab.';}
+          return created;
+        }
         case 'importServerFolder':{
           const folder=pickedServerFolders.get(p.token as string);
           if(!folder)throw new Error('Choose the server folder again before importing.');
@@ -1807,7 +1859,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         }
         case 'rustPublicAddressDisable':return publicAddress.disableRust(p.id as string);
 
-        // ---- SeedHost Premium, Cloud Sync & DeepSeek Agentic Helper IPC handlers ----
+        // ---- SeedHost Premium, Cloud Sync & DeepSeek Agentic Server Engineer IPC handlers ----
         case 'premiumStatus':{
           const linkError=await linkPremium();
           const account=await accounts.status().catch(()=>null);

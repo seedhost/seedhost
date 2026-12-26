@@ -41,7 +41,7 @@ export const PREMIUM_AGENT_PLANS: readonly AgentPlanSpec[] = [
   {
     id: 'agent_starter',
     category: 'agent',
-    name: 'Agentic Helper Standard',
+    name: 'Agentic Server Engineer Standard',
     priceCents: 250,
     apiBudgetCents: 150, // $1.50 max DeepSeek V4.1 Flash API spend per month
     apiBudgetMicroUsd: 1_500_000,
@@ -56,7 +56,7 @@ export const PREMIUM_AGENT_PLANS: readonly AgentPlanSpec[] = [
   {
     id: 'agent_pro',
     category: 'agent',
-    name: 'Agentic Helper Pro',
+    name: 'Agentic Server Engineer Pro',
     priceCents: 500,
     apiBudgetCents: 300, // $3.00 max DeepSeek V4.1 Flash API spend per month (2x Standard)
     apiBudgetMicroUsd: 3_000_000,
@@ -131,7 +131,7 @@ export function validateModularSelection(raw: unknown): ModularSelection {
   const input = raw as Record<string, unknown>;
   const agent = (input.agent ?? 'none') as AgentTierId;
   const cloudSync = (input.cloudSync ?? 'none') as CloudSyncTierId;
-  if (!['none', 'agent_starter', 'agent_pro'].includes(agent)) throw new Error('Invalid Agentic Helper tier');
+  if (!['none', 'agent_starter', 'agent_pro'].includes(agent)) throw new Error('Invalid Agentic Server Engineer tier');
   if (!['none', 'sync_15gb', 'sync_50gb'].includes(cloudSync)) throw new Error('Invalid Cloud Sync tier');
   return { agent, cloudSync };
 }

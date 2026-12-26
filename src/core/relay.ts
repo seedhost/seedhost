@@ -12,6 +12,7 @@ import { RELAY_PROTOCOL_VERSION, validHostEndpoint, HOST_CONSOLE_RING_MAX, HOST_
 import { encodeInvite, USERNAME_INVITE_HOURS, type CreatedInvite } from './invites.js';
 import { validHostStats, decodeLiveStats, legacyHostStats, liveFromLegacy, HOST_STATS_MIN_ASK_MS, HOST_STATS_SIGNAL_MS, type LiveStats } from './host-stats.js';
 import { RelayGameGateway, type GameRoute, type GameGatewayOptions } from './game-gateway.js';
+import { RelayVoiceGateway, type VoiceAddressState } from './voice-gateway.js';
 import type { PublicAddress } from './public-address.js';
 import { validateSharedAddressRecord, type SharedAddressRecord } from './group-address.js';
 import type { IdentityVault } from './identity-store.js';
@@ -358,6 +359,13 @@ export class RelayNode {
 
   /** Close only the player listener (the group's address on this PC was turned off). */
   async closeGame(): Promise<void> { const game = this.game; this.game = undefined; await game?.close(); }
+
+  /** The group's voice chat address, made on first use by the PC that keeps the group online (keep-online-service). */
+  onVoiceAddress?: () => Promise<VoiceAddressState>;
+  private voice?: RelayVoiceGateway;
+  /** Loopback UDP port the group's voice tunnel forwards to. */
+  async listenVoice(port = 0): Promise<number> { return (this.voice ??= new RelayVoiceGateway(() => this.gameRoute())).listen(port); }
+  async closeVoice(): Promise<void> { const voice = this.voice; this.voice = undefined; await voice?.close(); }
 
   /** Explicit opt-in; the player listener is independent of the TLS custody listener. */
   async listenGame(options: GameGatewayOptions = {}): Promise<void> {
@@ -1434,8 +1442,8 @@ export class RelayNode {
     let retained = false;
     try {
       const request = await readInviteFrame(socket, 4096, REQUEST_TIMEOUT_MS) as Record<string, unknown>;
-      if (!request || request.type !== 'relay' || request.version !== RELAY_PROTOCOL_VERSION || !['recover-checkout', 'recover-host', 'release-idle', 'withdraw-offer', 'recovery-status', 'status', 'park', 'claim', 'claim-v3', 'claim-v4', 'fetch', 'fetch-v3', 'fetch-v4', 'join', 'invite', 'friends', 'gateway-status', 'game-tunnel', 'public-status', 'public-enable', 'public-disable', 'remove-friend', 'invite-for', 'disband', 'disband-notice', 'disband-ack', 'disband-status', 'leave', 'leave-status', 'initial-publish', 'host-start', 'host-running', 'host-cancel', 'host-stopped', 'server-metadata', 'set-members-can-reset', 'shared-address', 'shared-address-set', 'shared-address-key', 'host-stats', 'host-stats-2', 'host-console', 'host-console-command', ...KEEP_ONLINE_OPS].includes(request.op as string) ||
-          Object.keys(request).length !== (request.op === 'host-start' && request.tunnels === true ? 8 : ['host-start', 'host-running', 'host-cancel', 'host-stopped'].includes(request.op as string) ? 7 : request.op === 'join' || request.op === 'game-tunnel' || request.op === 'keep-online-approve' ? 5 : request.op === 'recover-checkout' || request.op === 'withdraw-offer' || request.op === 'remove-friend' || request.op === 'invite-for' || request.op === 'server-metadata' || request.op === 'set-members-can-reset' || request.op === 'shared-address-set' || request.op === 'keep-online-request' || request.op === 'home-move-status' || request.op === 'home-move-done' || request.op === 'host-console' || request.op === 'host-console-command' ? 4 : 3)) {
+      if (!request || request.type !== 'relay' || request.version !== RELAY_PROTOCOL_VERSION || !['recover-checkout', 'recover-host', 'release-idle', 'withdraw-offer', 'recovery-status', 'status', 'park', 'claim', 'claim-v3', 'claim-v4', 'fetch', 'fetch-v3', 'fetch-v4', 'join', 'invite', 'friends', 'gateway-status', 'game-tunnel', 'voice-address', 'voice-tunnel', 'public-status', 'public-enable', 'public-disable', 'remove-friend', 'invite-for', 'disband', 'disband-notice', 'disband-ack', 'disband-status', 'leave', 'leave-status', 'initial-publish', 'host-start', 'host-running', 'host-cancel', 'host-stopped', 'server-metadata', 'set-members-can-reset', 'shared-address', 'shared-address-set', 'shared-address-key', 'host-stats', 'host-stats-2', 'host-console', 'host-console-command', ...KEEP_ONLINE_OPS].includes(request.op as string) ||
+          Object.keys(request).length !== (request.op === 'host-start' && request.tunnels === true ? 8 : ['host-start', 'host-running', 'host-cancel', 'host-stopped'].includes(request.op as string) ? 7 : request.op === 'join' || request.op === 'game-tunnel' || request.op === 'voice-tunnel' || request.op === 'keep-online-approve' ? 5 : request.op === 'recover-checkout' || request.op === 'withdraw-offer' || request.op === 'remove-friend' || request.op === 'invite-for' || request.op === 'server-metadata' || request.op === 'set-members-can-reset' || request.op === 'shared-address-set' || request.op === 'keep-online-request' || request.op === 'home-move-status' || request.op === 'home-move-done' || request.op === 'host-console' || request.op === 'host-console-command' ? 4 : 3)) {
         throw new Error('Unsupported relay request; both ends must run the same SeedHost alpha');
       }
       await this.reload();
@@ -1761,6 +1769,16 @@ export class RelayNode {
       if (request.op === 'game-tunnel') {
         if (!this.game) throw new Error('Player gateway is off');
         await this.game.register(socket, source, request.generation, request.lineage);
+        retained = true;
+        return;
+      }
+      if (request.op === 'voice-address' || request.op === 'voice-tunnel') {
+        // Asking is what makes the group's voice address, so a group without voice chat never gets one.
+        const answer = this.config.alwaysOn && this.onVoiceAddress ? await this.onVoiceAddress() : { state: 'off' as const, endpoint: null, detail: 'This group is not kept online here' };
+        if (this.closed || socket.destroyed) return;
+        if (request.op === 'voice-address') { await writeFrame(socket, { type: 'relay-voice-address', ...answer }); return; }
+        if (!this.voice) throw new Error('Voice chat is off for this group');
+        await this.voice.register(socket, source, request.generation, request.lineage);
         retained = true;
         return;
       }
@@ -2170,6 +2188,7 @@ export class RelayNode {
     this.hostSessions.clear();
     await this.publicAddress?.close();
     if (this.game) { await this.game.close(); this.game = undefined; }
+    await this.closeVoice();
     if (this.listener) { await this.listener.close(); this.listener = undefined; }
     await this.queue.catch(() => {});
     clearInterval(this.clockTimer);

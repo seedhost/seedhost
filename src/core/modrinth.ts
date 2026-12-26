@@ -144,7 +144,7 @@ export function supportedSidesFor(clientSide: ModSideSupport, serverSide: ModSid
 }
 export interface ModVersionFile { url: string; filename: string; size: number; sha512: string }
 export interface ModDependency { projectId: string | null; versionId: string | null }
-export interface ModVersion { id: string; projectId: string; versionNumber: string; file: ModVersionFile; loaders: string[]; gameVersions: string[]; requiredProjects: ModDependency[]; incompatibleProjects: ModDependency[] }
+export interface ModVersion { id: string; projectId: string; versionNumber: string; file: ModVersionFile; loaders: string[]; gameVersions: string[]; requiredProjects: ModDependency[]; incompatibleProjects: ModDependency[]; /** When Modrinth published it (ISO), when known. */ published?: string }
 export interface ModProject { id: string; slug: string; title: string; placement: ModSide[]; supportedSides: ModSide[] }
 
 export function assertModTarget(target: ModTarget): asserts target is { loader: ModLoader; gameVersion: string } {
@@ -167,6 +167,8 @@ const publishedTimestamp = (v: Record<string, unknown>) => {
   const parsed = Date.parse(str(v.date_published, 40));
   return Number.isFinite(parsed) ? parsed : 0;
 };
+/** Whether a version was already out at `limit` (an ISO time; none means no limit). */
+const publishedBy = (v: Record<string, unknown>, limit?: string) => !limit || !Number.isFinite(Date.parse(limit)) || publishedTimestamp(v) <= Date.parse(limit);
 
 /**
  * The one "what should this mod update to" rule, for raw Modrinth versions. Only versions for this loader and
@@ -309,7 +311,7 @@ export class ModrinthClient {
   }
 
   /** Newest compatible version, preferring releases over betas and alphas. */
-  async compatibleVersion(key: string, target: { loader: ModLoader; gameVersion: string }, title = key): Promise<ModVersion> {
+  async compatibleVersion(key: string, target: { loader: ModLoader; gameVersion: string }, title = key, notAfter?: string): Promise<ModVersion> {
     assertModTarget(target);
     if (!isProjectKey(key)) throw new Error('Invalid Modrinth project id');
     const loaders = compatibleModrinthLoaders(target.loader);
@@ -318,7 +320,7 @@ export class ModrinthClient {
     if (!Array.isArray(versions)) throw new Error('Modrinth returned an unexpected version list');
     const rank = (type: unknown) => type === 'release' ? 0 : type === 'beta' ? 1 : 2;
     const chosen = versions.map((v) => v as Record<string, unknown>)
-      .filter((v) => v && Array.isArray(v.files) && v.files.length && Array.isArray(v.game_versions) && v.game_versions.includes(target.gameVersion) && Array.isArray(v.loaders) && v.loaders.some((loader) => typeof loader === 'string' && loaders.includes(loader)))
+      .filter((v) => v && publishedBy(v, notAfter) && Array.isArray(v.files) && v.files.length && Array.isArray(v.game_versions) && v.game_versions.includes(target.gameVersion) && Array.isArray(v.loaders) && v.loaders.some((loader) => typeof loader === 'string' && loaders.includes(loader)))
       .sort((a, b) => rank(a.version_type) - rank(b.version_type) || publishedTimestamp(b) - publishedTimestamp(a))[0];
     if (!chosen) throw new Error(`${title} has no version for ${target.loader} ${target.gameVersion}`);
     return parseVersion(chosen);
@@ -329,7 +331,7 @@ export class ModrinthClient {
    * use (see chooseModUpdate). One request for the project's versions on this loader and Minecraft version; the
    * installed version is looked up by id only when it isn't among them.
    */
-  async updateFor(projectId: string, installedVersionId: string, target: { loader: ModLoader; gameVersion: string }): Promise<ModVersion | null> {
+  async updateFor(projectId: string, installedVersionId: string, target: { loader: ModLoader; gameVersion: string }, notAfter?: string): Promise<ModVersion | null> {
     assertModTarget(target);
     if (!isProjectKey(projectId) || !isProjectKey(installedVersionId)) throw new Error('Invalid Modrinth project or version id');
     const params = new URLSearchParams({ loaders: JSON.stringify(compatibleModrinthLoaders(target.loader)), game_versions: JSON.stringify([target.gameVersion]) });
@@ -342,7 +344,7 @@ export class ModrinthClient {
       if (!value || value.id !== installedVersionId || value.project_id !== projectId) throw new Error('Modrinth returned an unexpected version');
       installed = value;
     }
-    const chosen = chooseModUpdate(list, installed, target);
+    const chosen = chooseModUpdate(list.filter((v) => publishedBy(v, notAfter)), installed, target);
     if (!chosen) return null;
     const version = parseVersion(chosen);
     if (version.projectId !== projectId) throw new Error('Modrinth version identity mismatch');
@@ -614,6 +616,7 @@ function parseVersion(value: Record<string, unknown>): ModVersion {
     file: checkedFile({ url: raw.url, filename: filename as string, size: raw.size as number, sha512: String(hashes!.sha512) }),
     requiredProjects: dependencies.filter((d) => d.dependency_type === 'required').map(parseDependency),
     incompatibleProjects: dependencies.filter((d) => d.dependency_type === 'incompatible').map(parseDependency),
+    ...(publishedTimestamp(value) ? { published: new Date(publishedTimestamp(value)).toISOString() } : {}),
   };
 }
 

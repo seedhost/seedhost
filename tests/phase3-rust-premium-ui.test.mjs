@@ -181,7 +181,7 @@ test('Rust server workspace displays status, Oxide toggle, join command, wipe co
   assert.equal(await page.locator('#public-card').isVisible(), false, 'Minecraft Java playit card stays hidden on Rust server');
 });
 
-test('Redesigned SeedHost Premium storefront calculates live modular totals ($2.50 to $10.00/mo), updates receipt, and renders Agentic Helper drawer', async (t) => {
+test('Redesigned SeedHost Premium storefront calculates live modular totals ($2.50 to $10.00/mo), updates receipt, and renders Agentic Server Engineer drawer', async (t) => {
   const catalog = getPremiumCatalog();
   const activePremium = {
     signedIn: true,
@@ -251,7 +251,7 @@ test('Redesigned SeedHost Premium storefront calculates live modular totals ($2.
   await page.waitForSelector('#premium-panel:not([hidden])');
   assert.equal(await page.locator('#modular-total-price').textContent(), '$5.00/mo');
   assert.match(await page.locator('.premium-receipt-fine').textContent(), /tax added at checkout/i);
-  assert.match(await page.locator('#modular-receipt-items').textContent(), /Agentic Helper/);
+  assert.match(await page.locator('#modular-receipt-items').textContent(), /Agentic Server Engineer/);
   assert.match(await page.locator('#modular-receipt-items').textContent(), /Cloud Sync & Storage/);
 
   // Click Power Host preset -> $10.00/mo (Pro AI + 50 GB Sync)
@@ -263,9 +263,11 @@ test('Redesigned SeedHost Premium storefront calculates live modular totals ($2.
   await page.locator('[data-category="cloudSync"][data-tier="none"]').click();
   assert.equal(await page.locator('#modular-total-price').textContent(), '$2.50/mo');
 
-  // Open DeepSeek V4.1 Flash Agentic Helper drawer and verify monthly allowance + diagnostic trace + diff proposal card!
-  await page.locator('#open-agent-helper-btn').click();
-  await page.waitForFunction(() => document.querySelector('#agent-helper-drawer').open);
+  // Open DeepSeek V4.1 Flash Agentic Server Engineer drawer and verify monthly allowance + diagnostic trace + diff proposal card!
+  assert.equal(await page.locator('#open-agent-helper-btn').count(), 0, 'no helper pill in the top bar');
+  await page.evaluate(() => window.seedPremium.openAgent());
+  await page.waitForSelector('#engineer-panel:not([hidden])');
+  assert.equal(await page.locator('#agent-helper-drawer').evaluate(d => d.open), false, 'subscribers get the page, not the drawer');
   assert.match(await page.locator('#agent-quota-text').textContent(), /Monthly allowance: 3\.0% used \(4 turns\)/);
   assert.match(await page.locator('#agent-messages').textContent(), /Inspected server summary/);
   assert.match(await page.locator('#agent-messages').textContent(), /view-distance=8/);

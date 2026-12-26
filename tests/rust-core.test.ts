@@ -368,8 +368,9 @@ test('Rust playit UDP tunnel ensures single tunnel, updates local port, and form
 
   const api = async (_key: string, route: string, payload?: any) => {
     if (route === '/v1/tunnels/list') return { tunnels };
-    if (route === '/tunnels/create') {
-      assert.equal(payload.port_type, 'udp');
+    if (route === '/v1/tunnels/create') {
+      // playit refuses a tunnel without a known type unless it says what it is for.
+      assert.deepEqual(payload.protocol, { type: 'raw-ports', details: { port_type: 'udp', port_count: 1, software_description: 'Rust dedicated game server' } });
       const created = {
         id: tunnelId,
         name: payload.name,
@@ -379,10 +380,7 @@ test('Rust playit UDP tunnel ensures single tunnel, updates local port, and form
           details: {
             agent_id: agentId,
             config_data: {
-              fields: [
-                { name: 'local_ip', value: payload.origin.data.local_ip },
-                { name: 'local_port', value: String(payload.origin.data.local_port) },
-              ],
+              fields: structuredClone(payload.origin.data.config.fields),
             },
           },
         },

@@ -1,4 +1,4 @@
-/* SeedHost Premium Modular Subscription Builder, Cloud Backups & DeepSeek V4.1 Flash Agentic Helper */
+/* SeedHost Premium Modular Subscription Builder, Cloud Backups & DeepSeek V4.1 Flash Agentic Server Engineer */
 'use strict';
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -17,7 +17,6 @@
   let refreshId = 0;
   let premiumData = null; // { signedIn, baseUrl, autoSyncOnStop, catalog, subscription, error }
   let draftSelection = { agent: 'none', cloudSync: 'none' };
-  let activeSubTab = 'builder';
   let accountDrawerOpen = false;
   let cloudSnapshots = [];
   let cloudUsage = null; // The last answer about this account's cloud storage.
@@ -41,18 +40,12 @@
     return `$${((Number(cents) || 0) / 100).toFixed(2)}`;
   }
 
-  function switchSubTab(tab) {
-    activeSubTab = tab;
-    for (const name of ['builder', 'sync']) {
-      const btn = $(`premium-subtab-${name}`);
-      const panel = $(`premium-view-${name}`);
-      if (btn) {
-        btn.classList.toggle('is-active', name === tab);
-        btn.setAttribute('aria-selected', name === tab ? 'true' : 'false');
-      }
-      if (panel) panel.hidden = name !== tab;
-    }
-    if (tab === 'sync') void refreshCloudSync();
+  const cloudBackupsOpen = () => Boolean($('cloud-backups-dialog')?.open);
+  function openCloudBackups() {
+    const dialog = $('cloud-backups-dialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    renderCloudSync(cloudUsage);
+    void refreshCloudSync();
   }
 
   function setAccountDrawerOpen(open) {
@@ -158,7 +151,7 @@
         };
       }
       renderPremium();
-      if (premiumData?.signedIn && activeSubTab === 'sync') {
+      if (premiumData?.signedIn && cloudBackupsOpen()) {
         await refreshCloudSync();
       }
     } catch {
@@ -178,6 +171,23 @@
     }
   }
 
+  /** The add-on is active. While Premium can't be reached the last known answer stands, so the tab doesn't come and go. */
+  let engineerOwned = false;
+  function agentEntitled() {
+    const sub = premiumData?.subscription;
+    if (sub || !premiumData?.account?.signedIn) engineerOwned = Boolean(sub?.entitlements?.active && sub.entitlements.agentTier && sub.entitlements.agentTier !== 'none');
+    return engineerOwned;
+  }
+  /** One chat, two homes: its own sidebar page with the add-on, the drawer (with the offer) without it. */
+  function placeEngineer() {
+    const tab = $('engineer-tab'), panel = $('engineer-panel'), drawer = $('agent-helper-drawer'), chat = document.querySelector('.agent-drawer-inner');
+    if (!tab || !panel || !drawer || !chat) return;
+    const owned = agentEntitled(), home = owned ? panel : drawer;
+    if (chat.parentElement !== home) { if (drawer.open) drawer.close(); home.append(chat); renderAgentDrawer(); }
+    if (tab.hidden === owned) tab.hidden = !owned;
+    if (!owned && window.seedNav?.current?.() === 'engineer') window.seedNav.select('premium');
+  }
+
   function renderPremium() {
     const data = premiumData;
     const sub = data?.subscription;
@@ -185,14 +195,10 @@
 
     const badge = $('nav-premium-badge');
     if (badge) {
-      if (sub?.entitlements?.active) {
-        badge.textContent = sub.formattedMonthly;
-        badge.hidden = false;
-      } else {
-        badge.textContent = 'OPTIONAL';
-        badge.hidden = false;
-      }
+      badge.hidden = !sub?.entitlements?.active;
+      badge.textContent = badge.hidden ? '' : sub.formattedMonthly;
     }
+    placeEngineer();
 
     const accountPill = $('premium-account-pill');
     if (accountPill) {
@@ -206,6 +212,10 @@
         accountPill.className = 'badge';
       }
     }
+
+    // Shown with Cloud Sync, and after it ends while backups are still stored.
+    const cloudBtn = $('premium-cloud-backups-btn'), ents = sub?.entitlements;
+    if (cloudBtn) cloudBtn.hidden = !(signedIn && ((ents?.active && ents.cloudSyncTier && ents.cloudSyncTier !== 'none') || sub?.cloudSync?.snapshotCount > 0));
 
     const toggleBtn = $('premium-account-toggle-btn');
     const disconnected = !signedIn && data?.account?.signedIn;
@@ -310,7 +320,7 @@
       }
     };
 
-    buildTierCards('modular-agent-tiers', 'agent', catalog.agentPlans, 'Skip Agentic Helper');
+    buildTierCards('modular-agent-tiers', 'agent', catalog.agentPlans, 'Fix problems yourself');
     buildTierCards('modular-sync-tiers', 'cloudSync', catalog.cloudSyncPlans, 'Local backups only');
 
     // Sync Quick Pick preset pills highlight
@@ -323,7 +333,7 @@
     const selectedItems = [];
     const a = catalog.agentPlans.find((p) => p.id === draftSelection.agent);
     const s = catalog.cloudSyncPlans.find((p) => p.id === draftSelection.cloudSync);
-    if (a) selectedItems.push({ group: 'Agentic Helper', tier: TIER_UI[a.id]?.shortName || a.name, fullName: a.name, priceCents: a.priceCents });
+    if (a) selectedItems.push({ group: 'Agentic Server Engineer', tier: TIER_UI[a.id]?.shortName || a.name, fullName: a.name, priceCents: a.priceCents });
     if (s) selectedItems.push({ group: 'Cloud Sync & Storage', tier: TIER_UI[s.id]?.shortName || s.name, fullName: s.name, priceCents: s.priceCents });
     const totalCents = selectedItems.reduce((sum, item) => sum + item.priceCents, 0);
 
@@ -333,7 +343,7 @@
       if (!selectedItems.length) {
         const empty = document.createElement('li');
         empty.className = 'premium-receipt-empty';
-        empty.textContent = 'No add-ons selected yet — pick any option on the left or choose a quick pick above.';
+        empty.textContent = 'No add-ons yet. Pick one on the left.';
         receiptList.append(empty);
       } else {
         for (const item of selectedItems) {
@@ -357,13 +367,6 @@
 
     const totalEl = $('modular-total-price');
     if (totalEl) totalEl.textContent = `${fmtUsd(totalCents)}/mo`;
-
-    const summaryEl = $('modular-selected-summary');
-    if (summaryEl) {
-      summaryEl.textContent = selectedItems.length
-        ? selectedItems.map((p) => `${p.fullName} (${fmtUsd(p.priceCents)})`).join(' + ')
-        : 'Pick any add-on on the left — starting at $2.50/mo.';
-    }
 
     const sub = premiumData?.subscription;
     const signedIn = Boolean(premiumData?.signedIn);
@@ -476,7 +479,7 @@
     if (label) {
       label.textContent = entitled
         ? `${fmtBytes(used)} of ${fmtBytes(quota)} used (${quota ? Math.min(100, Math.round((used / quota) * 100)) : 0}%)`
-        : 'Cloud Sync is not in your plan yet. Add 15 GB ($2.50/mo) or 50 GB ($5.00/mo) under Plans & Pricing.';
+        : 'Cloud Sync is not in your plan yet. Add 15 GB ($2.50/mo) or 50 GB ($5.00/mo) on the Premium page.';
     }
     const meter = $('cloud-sync-meter-bar');
     if (meter) meter.value = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
@@ -544,7 +547,7 @@
     }
   }
 
-  // ---- DeepSeek V4.1 Flash Personal Agentic Helper Drawer ----
+  // ---- DeepSeek V4.1 Flash Personal Agentic Server Engineer Drawer ----
 
   function appendInlineFormatted(parent, text) {
     // Pure-DOM inline parser for **bold** and `code` (zero innerHTML).
@@ -701,7 +704,7 @@
     renderAgentContextBar();
     renderAgentStarters();
 
-    const entitled = Boolean(premiumData?.subscription?.entitlements?.active && premiumData?.subscription?.entitlements?.agentTier !== 'none');
+    const entitled = agentEntitled();
     const paywall = $('agent-paywall-card');
     const body = $('agent-chat-body');
     if (paywall) paywall.hidden = entitled;
@@ -718,7 +721,7 @@
       quotaEl.textContent = `Monthly allowance: ${pctNum.toFixed(1)}% used (${quota.messagesUsed} turns)`;
       if (quotaBar) { quotaBar.hidden = false; quotaBar.value = Math.min(100, pctNum); }
     } else if (quotaEl) {
-      quotaEl.textContent = entitled ? 'DeepSeek V4.1 Flash active' : 'Requires Agentic Helper add-on';
+      quotaEl.textContent = entitled ? 'DeepSeek V4.1 Flash active' : 'Requires Agentic Server Engineer add-on';
       if (quotaBar) quotaBar.hidden = true;
     }
 
@@ -746,7 +749,7 @@
       const welcome = document.createElement('div');
       welcome.className = 'agent-bubble is-assistant';
       welcome.append(renderRichMarkdown(
-        'Hi! I’m your **SeedHost Agentic Helper** powered by **DeepSeek V4.1 Flash**.\n\n'
+        'Hi! I’m your **SeedHost Agentic Server Engineer** powered by **DeepSeek V4.1 Flash**.\n\n'
         + 'Ask me in plain English to:\n'
         + '- **Fix crashes or errors** by reading your logs & crash reports\n'
         + '- **Stop lag & tune RAM** with safe backed-up config changes\n'
@@ -898,9 +901,10 @@
     }
     await refreshPremium();
     await refreshAgentState();
+    const entitled = agentEntitled();
     const dlg = $('agent-helper-drawer');
-    if (dlg && !dlg.open) dlg.showModal();
-    const entitled = Boolean(premiumData?.subscription?.entitlements?.active && premiumData?.subscription?.entitlements?.agentTier !== 'none');
+    if (entitled) window.seedNav?.select?.('engineer');
+    else if (dlg && !dlg.open) dlg.showModal();
     if (prefillAndSend && entitled) {
       void submitAgentPrompt(prefillAndSend);
     } else {
@@ -926,8 +930,8 @@
   }
 
   function wireEvents() {
-    $('premium-subtab-builder')?.addEventListener('click', () => switchSubTab('builder'));
-    $('premium-subtab-sync')?.addEventListener('click', () => switchSubTab('sync'));
+    $('premium-cloud-backups-btn')?.addEventListener('click', openCloudBackups);
+    $('cloud-backups-close')?.addEventListener('click', () => $('cloud-backups-dialog')?.close());
 
     $('premium-account-toggle-btn')?.addEventListener('click', () => {
       if (premiumData?.signedIn) setAccountDrawerOpen(!accountDrawerOpen);
@@ -1024,8 +1028,6 @@
       });
     });
 
-    $('open-agent-helper-btn')?.addEventListener('click', () => void openAgentDrawer());
-    $('premium-open-agent-btn')?.addEventListener('click', () => void openAgentDrawer());
     $('error-ask-ai')?.addEventListener('click', () => {
       const errText = $('error-text')?.textContent?.trim() || '';
       const prompt = errText
@@ -1038,7 +1040,6 @@
       $('agent-helper-drawer')?.close();
       draftSelection.agent = 'agent_starter';
       window.seedNav?.select?.('premium');
-      switchSubTab('builder');
       renderModularBuilder();
     });
 
@@ -1088,7 +1089,7 @@
   window.seedPremium = Object.freeze({
     refresh: () => void refreshPremium(),
     openAgent: (prompt) => void openAgentDrawer(prompt || null),
-    openTab: (tab) => { window.seedNav?.select?.('premium'); if (tab) switchSubTab(tab); },
+    openTab: (tab) => { window.seedNav?.select?.('premium'); if (tab === 'sync') openCloudBackups(); },
   });
 
   window.addEventListener('seedhost-state-read', (ev) => {
@@ -1100,6 +1101,7 @@
 
   window.addEventListener('seedhost-page-changed', () => {
     if (window.seedNav?.current?.() === 'premium') void refreshPremium();
+    if (window.seedNav?.current?.() === 'engineer') void refreshAgentState();
   });
 
   window.addEventListener('focus', () => {
@@ -1121,6 +1123,20 @@
         }
       }
     });
+  }
+
+  // The page is one screen: normal layout if it fits, else the compact one. It scrolls only if even that can't fit.
+  function fitPremium() {
+    const panel = $('premium-panel'); if (!panel?.clientHeight) return;
+    const fits = () => panel.scrollHeight <= panel.clientHeight + 1;
+    panel.classList.remove('is-compact');
+    if (!fits()) panel.classList.add('is-compact');
+    panel.classList.toggle('is-fitted', fits());
+  }
+  if (typeof ResizeObserver === 'function' && $('premium-panel')) {
+    let queued = 0;
+    const observer = new ResizeObserver(() => { cancelAnimationFrame(queued); queued = requestAnimationFrame(fitPremium); });
+    observer.observe($('premium-panel')); observer.observe($('premium-panel').querySelector('.page-inner'));
   }
 
   wireEvents();

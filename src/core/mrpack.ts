@@ -90,6 +90,7 @@ function isReservedControlFile(relativePath: string): boolean {
     || lower === 'seedhost-mods.json'
     || lower === 'seedhost-mod-install.json'
     || lower === 'seedhost-bedrock.json'
+    || lower === 'seedhost-voice.json'
     || lower === 'server.jar'
     || lower === 'fabric-server-launch.jar'
     || lower === 'quilt-server-launch.jar'

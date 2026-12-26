@@ -133,7 +133,9 @@ test('a failed install keeps ownership, says what to do next, and resumes from t
     syncBuiltinESMExports();
   }
 
-  const custody = await relay.custody();
+  // The relay records the acknowledgement a moment after this PC's failed copy returns.
+  let custody = await relay.custody();
+  for (let i = 0; i < 100 && custody.state !== 'transferred'; i++) { await new Promise((resolve) => setTimeout(resolve, 50)); custody = await relay.custody(); }
   assert.equal(custody.owner, bId.fingerprint, 'a failed local copy neither gives the world back nor leaves it unowned');
   assert.equal(custody.state, 'transferred');
 

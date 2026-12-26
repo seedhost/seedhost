@@ -11,6 +11,9 @@ import type { AlwaysOnMode } from './relay-friends-store.js';
 import { GROUP_ADDRESS_DELETED, groupAddressGoneAtPlayit, validateSharedAddressRecord, type SharedAddressRecord } from './group-address.js';
 import { deniedByRelay, relaySetSharedAddress, relaySharedAddress, RelayTooOld } from './relay-client.js';
 import { privateLanAddresses } from './network-info.js';
+import { groupGatewayId } from './public-address.js';
+import type { UdpEndpoint } from './udp-tunnel.js';
+import type { VoiceAddressState } from './voice-gateway.js';
 
 /*
  * "Keep this group online" inside one PC's Seed Hosting (docs/always-on.md): ties the group helpers this PC runs, its
@@ -38,6 +41,9 @@ export interface KeepOnlinePublic {
   /** How this PC's own playit approval is going. */
   agentStatus?(): { state: string; detail: string; approveUrl?: string | null; repairAction?: string | null };
   disableGroupGateway?(groupFingerprint: string): Promise<void>;
+  /** The voice chat address on this PC's own agent, forwarding to a local UDP port. */
+  voiceEndpoint?(id: string, localPort: number): Promise<UdpEndpoint | null>;
+  removeVoice?(id: string): Promise<void>;
   /** Re-poll a keep-online gateway tunnel (moves a pending tunnel to online once playit assigns its address). */
   refreshGroupGateway?(groupFingerprint: string, force?: boolean): Promise<unknown>;
   /** Guided recovery when the group gateway address failed or its playit tunnel/agent was deleted. */
@@ -48,6 +54,8 @@ export interface KeepOnlineGroupAgent {
   /** Point the group's tunnel at `port` on this PC and run the group's agent here; resolves once it runs. */
   start(groupFingerprint: string, record: SharedAddressRecord, key: string, port: number): Promise<void>;
   stop(groupFingerprint: string): Promise<void>;
+  /** The group's voice chat address on that same agent, forwarding to a local UDP port. */
+  voice?(groupFingerprint: string, record: SharedAddressRecord, key: string, port: number): Promise<UdpEndpoint | null>;
 }
 export interface KeepOnlineDeps {
   app: KeepOnlineApp;
@@ -182,6 +190,8 @@ export class KeepOnlineService {
   private readonly asked = new Map<string, AlwaysOnMode>();
   /** The group's own address running on this PC, per group. */
   private readonly groupRuns = new Map<string, GroupRun>();
+  /** Each group's voice chat address, made the first time a hosting PC asks for it. */
+  private readonly voices = new Map<string, { port: number; via: string; at: number; answer: VoiceAddressState; run?: Promise<void> }>();
   /** When each group's address started setting up (for the setup timeout). */
   private readonly setupSince = new Map<string, number>();
   /** Groups whose address waits for this PC's playit approval, which the user started. */
@@ -352,14 +362,19 @@ export class KeepOnlineService {
     if (!local) {
       runner?.stop();
       this.runners.delete(fingerprint);
+      this.voices.delete(fingerprint);
+      await this.deps.publicAddress.removeVoice?.(groupGatewayId(fingerprint)).catch(() => undefined);
       await this.stopGroupAgent(fingerprint);
       await this.deps.publicAddress.disableGroupGateway?.(fingerprint).catch(() => undefined);
       return;
     }
+    local.relay.onVoiceAddress = () => this.voiceAddress(fingerprint);
     local.relay.onAlwaysOnChanged = () => this.apply(fingerprint).catch(error => this.log('Keeping the group online: ' + clean(error)));
     const port = await local.host.ensureKeepOnlineListener();
     const on = local.relay.alwaysOn;
     if (port === null) {
+      this.voices.delete(fingerprint);
+      await this.deps.publicAddress.removeVoice?.(groupGatewayId(fingerprint)).catch(() => undefined);
       this.groupPorts.delete(fingerprint);
       this.gatewayRecovery.delete(fingerprint);
       local.relay.setKeepOnlineAddress(null);
@@ -367,6 +382,8 @@ export class KeepOnlineService {
       await this.deps.publicAddress.disableGroupGateway?.(fingerprint).catch(() => undefined);
     } else {
       this.groupPorts.set(fingerprint, port);
+      // A repaired address may come from a new playit agent, so the voice address is looked up again too.
+      if (options.retry && !this.voices.get(fingerprint)?.run) this.voices.delete(fingerprint);
       const shared = this.deps.groupAgent ? local.relay.sharedAddressCredential() : null;
       if (shared && shared !== 'unreadable') {
         const run = this.groupRuns.get(fingerprint);
@@ -436,6 +453,33 @@ export class KeepOnlineService {
     if (on?.mode === 'server' && on.device === this.me) {
       if (!runner) { const next = new AlwaysOnRunner(this.deps.app, local.relay, { log: line => this.log(line) }); next.start(); this.runners.set(fingerprint, next); void next.tick().catch(() => undefined); }
     } else if (runner) { this.runners.delete(fingerprint); await runner.retire(); }
+  }
+
+  /**
+   * A PC about to host a world with voice chat asks for the group's voice address. The group's agent lives here, so its
+   * UDP tunnel ends here and the relay hands the audio on to whoever hosts. Answers within a few seconds: 'pending'
+   * means ask again.
+   */
+  private async voiceAddress(fingerprint: string): Promise<VoiceAddressState> {
+    const off = (detail: string): VoiceAddressState => ({ state: 'off', endpoint: null, detail });
+    const local = this.localGroups().get(fingerprint), port = await local?.host.ensureVoiceListener();
+    if (!local || !port) return off('This PC does not keep the group online');
+    const shared = this.deps.groupAgent?.voice ? local.relay.sharedAddressCredential() : null;
+    const group = shared && shared !== 'unreadable' ? shared : null;
+    if (!group && !(this.deps.publicAddress.voiceEndpoint && await this.deps.publicAddress.agentApproved())) return off('The PC that keeps the group online has no playit address');
+    const via = group?.record.agentId ?? 'own';
+    let voice = this.voices.get(fingerprint);
+    const failedBefore = voice && !voice.run && voice.answer.state !== 'ready' && Date.now() - voice.at > 5000;
+    if (!voice || voice.port !== port || voice.via !== via || failedBefore) {
+      const next: NonNullable<typeof voice> = { port, via, at: Date.now(), answer: { state: 'pending', endpoint: null, detail: 'playit is making the group’s voice chat address' } };
+      next.run = (group ? this.deps.groupAgent!.voice!(fingerprint, group.record, group.key, port) : this.deps.publicAddress.voiceEndpoint!(groupGatewayId(fingerprint), port))
+        .then(endpoint => { if (endpoint) next.answer = { state: 'ready', endpoint, detail: 'The group’s voice chat address' }; },
+          error => { next.answer = { state: 'error', endpoint: null, detail: clean(error) }; this.log('The group’s voice chat address: ' + clean(error)); })
+        .finally(() => { next.at = Date.now(); next.run = undefined; });
+      this.voices.set(fingerprint, voice = next);
+    }
+    if (voice.run) await Promise.race([voice.run, new Promise(resolve => setTimeout(resolve, 8000).unref())]);
+    return voice.answer;
   }
 
   private noteGatewayFailure(fingerprint: string, status: { detail: string; readiness?: string | null; repairAction?: string | null }): RecoveryState {
@@ -675,6 +719,7 @@ export class KeepOnlineService {
     if (!shared && !await this.deps.publicAddress.agentApproved()) {
       if (!this.deps.publicAddress.connectAgent) throw new Error('This build of Seed Hosting can’t set up playit.gg here.');
       this.approving.add(fingerprint);
+      if (!this.voices.get(fingerprint)?.run) this.voices.delete(fingerprint);
       await this.deps.publicAddress.connectAgent();
       return this.status(fingerprint);
     }

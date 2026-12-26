@@ -38,6 +38,7 @@
   <script src="sounds.js" defer></script>
   <script src="hosting.js" defer></script>
   <script src="bedrock.js" defer></script>
+  <script src="extras.js" defer></script>
   <script src="location-dialog.js" defer></script>
   <script src="server-header.js" defer></script>
   <script src="dashboard.js" defer></script>
@@ -218,6 +219,7 @@
         <button id="operate-tab" class="nav-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="operate-panel" tabindex="0"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><span class="nav-copy"><span class="nav-text">My server</span><span class="nav-sub">Start, backups &amp; mods</span></span><span id="nav-server-led" class="led" aria-hidden="true"></span></button>
         <button id="console-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="console-panel" tabindex="-1" hidden><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-console"/></svg></span><span class="nav-copy"><span class="nav-text">Console</span><span class="nav-sub">Live server output</span></span></button>
         <button id="friends-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="friends-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-friends"/></svg></span><span class="nav-copy"><span class="nav-text">Friends</span><span class="nav-sub">People &amp; requests</span></span><span id="nav-requests-count" class="nav-count nav-alert-count" aria-hidden="true" hidden></span><span id="nav-keep-online-alert" class="nav-count nav-keep-online-alert" aria-hidden="true" hidden></span></button>
+        <button id="engineer-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="engineer-panel" tabindex="-1" hidden><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-command"/></svg></span><span class="nav-copy"><span class="nav-text">Agentic Server Engineer</span><span class="nav-sub">Diagnose &amp; fix your server</span></span></button>
         <button id="peers-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="peers-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-friends"/></svg></span><span class="nav-copy"><span class="nav-text">Friends</span><span class="nav-sub">Share hosting</span></span><span id="nav-friend-count" class="nav-count" hidden></span></button>
       </div>
       <section class="rail-section" aria-labelledby="rail-heading">
@@ -229,7 +231,7 @@
         <div class="footer-nav">
           <button class="guide-button" id="nav-setup" type="button"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-guide"/></svg></span><span class="nav-copy"><span class="nav-text">Setup guide</span><span class="nav-sub">Step by step</span></span></button>
           <button id="settings-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></span><span class="nav-copy"><span class="nav-text">App settings</span><span class="nav-sub">Look, startup &amp; updates</span></span><span id="nav-update-badge" class="nav-count nav-update-badge" hidden>NEW</span></button>
-          <button id="premium-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="premium-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg></span><span class="nav-copy"><span class="nav-text">Premium</span><span class="nav-sub">AI helper &amp; Cloud Sync</span></span><span id="nav-premium-badge" class="nav-count" hidden>MODULAR</span></button>
+          <button id="premium-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="premium-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg></span><span class="nav-copy"><span class="nav-text">Premium</span><span class="nav-sub">Server engineer &amp; Cloud Sync</span></span><span id="nav-premium-badge" class="nav-count" hidden></span></button>
         </div>
         <div class="footer-row">
           <button id="profile-open" type="button" class="profile-button" aria-haspopup="dialog" data-hint="Profile and account settings"><span id="profile-avatar" class="avatar" aria-hidden="true"></span><span class="profile-copy"><span class="profile-label">Profile</span><span id="profile-name" class="section-caption"></span></span><span id="device-led" class="led" aria-hidden="true"></span></button>
@@ -249,7 +251,6 @@
       <div class="topbar">
         <p id="activity-message" class="activity" role="status" aria-live="polite">Reading app state…</p>
         <p id="action-loading" class="loading-feedback" role="status" aria-live="polite" aria-atomic="true" hidden><span class="loading-spinner" aria-hidden="true"></span><span class="loading-label"></span></p>
-        <button id="open-agent-helper-btn" type="button" class="agent-launch-pill" data-hint="DeepSeek V4.1 Flash Personal Agentic Helper"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg><span>Agentic Helper</span></button>
         <div class="window-controls" role="group" aria-label="Window controls">
           <button id="window-minimize" type="button" class="window-button" aria-label="Minimize" data-hint="Minimize"><svg class="icon" aria-hidden="true"><use href="#i-min"/></svg></button>
           <button id="window-maximize" type="button" class="window-button" data-maximized="false" aria-label="Maximize" data-hint="Maximize"><svg class="icon icon-to-maximize" aria-hidden="true"><use href="#i-maximize"/></svg><svg class="icon icon-to-restore" aria-hidden="true"><use href="#i-restore"/></svg></button>
@@ -301,7 +302,7 @@
         </div>
       </div>
       <div id="error-banner" class="notice notice-error" role="alert" hidden>
-        <span id="error-text"></span><button id="error-undo-mods" type="button" class="button button-small" hidden>Undo the last mod change</button><button id="error-ask-ai" type="button" class="button button-small" data-hint="Ask your Agentic Helper to diagnose and fix this error"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Ask Agentic Helper</button><button id="error-copy" type="button" class="button button-small button-quiet">Copy details</button><button id="dismiss-error" type="button" class="text-button" aria-label="Dismiss error">Dismiss</button>
+        <span id="error-text"></span><button id="error-undo-mods" type="button" class="button button-small" hidden>Undo the last mod change</button><button id="error-ask-ai" type="button" class="button button-small" data-hint="Ask your Agentic Server Engineer to diagnose and fix this error"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Ask Agentic Server Engineer</button><button id="error-copy" type="button" class="button button-small button-quiet">Copy details</button><button id="dismiss-error" type="button" class="text-button" aria-label="Dismiss error">Dismiss</button>
       </div>
 
       <!-- ===== My server ===== -->
@@ -393,7 +394,6 @@
               </div>
               <p id="server-action-hint" class="action-hint" hidden></p>
               <div id="publish-pending" class="well publish-pending" role="status" hidden><p id="publish-pending-copy" class="field-help"></p><button id="retry-publish" type="button" class="button button-small">Retry hand-off</button></div>
-              <div id="console-peek" class="console-peek well" hidden><span class="console-peek-prompt" aria-hidden="true">›_</span><p id="console-peek-line" class="console-peek-line mono">No process output yet.</p><button id="open-console" type="button" class="text-button">Open console</button></div>
               <div id="relay-card" class="relay-card well" hidden>
                 <div class="compact-heading"><h3>The group’s world <span id="relay-name" class="section-caption"></span></h3><span id="relay-holder" class="subtle-label">NOT CHECKED</span></div>
                 <p id="relay-help" class="field-help">Between hosts the group keeps the latest world, so a friend can pick it up even when this PC is off.</p>
@@ -414,12 +414,6 @@
                   </div>
                 </div>
               </div>
-              <details id="server-details" class="server-details"><summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Technical details</span></summary><dl id="server-info" class="server-facts well" hidden>
-                <div><dt>Managed server</dt><dd id="server-directory" class="mono"></dd></div>
-                <div><dt>Backup store</dt><dd id="store-directory" class="mono"></dd></div>
-                <div><dt>Latest backup</dt><dd id="snapshot-id" class="mono"></dd></div>
-                <div><dt>Who can host</dt><dd id="ownership-state"></dd></div>
-              </dl></details>
             </div>
 
             <!-- ===== First-class Rust Dedicated Server Workspace (shown when active server is Rust) ===== -->
@@ -569,17 +563,17 @@
 
             <section id="mods-details" class="card mods-workspace" aria-label="Mods discovery and installed files">
               <div class="installed-mods-bar">
-                <h2 class="installed-mods-heading"><span id="mods-heading-title">Installed mods</span> <span id="mods-summary" class="summary-meta">Server &amp; client</span><span id="mod-updates-pill" class="mod-updates-pill" hidden></span></h2>
+                <h2 class="installed-mods-heading"><button id="installed-mods-toggle" type="button" class="installed-mods-toggle" aria-expanded="false" aria-controls="installed-mods-body"><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span id="mods-heading-title">Installed mods</span> <span id="mods-summary" class="summary-meta">Server &amp; client</span><span id="mod-updates-pill" class="mod-updates-pill" hidden></span></button></h2>
                 <button id="update-all-mods" type="button" class="button button-small mod-update-all" data-hint="Backs up the world, then updates every mod with an update." hidden><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg><span>Update all</span></button>
                 <label for="installed-mod-query" class="sr-only">Find installed mods</label>
-                <div class="installed-mods-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="installed-mod-query" type="search" maxlength="200" placeholder="Filter installed mods" autocomplete="off"></div>
+                <div id="installed-mods-search" class="installed-mods-search" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="installed-mod-query" type="search" maxlength="200" placeholder="Filter installed mods" autocomplete="off"></div>
               </div>
               <p id="group-edit-hint" class="field-help" role="status" hidden></p>
               <div id="mod-safety" class="mod-safety" role="status" aria-live="polite" hidden>
                 <div class="mod-safety-copy"><h3 id="mod-safety-title">Seed Hosting fixed this by itself</h3><p id="mod-safety-text" class="field-help"></p><ul id="mod-safety-fixes" class="mod-safety-fixes"></ul></div>
                 <button id="mod-undo" type="button" class="button button-small" hidden>Undo the last mod change</button>
               </div>
-              <div class="mods-panel">
+              <div id="installed-mods-body" class="mods-panel" hidden>
                 <div class="mods-column" data-kind="server">
                   <div class="compact-heading mods-section-head">
                     <span class="mods-section-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span>
@@ -670,18 +664,20 @@
         </div>
       </section>
 
+      <!-- Agentic Server Engineer: premium.js moves the chat here while the add-on is active; without it the drawer shows the offer. -->
+      <section id="engineer-panel" class="page engineer-page" role="tabpanel" aria-labelledby="engineer-tab" hidden></section>
+
       <!-- ===== SeedHost Premium (Modular Add-ons & Cloud Sync) ===== -->
       <section id="premium-panel" class="page" role="tabpanel" aria-labelledby="premium-tab" hidden>
         <div class="page-inner premium-page">
           <header class="premium-header">
             <div class="premium-header-copy">
-              <p class="eyebrow">SeedHost Premium</p>
-              <h1>Build your own plan</h1>
-              <p class="page-lead">Hosting Minecraft &amp; Rust with friends is always free. Add only the optional upgrades you want — change or cancel anytime.</p>
+              <h1>Premium</h1>
+              <p class="page-lead">Hosting is always free. Add only what you want.</p>
             </div>
             <div class="premium-header-actions">
               <span id="premium-account-pill" class="badge">Free plan</span>
-              <button id="premium-open-agent-btn" type="button" class="button button-small"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Helper</button>
+              <button id="premium-cloud-backups-btn" type="button" class="button button-small" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="#i-backup"/></svg>Cloud backups</button>
               <button id="premium-account-toggle-btn" type="button" class="button button-small" disabled>Connecting…</button>
             </div>
           </header>
@@ -713,17 +709,11 @@
             </div>
           </div>
 
-          <div class="premium-subtabs" role="tablist" aria-label="Premium sections">
-            <button id="premium-subtab-builder" type="button" class="button button-small is-active" role="tab" aria-selected="true">Plans &amp; Pricing</button>
-            <button id="premium-subtab-sync" type="button" class="button button-small" role="tab" aria-selected="false">Cloud Backups</button>
-          </div>
-
-          <!-- View 1: Modular Plan Builder -->
-          <div id="premium-view-builder">
+          <div id="premium-view-builder" class="premium-view">
             <div class="premium-presets" aria-label="Quick plan presets">
               <span class="premium-presets-label">Quick picks:</span>
-              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none">Agentic Helper Only <strong>$2.50</strong></button>
-              <button type="button" class="premium-preset-pill" data-preset-agent="none" data-preset-sync="sync_15gb">Cloud Sync Only <strong>$2.50</strong></button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none">Server Engineer <strong>$2.50</strong></button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="none" data-preset-sync="sync_15gb">Cloud Sync <strong>$2.50</strong></button>
               <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="sync_15gb">Starter Bundle <strong>$5.00</strong> <span class="premium-pill-tag">Popular</span></button>
               <button type="button" class="premium-preset-pill" data-preset-agent="agent_pro" data-preset-sync="sync_50gb">Power Host <strong>$10.00</strong></button>
             </div>
@@ -735,17 +725,17 @@
                     <span class="premium-module-icon is-ai" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span>
                     <div class="premium-module-copy">
                       <div class="premium-module-title-row">
-                        <h2 id="mod-agent-title">Agentic Helper</h2>
+                        <h2 id="mod-agent-title">Agentic Server Engineer</h2>
                         <span class="agent-model-chip">DeepSeek V4.1 Flash</span>
                       </div>
-                      <p class="field-help">Your personal server mechanic. Finds why a server crashed or lagged and proposes 1-click fixes with an automatic backup first.</p>
+                      <p class="field-help">Finds why your server crashed or lagged, then fixes it with your OK.</p>
                     </div>
                   </div>
                   <div id="modular-agent-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-agent-title"></div>
-                  <ul class="premium-perks-list" aria-label="Agentic Helper features">
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Inspects live logs, configs, mods &amp; Rust plugins automatically</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Shows an exact preview and backs up your world before applying fixes</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Destructive changes always wait for your confirmation</span></li>
+                  <ul class="premium-perks-list" aria-label="Agentic Server Engineer features">
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Reads logs, configs, mods &amp; Rust plugins</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Shows each change and backs up first</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Always asks before anything destructive</span></li>
                   </ul>
                 </section>
 
@@ -757,14 +747,14 @@
                         <h2 id="mod-sync-title">Cloud Sync &amp; Storage</h2>
                         <span class="badge">Encrypted</span>
                       </div>
-                      <p class="field-help">Automatic off-site backups of your Minecraft and Rust worlds so you never lose progress and can restore on any PC.</p>
+                      <p class="field-help">Off-site backups of your worlds that you can restore on any PC.</p>
                     </div>
                   </div>
                   <div id="modular-sync-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-sync-title"></div>
                   <ul class="premium-perks-list" aria-label="Cloud Sync features">
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Auto-backs up cleanly every time you stop your server</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Encrypted on your PC (AES-256) before leaving your computer</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Restore any Minecraft world or Rust save onto another PC in 1 click</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Can back up every time you stop your server</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Backups are encrypted on your PC (AES-256)</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Restore a Minecraft or Rust world on another PC</span></li>
                   </ul>
                 </section>
               </div>
@@ -781,7 +771,6 @@
                     <span>Monthly total</span>
                     <div id="modular-total-price" class="modular-total">$0.00/mo</div>
                   </div>
-                  <p id="modular-selected-summary" class="field-help modular-selected-summary">Pick any add-on on the left — starting at $2.50/mo.</p>
                   <div id="premium-billing-alert" class="premium-billing-alert" hidden>
                     <p id="premium-billing-alert-text" class="field-help"></p>
                     <button id="premium-billing-alert-btn" type="button" class="button button-small button-primary"></button>
@@ -794,42 +783,13 @@
                     </div>
                   </div>
                   <button id="premium-checkout-btn" type="button" class="button button-primary button-large premium-cta" disabled>Select an add-on</button>
-                  <p class="premium-receipt-fine">Monthly prices before tax. Applicable tax added at checkout. Plan changes are prorated. Cancel anytime and keep access through the paid period.</p>
+                  <p class="premium-receipt-fine">Before tax; applicable tax added at checkout. Changes are prorated. Cancel anytime and keep access through the paid period.</p>
                   <div class="premium-free-box">
                     <strong>Always free in SeedHost</strong>
-                    <p class="field-help">Local Minecraft &amp; Rust hosting, Hosting Groups with friends, playit.gg public addresses, and local backups are free forever.</p>
+                    <p class="field-help">Minecraft &amp; Rust hosting, hosting groups, public addresses and local backups.</p>
                   </div>
                 </div>
               </aside>
-            </div>
-          </div>
-
-          <!-- View 2: Cloud Backups -->
-          <div id="premium-view-sync" hidden>
-            <div class="card rust-card">
-              <div class="rust-card-head">
-                <div>
-                  <h3>Encrypted Cloud Backups</h3>
-                  <p class="field-help">Your worlds are encrypted on this PC before being uploaded.</p>
-                </div>
-                <label class="inline-check"><input id="cloud-sync-auto-toggle" type="checkbox"> Auto-sync after server stop</label>
-              </div>
-              <p id="cloud-sync-quota-label" class="field-help"></p>
-              <div class="premium-meter"><progress id="cloud-sync-meter-bar" class="premium-meter-bar" max="100" value="0"></progress></div>
-              <div class="rust-form-grid">
-                <div class="rust-field"><label for="cloud-sync-note">Backup label (optional)</label><input id="cloud-sync-note" type="text" maxlength="200" placeholder="e.g. Before Ender Dragon or Monthly Wipe"></div>
-              </div>
-              <details class="rust-sub-details">
-                <summary>Cross-PC passphrase (needed to restore on another PC, or after reinstalling Windows)</summary>
-                <div class="rust-details-body">
-                  <div class="rust-field"><label for="cloud-sync-passphrase">Encryption passphrase</label><input id="cloud-sync-passphrase" type="password" maxlength="256" placeholder="Leave blank to use this PC’s automatic vault key"></div>
-                </div>
-              </details>
-              <div class="playit-actions">
-                <button id="cloud-sync-upload-btn" type="button" class="button button-primary button-small">Back up active server now</button>
-              </div>
-              <p id="cloud-sync-feedback" class="field-help" role="status"></p>
-              <ul id="cloud-sync-list" class="cloud-sync-list" aria-label="Cloud Sync snapshots"></ul>
             </div>
           </div>
         </div>
@@ -1617,13 +1577,36 @@
     </footer>
   </dialog>
 
+  <dialog id="cloud-backups-dialog" class="sheet cloud-backups-dialog" aria-labelledby="cloud-backups-title">
+    <div class="sheet-head"><div><h2 id="cloud-backups-title">Cloud backups</h2><p class="field-help">Encrypted on this PC before they are uploaded.</p></div><button id="cloud-backups-close" type="button" class="icon-button" aria-label="Close Cloud backups" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div class="cloud-backups-body">
+    <label class="inline-check"><input id="cloud-sync-auto-toggle" type="checkbox"> Back up each time a server stops</label>
+    <p id="cloud-sync-quota-label" class="field-help"></p>
+    <div class="premium-meter"><progress id="cloud-sync-meter-bar" class="premium-meter-bar" max="100" value="0"></progress></div>
+    <div class="rust-form-grid">
+      <div class="rust-field"><label for="cloud-sync-note">Backup label (optional)</label><input id="cloud-sync-note" type="text" maxlength="200" placeholder="e.g. Before Ender Dragon or Monthly Wipe"></div>
+    </div>
+    <details class="rust-sub-details">
+      <summary>Cross-PC passphrase (needed to restore on another PC, or after reinstalling Windows)</summary>
+      <div class="rust-details-body">
+        <div class="rust-field"><label for="cloud-sync-passphrase">Encryption passphrase</label><input id="cloud-sync-passphrase" type="password" maxlength="256" placeholder="Leave blank to use this PC’s automatic vault key"></div>
+      </div>
+    </details>
+    <div class="playit-actions">
+      <button id="cloud-sync-upload-btn" type="button" class="button button-primary button-small">Back up active server now</button>
+    </div>
+    <p id="cloud-sync-feedback" class="field-help" role="status"></p>
+    <ul id="cloud-sync-list" class="cloud-sync-list" aria-label="Cloud Sync snapshots"></ul>
+    </div>
+  </dialog>
+
   <dialog id="agent-helper-drawer" class="agent-drawer" aria-labelledby="agent-drawer-title">
     <div class="agent-drawer-inner">
       <header class="agent-drawer-head">
         <div>
-          <h2 id="agent-drawer-title"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Helper <span class="agent-model-chip">DeepSeek V4.1 Flash</span></h2>
+          <h2 id="agent-drawer-title"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Server Engineer <span class="agent-model-chip">DeepSeek V4.1 Flash</span></h2>
         </div>
-        <button id="agent-drawer-close" type="button" class="icon-button" aria-label="Close Agentic Helper"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+        <button id="agent-drawer-close" type="button" class="icon-button" aria-label="Close Agentic Server Engineer"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </header>
 
       <div id="agent-context-bar" class="agent-context-bar" role="status">
@@ -1633,13 +1616,13 @@
 
       <div id="agent-paywall-card" class="agent-messages" hidden>
         <div class="card rust-card">
-          <h3>Unlock your Agentic Helper</h3>
+          <h3>Unlock your Agentic Server Engineer</h3>
           <p class="field-help">Powered by <strong>DeepSeek V4.1 Flash</strong>. Reads your logs and crash reports, recommends &amp; installs compatible Modrinth mods, tunes RAM &amp; lag settings, manages players, and fixes Rust/Oxide configs — always with a backup first.</p>
           <ul class="field-help agent-paywall-list">
             <li><strong>Standard — $2.50/mo</strong> · Everyday troubleshooting, lag fixes &amp; config edits</li>
             <li><strong>Pro — $5.00/mo</strong> · 2× monthly AI allowance for big modpacks &amp; Rust servers</li>
           </ul>
-          <button id="agent-paywall-upgrade-btn" type="button" class="button button-primary">Add Agentic Helper in Premium</button>
+          <button id="agent-paywall-upgrade-btn" type="button" class="button button-primary">Add Agentic Server Engineer in Premium</button>
         </div>
       </div>
 

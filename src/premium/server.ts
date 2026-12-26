@@ -768,12 +768,12 @@ export class PremiumService {
       return;
     }
 
-    // ---- DeepSeek V4.1 Flash Agentic Helper Proxy ($1.50 Standard / $3.00 Pro hard spend cap) ----
+    // ---- DeepSeek V4.1 Flash Agentic Server Engineer Proxy ($1.50 Standard / $3.00 Pro hard spend cap) ----
     if (method === 'POST' && pathname === '/v1/agent/chat') {
       const entitlements = this.store.getEntitlements(username);
       if (!entitlements.active || entitlements.agentTier === 'none') {
         sendJson(res, 402, {
-          error: 'Agentic Helper is not included in your current SeedHost Premium plan. Add Standard ($2.50/mo) or Pro ($5.00/mo) to unlock it.',
+          error: 'Agentic Server Engineer is not included in your current SeedHost Premium plan. Add Standard ($2.50/mo) or Pro ($5.00/mo) to unlock it.',
           requiredAddon: 'agent',
         });
         return;
@@ -784,8 +784,8 @@ export class PremiumService {
       if (remainingMicroUsd <= 0) {
         sendJson(res, 429, {
           error: entitlements.agentTier === 'agent_starter'
-            ? 'You reached 100% of your monthly Agentic Helper Standard allowance. Upgrade to Pro ($5.00/mo) for 2× monthly allowance, or wait for your next billing cycle.'
-            : 'You reached 100% of your monthly Agentic Helper Pro allowance. Your allowance resets at the start of the next billing cycle.',
+            ? 'You reached 100% of your monthly Agentic Server Engineer Standard allowance. Upgrade to Pro ($5.00/mo) for 2× monthly allowance, or wait for your next billing cycle.'
+            : 'You reached 100% of your monthly Agentic Server Engineer Pro allowance. Your allowance resets at the start of the next billing cycle.',
           quota: formatAiQuota(period, usage, entitlements.agentBudgetMicroUsd),
         });
         return;
@@ -800,7 +800,7 @@ export class PremiumService {
       const countTurn = body.countTurn !== false;
       const requestedMaxTokens = typeof body.maxTokens === 'number' ? body.maxTokens : 1536;
       if (messages.some(m => !m || (m.content !== null && typeof m.content !== 'string')) || tools?.some(t => t?.type !== 'function')) {
-        throw new HttpError(400, 'Agentic Helper accepts only text and function tools');
+        throw new HttpError(400, 'Agentic Server Engineer accepts only text and function tools');
       }
       const { maxTokens: boundedMaxTokens, amount } = reserveDeepSeekRequest(remainingMicroUsd, requestedMaxTokens, messages, tools);
       if (boundedMaxTokens < 64 || !this.store.reserveAiBudget(username, period, amount, entitlements.agentBudgetMicroUsd)) {

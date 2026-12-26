@@ -27,7 +27,7 @@
     importServer: 'Choosing / copying your server…', createSnapshot: 'Saving a backup…',
     chooseServerImport: 'Opening the server picker…',
     chooseServerZip: 'Opening the server .zip…', importServerZip: 'Importing the server .zip…',
-    chooseServerFolder: 'Opening the server folder…', importServerFolder: 'Importing the server folder…', clearConsole: 'Clearing the console…', getPlayerHead: 'Loading player skin…',
+    chooseServerFolder: 'Opening the server folder…', importServerFolder: 'Importing the server folder…', importSingleplayerWorld: 'Bringing your world over…', clearConsole: 'Clearing the console…', getPlayerHead: 'Loading player skin…',
     saveProfile: 'Saving launch settings…', startGroup: 'Syncing the latest stopped server, acquiring exclusive hosting and starting…', startServer: 'Syncing / acquiring / starting server…', stopServer: 'Stopping server, saving and publishing the latest world…',
     createServer: 'Setting up your world — downloading and checking the official files (and Java, if needed)… this can take a few minutes.', saveOnboarding: 'Saving…',
     createRustServer: 'Setting up Rust server via Steam…',
@@ -84,7 +84,7 @@
     exportClientMrpack: 'Exporting Modrinth .mrpack for friends…', previewServerUpgrade: 'Checking mod compatibility for upgrade…',
     upgradeServer: 'Switching version: backup, mods, then a test start… this can take a few minutes.', listUpgradeVersions: 'Loading Minecraft versions…',
     previewOptimize: 'Checking this PC and the server…', optimizeServer: 'Optimizing: backup, measure, tune, test start… this can take a few minutes.', undoOptimize: 'Undoing Optimize…',
-    renameServer: 'Renaming the server…', setServerIcon: 'Saving server photo…', setWindowTheme: 'Updating theme…', setBedrock: 'Changing Bedrock players…', leaveGroup: 'Leaving the group…',
+    renameServer: 'Renaming the server…', setServerIcon: 'Saving server photo…', setWindowTheme: 'Updating theme…', setBedrock: 'Changing Bedrock players…', setServerExtra: 'Changing mods…', leaveGroup: 'Leaving the group…',
     resetWorld: 'Backing up and resetting the world…', 'resetWorld: backing up the world': 'Saving a backup before resetting the world…', 'resetWorld: removing old world': 'Replacing the world map…',
     setGroupMembersCanReset: 'Saving group world-reset setting…',
     moveServerFiles: 'Moving this server’s files and backups…',
@@ -198,7 +198,7 @@
   // Electron wraps main-process errors as "Error invoking remote method 'seedhost:call': Error: <reason>"; show the reason.
   const errorMessage = (error) => (typeof error?.message === 'string' ? error.message : String(error)).replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '');
   const ACTION_FAILURES = {
-    createServer: 'Couldn’t create the server', importServer: 'Couldn’t import the server', importServerZip: 'Couldn’t import the server .zip', importServerFolder: 'Couldn’t import the server', startServer: 'Couldn’t start the server',
+    createServer: 'Couldn’t create the server', importServer: 'Couldn’t import the server', importServerZip: 'Couldn’t import the server .zip', importServerFolder: 'Couldn’t import the server', importSingleplayerWorld: 'Couldn’t bring the world over', startServer: 'Couldn’t start the server',
     forceStopServer: 'Couldn’t confirm the server stopped', stopServer: 'Couldn’t stop the server', createSnapshot: 'Couldn’t save a backup', restoreSnapshot: 'Couldn’t restore the backup',
     saveProfile: 'Couldn’t save the launch settings', configureSimpleProfile: 'Couldn’t save Java and memory', pickJava: 'Couldn’t use that Java',
     saveSettings: 'Couldn’t save your settings', saveRelay: 'Couldn’t save the relay', addPeer: 'Couldn’t save the trusted peer',
@@ -226,7 +226,7 @@
     moveServerFiles: 'Couldn’t move this server’s files',
     disbandGroup: 'Couldn’t disband the group', checkRelay: 'Couldn’t check the always-on PC',
     recoverStuckHosting: 'Couldn’t recover the shared world', withdrawDirectHandoff: 'Couldn’t withdraw the hand-off',
-    renameServer: 'Couldn’t rename the server', setServerIcon: 'Couldn’t save server photo', setBedrock: 'Couldn’t change Bedrock players',
+    renameServer: 'Couldn’t rename the server', setServerIcon: 'Couldn’t save server photo', setBedrock: 'Couldn’t change Bedrock players', setServerExtra: 'Couldn’t change that setting',
     resetWorld: 'Couldn’t reset the world', setGroupMembersCanReset: 'Couldn’t update the world-reset setting',
   };
   // Stop is the one action that both stops the process and hands the world to the always-on PC. When the hand-off
@@ -927,7 +927,7 @@
   const ZIP_PHASES = { extracting: 'Unzipping…', checking: 'Checking the server…', java: 'Getting Java ready…', copying: 'Setting up the world…' };
   // "my_old-server.zip" → "my old server": the file or folder name, minus the extension and separators.
   const importDefaultName = (filename) => String(filename || '').replace(/\.zip$/i, '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/_+/g, ' ').replace(/(\w)-(?=\w)/g, '$1 ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Imported server';
-  const importKind = () => zipChoice?.kind === 'folder' ? 'folder' : 'zip';
+  const importKind = () => ['folder', 'world'].includes(zipChoice?.kind) ? zipChoice.kind : 'zip';
   function renderZipImport() {
     if (!$('zip-import-dialog')) return;
     const progress = state?.zipImport;
@@ -935,7 +935,7 @@
     $('import-details').hidden = !chosen;
     $('zip-import-progress').hidden = !zipImporting;
     if (zipImporting) {
-      const phase = progress?.phase || (importKind() === 'folder' ? 'checking' : 'extracting');
+      const phase = progress?.phase || (importKind() === 'zip' ? 'extracting' : 'checking');
       const pct = phase === 'extracting' && progress?.totalBytes ? Math.min(100, Math.floor(progress.doneBytes / progress.totalBytes * 100)) : phase === 'extracting' ? 0 : 100;
       if ($('zip-import-phase').textContent !== ZIP_PHASES[phase]) $('zip-import-phase').textContent = ZIP_PHASES[phase] || 'Importing…';
       $('zip-import-percent').textContent = phase === 'extracting' ? `${pct}%` : '';
@@ -973,25 +973,53 @@
     $('zip-import-kind').setAttribute('href', kind === 'folder' ? '#i-folder' : '#i-import');
     $('zip-import-size').textContent = Number.isFinite(picked.bytes) ? formatBytes(picked.bytes) : '';
     $('zip-import-name').value = importDefaultName(picked.filename);
+    openImportDialog();
+  }
+  function openImportDialog() {
+    $('zip-import-title').textContent = importKind() === 'world' ? 'Bring your world over' : 'Import a server';
     $('zip-import-error').hidden = true; $('zip-import-error').textContent = '';
     renderZipImport();
     if (!$('zip-import-dialog').open) $('zip-import-dialog').showModal();
     $('zip-import-name').focus(); $('zip-import-name').select();
   }
+  /** A singleplayer world the SeedHost mod handed over from inside Minecraft: same dialog, nothing to pick. */
+  let handoffChecking = false, handoffWaiting = false;
+  async function checkWorldHandoff() {
+    if (handoffChecking) return;
+    handoffWaiting = !importAllowed() || $('zip-import-dialog').open; // Asked again once that is over.
+    if (handoffWaiting) return;
+    handoffChecking = true;
+    try {
+      const world = await window.seedhost.call('pendingWorldHandoff');
+      if (!world || typeof world.token !== 'string') return;
+      if (world.error) { showError(world.error); window.seedToast?.(world.error, 'error'); return; }
+      if ($('setup-dialog').open && !closeSetup()) return;
+      zipChoice = { token: world.token, kind: 'world' };
+      $('zip-import-file').textContent = `Minecraft ${world.gameVersion} singleplayer world`;
+      $('zip-import-kind').setAttribute('href', '#i-folder');
+      $('zip-import-size').textContent = '';
+      $('zip-import-name').value = String(world.name || 'My world').slice(0, 100);
+      openImportDialog();
+    } catch { /* an older bridge without the method */ }
+    finally { handoffChecking = false; }
+  }
+  window.addEventListener('focus', () => void checkWorldHandoff()); // One that arrived while something else was running.
   function closeZipImport() {
     if (zipImporting) return;
+    const dismissed = importKind() === 'world' && zipChoice ? window.seedhost.call('dismissWorldHandoff', { token: zipChoice.token }).catch(() => undefined) : Promise.resolve();
     zipChoice = null;
     if ($('zip-import-dialog').open) $('zip-import-dialog').close();
+    void dismissed.then(() => { if (handoffWaiting) return checkWorldHandoff(); });
   }
   async function runZipImport() {
     if (!zipChoice || zipImporting || $('zip-import-go').disabled) return;
     const name = $('zip-import-name').value.trim();
     if (!name) { $('zip-import-name').focus(); return; }
-    const folder = importKind() === 'folder';
+    const method = { folder: 'importServerFolder', world: 'importSingleplayerWorld', zip: 'importServerZip' }[importKind()];
     zipImporting = true; $('zip-import-error').hidden = true; renderZipImport();
     try {
       // The dialog shows its own progress, so the app-wide activity line isn't repeated inside it.
-      const result = await window.seedhost.call(folder ? 'importServerFolder' : 'importServerZip', { token: zipChoice.token, name, eulaAccepted: true });
+      const result = await window.seedhost.call(method, { token: zipChoice.token, name, eulaAccepted: true });
       zipChoice = null;
       if (refreshInFlight) await refreshInFlight;
       await refresh();
@@ -1000,7 +1028,11 @@
       window.seedSounds?.action('importServer');
       // The new world is already selected: open its Overview, ready to Start.
       if (state?.server && (!result?.serverId || state.server.id === result.serverId)) window.seedDashboard?.selectPage('operate');
-      window.seedToast?.(`${name} is ready. Press Start.`, 'success');
+      const gone = Array.isArray(result?.missingMods) ? result.missingMods.map(String) : [];
+      if (gone.length) {
+        const warning = `${name} was imported without ${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ` and ${gone.length - 3} more` : ''}: ${gone.length === 1 ? 'that mod file is' : 'those mod files are'} no longer on this PC. Add ${gone.length === 1 ? 'it' : 'them'} in the Mods tab before you press Start.`;
+        showError(warning); window.seedToast?.(warning, 'error');
+      } else window.seedToast?.(`${name} is ready. Press Start.`, 'success');
     } catch (error) {
       zipImporting = false;
       const reason = errorMessage(error);
@@ -1008,7 +1040,7 @@
       if (/choose the server (?:\.zip|folder) again/i.test(reason)) zipChoice = null;
       if (refreshInFlight) await refreshInFlight;
       await refresh();
-    } finally { zipImporting = false; renderZipImport(); }
+    } finally { zipImporting = false; renderZipImport(); if (handoffWaiting) void checkWorldHandoff(); }
   }
   $('zip-import-name').addEventListener('input', renderZipImport);
   $('zip-import-name').addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); void runZipImport(); } });
@@ -2023,14 +2055,7 @@
     $('server-heading').textContent = serverKindLine(server);
     $('server-empty').hidden = Boolean(server);
     renderServers(blocked);
-    $('server-info').hidden = !server;
-    $('server-directory').textContent = server?.serverDir || '—';
-    $('store-directory').textContent = server?.storeDir || '—';
-    $('snapshot-id').textContent = server?.snapshotId || 'No backup yet';
     const ownership = server?.ownership;
-    $('server-details').hidden = !server;
-    $('ownership-state').textContent = !server ? '—' : !ownership ? 'Unknown · hosting blocked' :
-      typeof ownership === 'object' ? `${ownership.state || 'Unknown'} · ${ownership.owner === state.deviceId ? 'this device' : 'another / unknown device'}` : String(ownership);
     const processLabels = { offline: 'Stopped', failed: 'Failed', running: 'Hosting', starting: 'Starting', stopping: 'Stopping' };
     const stopRecovery = server?.stopRecovery;
     const finishingStop = typeof state?.busy === 'string' && state.busy.startsWith('stopServer');
@@ -2104,6 +2129,8 @@
     const needsJava = Boolean(server) && !hint && !active && (!server.profile?.executable || !server.profile?.args?.length);
     $('server-action-hint').textContent = needsJava ? 'Choose Java before starting: open the Setup guide → Memory → Advanced: change Java.' : hint; $('server-action-hint').hidden = !needsJava && !hint;
     renderPublishPending(blocked);
+    // This Overview card only holds two notices; without either there is nothing to frame.
+    document.querySelector('#operate-panel .server-card').hidden = $('stop-recovery-reminder').hidden && $('publish-pending').hidden;
     $('server-toolbar').hidden = !server;
     for (const id of ['mods-details', 'profile-details', 'console-section', 'server-status']) $(id).hidden = !server;
     if (typeof window.seedServerHeader?.sync === 'function') {
@@ -2115,8 +2142,6 @@
     $('console-tab').hidden = !server;
     if (!server && $('console-tab').getAttribute('aria-selected') === 'true') selectPage('operate');
     const logs = window.seedDashboard.logsFor(state);
-    $('console-peek').hidden = !server || !logs.length;
-    $('console-peek-line').textContent = logs.length ? logs[logs.length - 1] : 'No process output yet.';
     renderConsoleControls(blocked);
     $('console-empty').hidden = Boolean(logs.length);
     $('device-fingerprint').value = state?.deviceId || '';
@@ -2231,6 +2256,14 @@
 
   let renderedMods = null, renderedModsServerId = null;
   $('installed-mod-query').addEventListener('input', renderMods);
+  // Installed mods start closed, so the Modrinth search below is always in view. Open stays open until the app closes.
+  $('installed-mods-toggle').addEventListener('click', () => {
+    const open = $('installed-mods-body').hidden;
+    $('installed-mods-toggle').setAttribute('aria-expanded', String(open));
+    $('installed-mods-body').hidden = $('installed-mods-search').hidden = !open;
+    // A forgotten filter would make the closed list look complete when it is opened again.
+    if (!open && $('installed-mod-query').value) { $('installed-mod-query').value = ''; renderMods(); }
+  });
 
   // Installed-mod details (icon, summary, newer compatible version) come from a read-only Modrinth lookup.
   // It runs only while the Mods page is on screen, once per installed set; polls never refetch it.
@@ -3064,7 +3097,9 @@
     const k = keepOnline ?? keepOnlineLast;
     const fingerprint = state?.server?.group?.fingerprint ?? null;
     // Only the owner can move the group; members never see the switch. Rust/Bedrock keep their own addresses.
-    const show = Boolean(fingerprint && k?.youOwn && k.fingerprint === fingerprint && state?.server?.game !== 'rust' && cloudGroup && !cloudGroup.unavailable);
+    // A PC that already keeps the group online does this job: the card would only be an ad. Turning that off brings it back.
+    const pcKeepsIt = Boolean(k && k.mode !== 'off' && (k.keptByThisPc || k.keptBy)) && !cloudGroupBusy && !['serving', 'moving'].includes(cloudGroup?.group?.state);
+    const show = Boolean(fingerprint && k?.youOwn && k.fingerprint === fingerprint && state?.server?.game !== 'rust' && cloudGroup && !cloudGroup.unavailable && !pcKeepsIt);
     if (card.hidden !== !show) card.hidden = !show;
     if (!show) return;
     const g = cloudGroup.group, serving = g?.state === 'serving', moving = cloudGroupBusy || g?.state === 'moving';
@@ -3126,6 +3161,7 @@
     if (card.hidden) { syncKeepOnlinePolling(null, null); $('group-address-kept').hidden = true; $('group-address')?.classList.remove('is-kept-online'); return; }
     const fingerprint = state.server.group.fingerprint;
     if (keepOnlineFor !== fingerprint && bridgeReady && !keepOnlineInFlight) void refreshKeepOnline();
+    if (typeof renderCloudGroup === 'function') renderCloudGroup();
     const live = keepOnline, k = live ?? keepOnlineLast;
     const offline = Boolean((k && k.online === false) || (!live && keepOnlineLast && keepOnlineError));
     const offlineReason = (k && k.online === false ? k.offlineDetail : keepOnlineError) || '';
@@ -4339,7 +4375,6 @@
     else if (name === 'storage') void refreshDataLocation();
     else if (!updateInfo?.downloading && !updateInfo?.busy) stopUpdatePoll();
   });
-  $('open-console').addEventListener('click', () => selectPage('console'));
   $('start-listener').addEventListener('click', () => {
     if ($('start-listener').disabled) return;
     return runAction('startPeerListener');
@@ -4460,6 +4495,7 @@
         return false;
       } finally {
         refreshInFlight = null;
+        if (handoffWaiting) void checkWorldHandoff();
       }
     });
     return refreshInFlight;
@@ -4487,6 +4523,7 @@
       if (msg.type === 'update' && msg.status) { updateInfo = msg.status; renderUpdates(); return; }
       if (msg.type === 'updated' && typeof msg.version === 'string' && msg.version) { window.seedToast?.(`Updated to Seed Hosting v${msg.version}`, 'success'); return; }
       if (msg.type === 'open-friends') { openFriendsDestination(msg.destination === 'hosting' ? 'hosting' : 'friends'); return; }
+      if (msg.type === 'world-handoff') { void checkWorldHandoff(); return; }
       if (msg.type === 'group-invite-link' && msg.invite) { window.seedAccounts?.presentGroupInvite?.(msg.invite); return; }
       if (msg.type === 'keep-online-requests' && Array.isArray(msg.requests)) { keepOnlineRequestsList = msg.requests; renderKeepOnlineBannerAndBadges(); return; }
       // The main process found an important event itself (someone started or stopped hosting a group world).
@@ -4662,6 +4699,7 @@
       $('splash').classList.add('is-leaving');
       document.body.classList.remove('is-splashing');
       setTimeout(() => { $('splash').hidden = true; }, reduced ? 0 : 260);
+      void checkWorldHandoff(); // The mod's link may be what started the app.
     }, reduced ? 0 : Math.max(0, 920 - (performance.now() - splashStarted)));
   }
   setTimeout(dismissSplash, 6000);

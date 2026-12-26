@@ -26,7 +26,7 @@
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.5-57606a?style=flat-square" alt="Node.js"></a>
 </p>
 
-> **Current release: 1.1.6** — unsigned portable builds for Windows x64 and Linux x64. Backs up worlds while you play and lets friends host without setting up Java. Keep independent backups of worlds you care about.
+> **Current release: 1.1.7** — unsigned portable builds for Windows x64 and Linux x64. Backs up worlds while you play and lets friends host without setting up Java. Keep independent backups of worlds you care about.
 >
 > The app is called **Seed Hosting**. The repository, package, CLI, IPC channel and profile directory use the `seedhost` name.
 
@@ -56,7 +56,7 @@
 
 ### Optional paid add-ons
 
-Hosting is free and needs neither of these. [SeedHost Premium](https://seedhost.org/premium) adds **Cloud Sync** (encrypted off-site backups, and a group world that friends can start while your PC is off) and the **Agentic Helper** (a chat that reads your server's logs and settings and helps fix problems). Minecraft always runs on a player's own PC.
+Hosting is free and needs neither of these. [SeedHost Premium](https://seedhost.org/premium) adds **Cloud Sync** (encrypted off-site backups, and a group world that friends can start while your PC is off) and the **Agentic Server Engineer** (a chat that reads your server's logs and settings and helps fix problems). Minecraft always runs on a player's own PC.
 
 ## Download
 
@@ -115,6 +115,7 @@ seedhost/
 │   ├── core/        Electron-free TypeScript core: ownership, snapshots, TLS, mods, relay, playit
 │   ├── relay/       Headless seedhost-relay CLI for always-on devices
 │   └── accounts/    Optional self-hosted account directory CLI
+├── minecraft-mod/   Fabric mod that hands a singleplayer world to the app
 ├── packaging/       winget, Scoop and AUR manifests, plus code-signing notes
 ├── tests/           Core, integration, security and Electron/Playwright UI suites
 ├── tools/           Test runner, packagers, desktop QA harnesses and release scripts

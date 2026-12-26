@@ -23,6 +23,18 @@
 .bedrock-switch[hidden], .bedrock-switch .field-help:empty { display: none; }
 .bedrock-switch .field-help { margin: 0; }
 .bedrock-switch .bedrock-address-row { margin-top: 0; }
+.extra-card .field-help { margin: 8px 0 0; }
+.extra-card .field-help.is-warning, .overview-extra .field-help.is-warning { color: var(--warning); }
+.extra-missing[hidden], .extra-pack[hidden], .extra-confirm[hidden] { display: none; }
+.extra-pack { margin-top: 8px; }
+.overview-extra .extra-pack { margin-left: 14px; }
+.extra-confirm { margin-top: 10px; border-color: color-mix(in srgb, var(--warning) 45%, var(--line)); background: color-mix(in srgb, var(--warning) 7%, transparent); }
+.overview-extra .extra-confirm .field-help { margin: 6px 0 0; }
+/* Overview: the same two switches side by side. */
+.overview-extras { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.overview-extras[hidden], .overview-extra[hidden] { display: none; }
+.overview-extra { min-width: 0; }
+.overview-extra .field-help { margin: 8px 14px 0; }
 .setup-bedrock { margin: 14px 0; }
 .setup-bedrock:empty { display: none; }
 .bedrock-address-row .bedrock-address, .bedrock-address-row .bedrock-port { color: var(--accent-text); font-weight: 600; overflow-wrap: anywhere; user-select: all; }
@@ -235,10 +247,6 @@
 
 /* Reset world card & dialog */
 #profile-details:not([open]) > :not(summary) { display: none; }
-.reset-world-card { display: grid; gap: var(--s-4); justify-items: start; border-color: color-mix(in srgb, var(--c-danger) 28%, var(--c-border)); }
-.reset-world-card h2 { margin: 0; }
-.reset-world-card > .field-help { margin: 0; color: var(--c-text-2); }
-.reset-world-card #reset-world-feedback:empty { display: none; }
 .reset-world-dialog { width: min(460px, calc(100vw - 48px)); }
 .reset-world-seeds { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; border: 0; }
 .reset-world-seeds legend { margin-bottom: 6px; padding: 0; color: var(--c-text-2); font: var(--t-label); }
@@ -268,4 +276,4 @@
 #login-world-status:empty{display:none}
 
 /* Rust servers: hide what only exists for Minecraft (rust.js sets data-game for the selected server). */
-body[data-game="rust"] :is(#optimize-card, .properties-card, #server-bedrock-card, #server-memory-card, #server-upgrade-card, #mods-tab, #overview-optimize) { display: none !important; }
+body[data-game="rust"] :is(#optimize-card, .properties-card, #server-bedrock-card, .extra-card, #overview-extras, #server-memory-card, #server-upgrade-card, #mods-tab, #overview-optimize) { display: none !important; }

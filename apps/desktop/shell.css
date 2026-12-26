@@ -131,7 +131,8 @@
 .server-tabs .nav-count { height: 16px; min-width: 18px; font-size: var(--fs-micro); }
 .server-tabs-row .dashboard-bar { flex: none; margin: 0 0 8px; padding: 0; border: 0; flex-wrap: nowrap; gap: 10px; }
 .server-tabs-row #dashboard-status { max-width: 240px; overflow: hidden; color: var(--dim); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
-.server-tabs-row #dashboard-refresh { height: 28px; padding: 0 10px; }
+.server-tabs-row #dashboard-status:not(.is-error) { display: none; }
+.server-tabs-row #reset-world-btn { height: 28px; padding: 0 10px; }
 @media (max-width: 1100px) { .server-tabs-row #dashboard-status { display: none; } }
 
 /* ---------- Pages ---------- */
@@ -263,7 +264,7 @@ body.in-workspace .page-header .page-lead { margin-top: 4px; font-size: var(--fs
 .friend-list li.friend-item[data-initial] { grid-template-columns: 32px minmax(0, 1fr) auto auto; min-height: 0; padding-top: 10px; padding-bottom: 10px; }
 .friend-list li.friend-item[data-initial] > * { margin: 0; }
 #operate-panel .server-card { display: flex; flex-direction: column; gap: 10px; }
-#operate-panel .server-card > .console-peek, #operate-panel .server-card > #server-details { margin-top: 0; }
+#operate-panel .server-card[hidden], #operate-panel .server-section:has(> .server-card[hidden]):has(> #rust-workspace[hidden]) { display: none; }
 .friend-list li.friend-item[data-initial]::before { grid-row: auto; align-self: center; }
 .friend-list li.account-request[data-initial]::before { grid-row: 1 / span 3; }
 /* Multi-host: progressive disclosure — before a group exists, only the way to create one is shown. */
@@ -393,7 +394,7 @@ body.in-workspace .page-header .page-lead { margin-top: 4px; font-size: var(--fs
 .mod-update-copy { color: var(--accent-text); font-weight: 600; font-size: var(--fs-small); }
 .mod-update-strip .mod-update { display: inline-flex; align-items: center; gap: 6px; }
 .mod-update-strip .mod-update .icon { width: 14px; height: 14px; }
-.installed-mods-bar .mod-update-all { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; }
+.installed-mods-bar .mod-update-all { display: inline-flex; align-items: center; gap: 6px; }
 .installed-mods-bar .mod-update-all[hidden] { display: none; }
 .installed-mods-bar .mod-update-all .icon { width: 14px; height: 14px; }
 
@@ -434,7 +435,17 @@ body.in-workspace .page-header .page-lead { margin-top: 4px; font-size: var(--fs
 .mods-workspace .mod-item.mod-card { align-items: stretch; }
 .mods-workspace .installed-mods-bar { padding-top: 18px; }
 .mods-workspace .installed-mods-heading .summary-meta { color: var(--muted); font-size: var(--fs-small); font-weight: 500; }
-.mods-workspace .installed-mods-bar { padding: 6px 18px 0; }
+.mods-workspace .installed-mods-bar { padding: 14px 18px 0; gap: 8px 12px; }
+/* One row that opens the installed list; count and updates stay readable while it is closed. */
+.installed-mods-search[hidden], .mods-workspace .mods-panel[hidden] { display: none; }
+.mods-workspace .installed-mods-heading { flex: 1 1 320px; min-width: 0; }
+.installed-mods-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--well); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: border-color var(--d-fast) ease; }
+.installed-mods-toggle:hover { border-color: var(--line-strong); }
+.installed-mods-toggle:hover .summary-chevron { color: var(--accent-text); }
+.installed-mods-toggle:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.installed-mods-toggle[aria-expanded="true"] .summary-chevron { transform: rotate(90deg); }
+.installed-mods-toggle .mod-updates-pill { margin-left: auto; }
+@media (prefers-reduced-motion: reduce) { .installed-mods-toggle .summary-chevron { transition: none; } }
 .mods-workspace .installed-mods-bar .installed-mods-heading { margin: 0; padding: 0; }
 .mod-card-title-row .mod-downloads { flex: none; margin-left: auto; padding-left: 6px; color: var(--dim, var(--muted)); font-size: var(--fs-micro); white-space: nowrap; }
 /* The mod's name wins over its version chip when a card is narrow: the chip shortens first. */

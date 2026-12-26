@@ -304,7 +304,7 @@ test('partial updates keep unchanged sibling DOM nodes, images, open menus, focu
     f.dashboard.alpha.players.sample.push({ name: 'Jordan' });
     f.dashboard.alpha.players.online = 3;
     window.dashboardFixture.set({ dashboard: f.dashboard });
-    document.querySelector('#dashboard-refresh')?.click();
+    void window.seedDashboard.refresh();
   });
   await page.waitForTimeout(300);
   assert.equal(await page.evaluate(() => [...document.querySelectorAll('#players-list li')].find(n => n.textContent.includes('Alex')) === window.__alexPlayer), true, 'unchanged player rows must keep DOM node');

@@ -15,7 +15,7 @@ import {
 
 export type ModPlatform = 'fabric' | 'quilt' | 'forge' | 'neoforge';
 export type RangeStyle = 'fabric' | 'maven';
-export interface ModDependency { id: string; ranges: string[]; style: RangeStyle }
+export interface ModDependency { id: string; ranges: string[]; style: RangeStyle; /** Forge/NeoForge: only a server needs it. */ serverOnly?: true }
 export interface PlatformModMeta {
   id: string;
   name: string;
@@ -240,7 +240,7 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
         const required = dep.mandatory === true || dep.type === 'required' || (dep.mandatory === undefined && dep.type === undefined);
         const side = typeof dep.side === 'string' ? dep.side.toUpperCase() : 'BOTH';
         if (side === 'CLIENT') continue;
-        const entry = { id: dep.modId, ranges: [typeof dep.versionRange === 'string' && dep.versionRange ? dep.versionRange : '*'], style: 'maven' as const };
+        const entry = { id: dep.modId, ranges: [typeof dep.versionRange === 'string' && dep.versionRange ? dep.versionRange : '*'], style: 'maven' as const, ...(side === 'SERVER' ? { serverOnly: true as const } : {}) };
         if (dep.type === 'incompatible') breaks.push(entry);
         else if (required) depends.push(entry);
       }
@@ -298,6 +298,12 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
   }
   const primary = perPlatform[platforms[0]!]!;
   return { platforms, perPlatform, ...primary };
+}
+
+/** What one jar declares for a loader, or null when it can't be read or isn't made for that loader. */
+export async function readModJar(file: string, platform: ModPlatform): Promise<PlatformModMeta | null> {
+  const info = await withFileSource(file, (source) => readJar(source, 0, { nested: 512 })).catch(() => null);
+  return info?.perPlatform[platform] ?? (platform === 'quilt' ? info?.perPlatform.fabric : undefined) ?? null;
 }
 
 /** Every jar in the server's mods folder that carries mod metadata. */
