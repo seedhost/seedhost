@@ -1,6 +1,6 @@
 pkgbase = seedhost-bin
 	pkgdesc = Free, open-source desktop app for friends to take turns hosting a shared Minecraft Java server
-	pkgver = 1.0.0
+	pkgver = 1.1.5
 	pkgrel = 1
 	url = https://seedhost.org
 	arch = x86_64
@@ -15,7 +15,7 @@ pkgbase = seedhost-bin
 	conflicts = seedhost
 	options = !strip
 	options = !debug
-	source = https://github.com/seedhost/seedhost/releases/download/v1.0.0/SeedHost-1.0.0-linux-x64.tar.gz
-	sha256sums = 31ef0690acf3de34169664162599385c9ebb9a39ec3899efd5d98b0efcf75018
+	source = https://github.com/seedhost/seedhost/releases/download/v1.1.5/SeedHost-1.1.5-linux-x64.tar.gz
+	sha256sums = 3ff982463d2f4b9651eec176ef8f8b8f7c950ec59fd7d8eacd80e694e0762a42
 
 pkgname = seedhost-bin
