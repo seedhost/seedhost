@@ -268,4 +268,4 @@
 #login-world-status:empty{display:none}
 
 /* Rust servers: hide what only exists for Minecraft (rust.js sets data-game for the selected server). */
-body[data-game="rust"] :is(#optimize-card, .properties-card, #server-bedrock-card, #server-memory-card, #server-upgrade-card, #mods-tab, #overview-optimize) { display: none !important; }
+body[data-game="rust"] :is(#optimize-card, .properties-card, #server-bedrock-card, .extra-card, #server-memory-card, #server-upgrade-card, #mods-tab, #overview-optimize) { display: none !important; }

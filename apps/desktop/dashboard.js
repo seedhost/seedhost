@@ -750,8 +750,17 @@
     settingsBody.append(bedrockCard);
     seedBedrock.bind(bedrockSwitch, { server: () => state?.server ?? null, run: (method, payload) => hooks ? hooks.runAction(method, payload) : Promise.resolve(false), after: () => renderBedrock() });
   }
+  // Voice chat and far terrain: one switch each (extras.js, loaded before this file).
+  const seedExtras = window.seedExtras ?? null;
+  const extraCards = (seedExtras?.kinds ?? []).map(kind => {
+    const card = seedExtras.createCard(kind);
+    settingsBody.append(card);
+    seedExtras.bind(card, { server: () => state?.server ?? null, run: (method, payload) => hooks ? hooks.runAction(method, payload) : Promise.resolve(false), after: () => renderBedrock() });
+    return card;
+  });
   function renderBedrock() {
     renderAddressesBedrock();
+    for (const card of extraCards) seedExtras.render(card, state?.server ?? null, { editable: stoppedShared(), blocker: groupEditBlocker(), busy: blocked });
     if (bedrockSwitch) seedBedrock.render(bedrockSwitch, state?.server ?? null, { editable: stoppedShared(), blocker: groupEditBlocker(), busy: blocked, group: Boolean(state?.server?.group) });
   }
   const memoryCard = el('section', 'card dashboard-card'); memoryCard.id = 'server-memory-card';

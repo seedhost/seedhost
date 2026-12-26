@@ -5,9 +5,13 @@ import type { IdentityVault } from './identity-store.js';
 import { AGENT_CHECK_IN_MS, PublicAddress, agentLogRefusal, createOnceAgentCheckedIn, playitAgentMissing, tunnelEndpoints, type PublicAddressDeps, type PublicStatus } from './public-address.js';
 import { ensureBedrockTunnel, removeBedrockTunnels, type BedrockEndpoint } from './bedrock-tunnel.js';
 import { PlayitApiRefusal } from './playit-network.js';
+import { ensureUdpTunnel, removeUdpTunnels, type UdpEndpoint } from './udp-tunnel.js';
+import { VOICE_TUNNEL } from './voice-chat.js';
 
 /** The group's one Bedrock (UDP) tunnel, on the group's own agent next to its Java tunnel. */
 export const GROUP_BEDROCK_TUNNEL = 'Seed Hosting Bedrock group';
+/** The group's one voice chat (UDP) tunnel, on the same agent. */
+export const GROUP_VOICE_TUNNEL = 'Seed Hosting Voice group';
 
 /*
  * One public playit.gg address for a whole hosting group.
@@ -161,6 +165,7 @@ export async function removeGroupAddress(api: SharedAddressDeps['api'], key: str
       catch (error) { if (!(error instanceof PlayitApiRefusal && error.code === 'TunnelNotFound')) throw error; }
     }
     await removeBedrockTunnels(api, key, { agentId: target.agentId, name: GROUP_BEDROCK_TUNNEL, pollMs });
+    await removeUdpTunnels(api, key, VOICE_TUNNEL, { agentId: target.agentId, name: GROUP_VOICE_TUNNEL, pollMs });
     // The list lags a few seconds behind a deletion: confirm it before the job is dropped.
     for (let attempt = 0; ; attempt++) {
       if (!await listed()) return;
@@ -507,6 +512,14 @@ export class GroupSharedAddress {
         this.bedrock = (await ensureBedrockTunnel(this.deps.api, key, { agentId: record.agentId, name: GROUP_BEDROCK_TUNNEL, localPort: bedrockPort, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs })).endpoint;
       }
     } catch (error) { this.bedrockError = String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300); }
+  }
+
+  /**
+   * The group's voice chat address, pointed at `port` on this PC (made once, then the same whoever hosts). Needs only
+   * the group's key, so it is known before Minecraft starts; audio flows once the group's agent runs here.
+   */
+  async voiceEndpoint(record: SharedAddressRecord, key: string, port: number): Promise<UdpEndpoint | null> {
+    return (await ensureUdpTunnel(this.deps.api, key, VOICE_TUNNEL, { agentId: validateSharedAddressRecord(record).agentId, name: GROUP_VOICE_TUNNEL, localPort: port, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs })).endpoint;
   }
 
   /** The group's Bedrock address and port while this PC hosts with Bedrock on, else null. */

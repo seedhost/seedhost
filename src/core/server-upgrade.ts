@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { indexedMods, modTarget, readModIndex, writeModIndex } from './mod-index.js';
 import { isGameVersion, isModLoader, ModrinthClient, type ModLoader } from './modrinth.js';
+import { pairedVersion } from './server-extras.js';
 import { modsDirectory, type ModKind } from './mods.js';
 import { validateLaunchProfile, type LaunchProfile } from './saved-state.js';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
@@ -138,7 +139,7 @@ export async function previewServerUpgrade(
         continue;
       }
       try {
-        const latest = await client.compatibleVersion(entry.projectId, { loader: targetLoader as ModLoader, gameVersion: input.targetGameVersion }, entry.title);
+        const latest = await pairedVersion(client, entry.projectId, { loader: targetLoader as ModLoader, gameVersion: input.targetGameVersion }, entry.title, entries.flatMap(other => other.projectId ?? []));
         if (latest.id === entry.versionId) {
           results[i] = { kind: entry.kind, name: entry.name, title: entry.title, projectId: entry.projectId, currentVersion: entry.currentVersion, targetVersion: latest.versionNumber, status: 'compatible', reason: null };
         } else {

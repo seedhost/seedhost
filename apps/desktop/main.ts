@@ -579,7 +579,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         return publicAddress.newServerPort(id,occupied);
       },confirmIncomingHandoff:async(source,snapshot)=>{
         show();return incomingHandoff.request(source,snapshot.id);
-      },onMemberCopyRemoved:async id=>{await publicAddress.release(id);},onServerSpawned:info=>{
+      },voiceAddress:async(id,port)=>process.env.SEEDHOST_TEST_LOOPBACK==='1'||!publicAddress?null:publicAddress.voiceEndpoint(id,port),onMemberCopyRemoved:async id=>{await publicAddress.release(id);},onServerSpawned:info=>{
         if(process.env.SEEDHOST_TEST_LOOPBACK==='1'||!publicAddress)return;
         // Start this PC's playit agent/tunnel in parallel while Minecraft loads (never opens playit sign-in).
         void (async()=>{
@@ -702,7 +702,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         return address;
       };
       keepOnline=new KeepOnlineService({app:backend,helpers,publicAddress,vault,
-        groupAgent:{start:async(fingerprint,record,key,port)=>{await keepOnlineAddress(fingerprint).startHosting(record,key,port);},stop:async fingerprint=>{await keepOnlineAddresses.get(fingerprint)?.stopHosting();}},log:line=>console.log('Keep online: '+line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)),
+        groupAgent:{start:async(fingerprint,record,key,port)=>{await keepOnlineAddress(fingerprint).startHosting(record,key,port);},stop:async fingerprint=>{await keepOnlineAddresses.get(fingerprint)?.stopHosting();},
+          voice:(fingerprint,record,key,port)=>keepOnlineAddress(fingerprint).voiceEndpoint(record,key,port)},log:line=>console.log('Keep online: '+line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)),
         javaProblem:async()=>{
           const runtimes=await discoverJava(path.join(root,'runtimes')).catch(()=>[]);
           return runtimes.length?null:'Seed Hosting found no Java runtime here. Create or open a world on this PC once so Seed Hosting sets Java up, or choose Java in a world’s Settings.';
@@ -1009,6 +1010,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const result=await backend.setBedrock(p.id,p.enabled);
           // Off removes the server's Bedrock tunnel too (a group's is removed by its next host); Java is untouched.
           if(!p.enabled)await publicAddress.disableBedrock(p.id).catch(error=>{appNotice='Bedrock players are off, but the Bedrock public address could not be removed yet: '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300);});
+          return result;
+        }
+        case 'setServerExtra':{
+          const result=await backend.setServerExtra(p.id,p.extra,p.enabled);
+          if(p.extra==='voice'&&!p.enabled)await publicAddress.removeVoice(p.id).catch(error=>console.log('Voice chat address: '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)));
           return result;
         }
         case 'deleteServer':{

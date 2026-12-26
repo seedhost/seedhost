@@ -74,6 +74,9 @@ import { validateSimpleProfileInput, validateCustomJavaArgs, withCustomJavaArgs,
 import { findAlwaysOnPC, normalizePairingCode, pairingInvite, type FoundAlwaysOn } from './always-on.js';
 import { readGameGateway, saveGameGatewayConfig, validateGameGateway } from './game-gateway-config.js';
 import { gatewayStatus, startHostGameGateway } from './game-gateway.js';
+import { relayVoiceAddress, startHostVoiceGateway } from './voice-gateway.js';
+import { chooseVoicePort, hasVoiceChat, ownVoiceHost, pingVoiceChat, readVoiceSettings, saveVoiceSettings, voiceHostOf, type VoiceEndpoint } from './voice-chat.js';
+import { disableExtra, enableExtra, extraTitle, extraView, isServerExtra, pairedVersion, updateLimit, type ServerExtra } from './server-extras.js';
 import { privateLanAddresses, readServerPort } from './network-info.js';
 import { GROUP_ADDRESS_DELETED, GROUP_ADDRESS_DELETED_MEMBER, GroupSharedAddress, groupAddressDir, groupAddressGoneAtPlayit, groupMembershipRefused, type SharedAddressDeps, type SharedAddressRecord, type SharedAddressStatus } from './group-address.js';
 import { PlayitCleanupJobs } from './playit-cleanup.js';
@@ -206,6 +209,10 @@ function profileInFolder(profile: LaunchProfile, from: string, to: string): Laun
   if (!profile.executable || !within(profile.executable, from)) return profile;
   return { ...profile, executable: path.join(to, path.relative(path.resolve(from), path.resolve(profile.executable))) };
 }
+/** This start's voice chat: `own` is an address the person typed, `local` has no public address, `problem` says why. */
+interface VoiceLaunch { port: number; address: string | null; viaGroup: boolean; state: 'checking' | 'ready' | 'own' | 'local' | 'problem'; detail: string | null }
+/** `endpoint` undefined: it could not be looked up, so the last known one stays in use. */
+interface VoiceLookup { endpoint: VoiceEndpoint | null | undefined; viaGroup: boolean; problem: string | null }
 interface ApplicationOptions {
   /** Fail-closed route ownership check, inside the ordinary launch operation lock. */
   beforeServerStart?: (server: { id: string; playerPort: number }) => Promise<void>;
@@ -225,6 +232,13 @@ interface ApplicationOptions {
   geyser?: GeyserDownloads;
   /** Whether a UDP port is free for Geyser on this PC (tests fake it instead of binding real ports). */
   bedrockPortFree?: (port: number) => Promise<boolean>;
+  /** Whether a UDP port is free for voice chat on this PC, and how its public address is checked (tests fake both). */
+  voicePortFree?: (port: number) => Promise<boolean>;
+  voicePing?: (endpoint: VoiceEndpoint) => Promise<number | null>;
+  /** This PC's own public voice chat address for a world, forwarding to `port`; null when this PC has none. */
+  voiceAddress?: (serverId: string, port: number) => Promise<VoiceEndpoint | null>;
+  /** How long Start waits for a voice chat address before going on without it. Default 20 s. */
+  voiceWaitMs?: number;
   confirmIncomingHandoff?: (source: string, snapshot: SnapshotManifest, offer: TransferOffer) => Promise<boolean>;
   /** playit vault/API seam for the group's one shared public address (a fake agent in tests). */
   groupAddress?: SharedAddressDeps;
@@ -492,6 +506,8 @@ export class SeedHostApplication {
   private controlledProcess?: ServerProcess;
   /** The UDP port Geyser was started with, for the process that is running now. */
   private bedrockLaunch?: { process: ServerProcess; serverId: string; port: number };
+  private voiceLaunch?: VoiceLaunch & { process: ServerProcess; serverId: string };
+  private groupVoiceTunnel?: { close: () => Promise<void> };
   private failedStop?: { serverId: string; attemptId: string; process: ServerProcess };
   /** A group world a refused Quit stopped but couldn't hand to the always-on PC; the next Quit retries the hand-off. */
   private unpublishedOnQuit?: string;
@@ -778,6 +794,8 @@ export class SeedHostApplication {
         ...(active.group ? { sharedGroupAddress: this.usesSharedGroupAddress(active), groupCopy: this.groupCopy(active) } : {}),
         location: this.locationView(active),
         bedrock: isRust ? { supported: false, enabled: false, platform: null, address: null, port: null, reason: 'Bedrock cross-play is for Minecraft servers.' } : await this.bedrockView(active, target.loader),
+        voice: isRust ? null : await this.voiceView(active, target.loader),
+        terrain: isRust ? null : await extraView(serverDir, 'terrain', target.loader),
         modSafety: isRust ? null : await this.modSafetyView(active, target.loader),
         optimized: isRust ? null : await this.optimizeStatusView(active, target),
         ...(rustSummary ? { rust: rustSummary } : {}) };
@@ -1946,6 +1964,10 @@ export class SeedHostApplication {
       });
       if (epoch !== this.groupTunnelEpoch) { await tunnel.close(); return false; }
       this.groupGameTunnel = tunnel;
+      const voice = this.voiceLaunch;
+      if (voice?.viaGroup && voice.serverId === server.id && voice.process === this.process) {
+        this.groupVoiceTunnel = startHostVoiceGateway(this.identity, peer, voice.port, { expectedRoute: { generation: ownership.generation, lineage: ownership.lineage } });
+      }
       this.log(`Players reach this PC through the group’s address, which ${keptBy}’s PC keeps online.`, server.id);
       return true;
     } catch (error) {
@@ -1958,6 +1980,8 @@ export class SeedHostApplication {
   private async closeGroupGameTunnel(): Promise<void> {
     this.groupTunnelEpoch++;
     const tunnel = this.groupGameTunnel; this.groupGameTunnel = undefined;
+    const voice = this.groupVoiceTunnel; this.groupVoiceTunnel = undefined;
+    await voice?.close().catch(() => undefined);
     this.groupTunnelState = { state: 'off', detail: 'This PC is not hosting a group world' };
     await tunnel?.close().catch((error) => this.log('Group address tunnel cleanup: ' + String(error)));
   }
@@ -4293,7 +4317,7 @@ export class SeedHostApplication {
             const fallbackTitle = prevIndex.mods.find(m => m.source.projectId === projectId)?.source.title ?? items[0]?.name ?? projectId;
             let latest: Awaited<ReturnType<ModrinthClient['compatibleVersion']>> | null = null;
             if (canUpdate) {
-              try { latest = await client.compatibleVersion(projectId, { loader: targetLoader as ModLoader, gameVersion: input.targetGameVersion }, fallbackTitle); }
+              try { latest = await pairedVersion(client, projectId, { loader: targetLoader as ModLoader, gameVersion: input.targetGameVersion }, fallbackTitle, prevIndex.mods.map(mod => mod.source.projectId)); }
               catch (error) {
                 const reason = String((error as Error).message);
                 // No build for the new version: turn it off. Anything else (Modrinth unreachable) stops the switch.
@@ -5372,6 +5396,7 @@ export class SeedHostApplication {
         if (!isRustServer) await preflightMinecraftPort(server.serverDir);
         let launchArgs = [...approval.profile.args];
         let bedrockPort: number | null = null;
+        let voice: VoiceLaunch | null = null;
         if (!isRustServer) {
           const [logGuard, aot] = await Promise.all([
             guardOversizedServerLog(approval.serverDir),
@@ -5397,6 +5422,8 @@ export class SeedHostApplication {
           bedrockPort = bedrockServable ? await chooseBedrockPort(this.options.bedrockPortFree, wantedBedrockPort) : null;
           launchArgs = await withLaunchGuards(approval.serverDir, withBedrockPort(aot.args, bedrockPort, approval.profile.executable));
           if (bedrockPort !== null) this.log(`Bedrock players can join on UDP port ${bedrockPort}${bedrockPort === wantedBedrockPort ? '' : ` (${wantedBedrockPort} is in use on this PC)`}.`, server.id);
+          // Voice chat is an extra: whatever goes wrong with it, the world still starts.
+          voice = await this.timed('voice chat', () => this.prepareVoice(server)).catch((error) => { this.log('Voice chat could not be set up: ' + String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300), server.id); return null; });
         }
         revalidate();
         this.tickHealth.reset();
@@ -5422,6 +5449,7 @@ export class SeedHostApplication {
         this.controlledProcess = launched;
         this.launchHeap = { process: launched, maxMiB: isRustServer ? null : parseMaxHeapMiB(launchArgs) };
         this.bedrockLaunch = bedrockPort === null ? undefined : { process: launched, serverId: server.id, port: bedrockPort };
+        this.voiceLaunch = voice ? { ...voice, process: launched, serverId: server.id } : undefined;
         launched.on('line', (line: string) => {
           this.tickHealth.ingestLine(line);
           this.ingestPlayerLog(server.id, line);
@@ -5478,6 +5506,7 @@ export class SeedHostApplication {
         this.controlledProcess = undefined;
         // These mods started: remember them, so a later change that breaks the server can be undone exactly.
         await this.rememberWorkingModsFor(server);
+        if (this.voiceLaunch?.process === launched) void this.checkVoice(this.voiceLaunch);
         if (server.group) {
           const authority = await ledger.status();
           if (!authority.lineage) throw new Error('Group hosting requires verified lineage');
@@ -6669,6 +6698,108 @@ export class SeedHostApplication {
     }));
   }
 
+  // ---------------------------------------------------------------- Voice chat and far terrain (server-extras.ts)
+
+  /** One switch: install or remove everything voice chat or far terrain needs, for the server and for players. */
+  async setServerExtra(id: string, extra: unknown, enabled: unknown): Promise<{ serverId: string; extra: ServerExtra; enabled: boolean }> {
+    if (!isServerExtra(extra) || typeof enabled !== 'boolean') throw new Error('Invalid server setting');
+    const selected = this.selectedServer(id);
+    if (this.activeServer() !== selected) throw new Error('The selected server changed. Refresh before continuing.');
+    this.assertStopped();
+    return this.operation('setServerExtra', token => this.editGroupWorld(token, async () => {
+      const server = await this.requireEditableServer(), title = extraTitle(extra);
+      if (enabled) {
+        const { installed } = await this.guardModChange(server, 'add', title, () => enableExtra(server.serverDir, path.join(this.root, 'mod-downloads'), this.options.modrinth ?? new ModrinthClient(), extra), value => joinTitles(value.installed), { restoreOnError: true });
+        this.log(`${title} is on${installed.length ? `: installed ${joinTitles(installed)} from Modrinth` : ''}. Players need the same mods.`);
+      } else {
+        await this.guardModChange(server, 'remove', title, () => disableExtra(server.serverDir, extra), () => title);
+        this.log(`${title} is off: its mods were removed.`);
+      }
+      return { serverId: server.id, extra, enabled };
+    }));
+  }
+
+  /** Before Minecraft starts: a free UDP port and the public address players' voice chat should use, in the mod's settings. */
+  private async prepareVoice(server: SavedServer): Promise<VoiceLaunch | null> {
+    const { loader } = await modTarget(server.serverDir);
+    if (!await hasVoiceChat(server.serverDir, loader)) return null;
+    const port = await chooseVoicePort((await readVoiceSettings(server.serverDir, loader)).port, this.options.voicePortFree);
+    const own = await ownVoiceHost(server.serverDir, loader);
+    if (own) {
+      await saveVoiceSettings(server.serverDir, loader, port, undefined);
+      return { port, address: own, viaGroup: false, state: 'own', detail: null };
+    }
+    let found: VoiceLookup = { endpoint: undefined, viaGroup: false, problem: 'playit is still making the voice chat address. It is used from the next start.' };
+    const waitMs = this.options.voiceWaitMs ?? 20_000;
+    let late: NodeJS.Timeout | undefined;
+    try {
+      found = await Promise.race([this.voiceEndpointFor(server, port, Date.now() + waitMs), new Promise<VoiceLookup>((resolve) => { late = setTimeout(() => resolve({ ...found, viaGroup: this.keptOnline(server) }), waitMs); })]);
+    } catch (error) { found = { endpoint: undefined, viaGroup: this.keptOnline(server), problem: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) }; }
+    finally { clearTimeout(late); }
+    await saveVoiceSettings(server.serverDir, loader, port, found.endpoint);
+    if (found.problem) this.log('Voice chat address: ' + found.problem, server.id);
+    const address = (await readVoiceSettings(server.serverDir, loader)).host || null;
+    return { port, address, viaGroup: found.viaGroup, state: address ? 'checking' : found.problem ? 'problem' : 'local', detail: found.problem };
+  }
+
+  private keptOnline(server: SavedServer): boolean { return Boolean(server.group && this.groupKeepOnline.get(server.group.fingerprint)?.alwaysOn); }
+
+  /** The group's voice address (on whichever PC runs the group's agent), else this PC's own; null when neither exists. */
+  private async voiceEndpointFor(server: SavedServer, port: number, until: number): Promise<VoiceLookup> {
+    if (server.group) {
+      const relay = this.requireRelay();
+      if (this.keptOnline(server)) {
+        // Voice needn't share the group's address: this PC's own playit agent does as well, when it has one.
+        const ownInstead = async (problem: string): Promise<VoiceLookup> => {
+          const endpoint = await this.options.voiceAddress?.(server.id, port) ?? null;
+          return { endpoint, viaGroup: false, problem: endpoint ? null : problem };
+        };
+        for (;;) {
+          let answer;
+          try { answer = await relayVoiceAddress(this.identity, relay); }
+          catch (error) { if (error instanceof RelayTooOld) return ownInstead(error.message); throw error; }
+          if (answer.state === 'ready') return { endpoint: answer.endpoint!, viaGroup: true, problem: null };
+          if (answer.state !== 'pending') return ownInstead(answer.detail);
+          if (Date.now() + 1500 >= until) return { endpoint: undefined, viaGroup: true, problem: 'playit is still making the voice chat address. It is used from the next start.' };
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+      if (this.options.groupAddress && (await relaySharedAddress(this.identity, relay)).configured) {
+        const { record, key } = await relaySharedAddressKey(this.identity, relay);
+        return { endpoint: await this.groupAddressFor(server.group.fingerprint).voiceEndpoint(record, key, port) ?? undefined, viaGroup: false, problem: null };
+      }
+    }
+    return { endpoint: await this.options.voiceAddress?.(server.id, port) ?? null, viaGroup: false, problem: null };
+  }
+
+  /** Ping the voice chat mod through its public address until it answers, so the switch says what players really get. */
+  private async checkVoice(voice: NonNullable<SeedHostApplication['voiceLaunch']>): Promise<void> {
+    const match = /^([a-z0-9.-]+):(\d{1,5})$/i.exec(voice.address ?? '');
+    if (voice.state !== 'checking' || !match) return;
+    const endpoint = { address: match[1]!, port: Number(match[2]) }, ping = this.options.voicePing ?? pingVoiceChat;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const ms = await ping(endpoint).catch(() => null);
+      if (this.voiceLaunch !== voice || this.process !== voice.process || voice.process.pid === undefined) return;
+      if (ms !== null) {
+        voice.state = 'ready'; voice.detail = null;
+        this.log(`Voice chat works: players reach it at ${voiceHostOf(endpoint)} (${ms} ms).`, voice.serverId);
+        this.emitStateEvent();
+        return;
+      }
+      await new Promise((resolve) => { setTimeout(resolve, 5000).unref?.(); });
+      if (this.voiceLaunch !== voice || this.process !== voice.process) return;
+    }
+    voice.state = 'problem'; voice.detail ??= 'No answer through the public voice chat address.';
+    this.log(`Voice chat did not answer at ${voiceHostOf(endpoint)}. Players can join, but may not hear each other.`, voice.serverId);
+    this.emitStateEvent();
+  }
+
+  private async voiceView(server: SavedServer, loader: Awaited<ReturnType<typeof modTarget>>['loader']) {
+    const view = await extraView(server.serverDir, 'voice', loader), voice = this.voiceLaunch;
+    const running = voice && view.enabled && voice.serverId === server.id && voice.process === this.process && voice.process.pid !== undefined ? voice : null;
+    return { ...view, live: running ? { port: running.port, address: running.address, state: running.state, detail: running.detail } : null };
+  }
+
   /** Mods change the world's files, so they follow the same rule as snapshots: stopped, and owned by this PC. */
   private async requireEditableServer(repair?: (server: SavedServer) => Promise<void>): Promise<SavedServer> {
     const server = this.activeServer();
@@ -6870,7 +7001,7 @@ export class SeedHostApplication {
         await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
           for (let next = queue.shift(); next; next = queue.shift()) {
             const [key, mod] = next;
-            try { const version = await client.updateFor(mod.projectId, mod.versionId, { loader: target.loader!, gameVersion: target.gameVersion! }); updates.set(key, version && { id: version.id, versionNumber: version.versionNumber }); }
+            try { const version = await client.updateFor(mod.projectId, mod.versionId, { loader: target.loader!, gameVersion: target.gameVersion! }, await updateLimit(client, mod.projectId, wanted.values())); updates.set(key, version && { id: version.id, versionNumber: version.versionNumber }); }
             catch (e) { if ((e as { code?: unknown })?.code !== 'ENOENT') failure ??= String((e as Error).message).slice(0, 200); }
           }
         }));
@@ -6974,7 +7105,7 @@ export class SeedHostApplication {
       if (!found) throw new Error(`${input.name} isn’t on Modrinth, so it can’t be updated here. Replace the file by hand.`);
       projectId = found.projectId; versionId = found.id; from = found.versionNumber;
     }
-    const latest = await client.updateFor(projectId, versionId, target);
+    const latest = await client.updateFor(projectId, versionId, target, await updateLimit(client, projectId, index.mods.map(mod => mod.source)));
     if (!latest) return { updated: false, from, to: from, title: record?.source.title ?? input.name };
     // Every copy of this project (server and client side) moves together, or the installer would see a version conflict.
     const affected = index.mods.filter(mod => mod.source.projectId === projectId);

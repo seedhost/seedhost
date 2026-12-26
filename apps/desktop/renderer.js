@@ -84,7 +84,7 @@
     exportClientMrpack: 'Exporting Modrinth .mrpack for friends…', previewServerUpgrade: 'Checking mod compatibility for upgrade…',
     upgradeServer: 'Switching version: backup, mods, then a test start… this can take a few minutes.', listUpgradeVersions: 'Loading Minecraft versions…',
     previewOptimize: 'Checking this PC and the server…', optimizeServer: 'Optimizing: backup, measure, tune, test start… this can take a few minutes.', undoOptimize: 'Undoing Optimize…',
-    renameServer: 'Renaming the server…', setServerIcon: 'Saving server photo…', setWindowTheme: 'Updating theme…', setBedrock: 'Changing Bedrock players…', leaveGroup: 'Leaving the group…',
+    renameServer: 'Renaming the server…', setServerIcon: 'Saving server photo…', setWindowTheme: 'Updating theme…', setBedrock: 'Changing Bedrock players…', setServerExtra: 'Changing mods…', leaveGroup: 'Leaving the group…',
     resetWorld: 'Backing up and resetting the world…', 'resetWorld: backing up the world': 'Saving a backup before resetting the world…', 'resetWorld: removing old world': 'Replacing the world map…',
     setGroupMembersCanReset: 'Saving group world-reset setting…',
     moveServerFiles: 'Moving this server’s files and backups…',
@@ -226,7 +226,7 @@
     moveServerFiles: 'Couldn’t move this server’s files',
     disbandGroup: 'Couldn’t disband the group', checkRelay: 'Couldn’t check the always-on PC',
     recoverStuckHosting: 'Couldn’t recover the shared world', withdrawDirectHandoff: 'Couldn’t withdraw the hand-off',
-    renameServer: 'Couldn’t rename the server', setServerIcon: 'Couldn’t save server photo', setBedrock: 'Couldn’t change Bedrock players',
+    renameServer: 'Couldn’t rename the server', setServerIcon: 'Couldn’t save server photo', setBedrock: 'Couldn’t change Bedrock players', setServerExtra: 'Couldn’t change that setting',
     resetWorld: 'Couldn’t reset the world', setGroupMembersCanReset: 'Couldn’t update the world-reset setting',
   };
   // Stop is the one action that both stops the process and hands the world to the always-on PC. When the hand-off
