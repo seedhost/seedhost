@@ -363,7 +363,7 @@ test('the real refresh() path refetches evidence across a group-world switch and
   let evidenceB={serverId:id32('b'),groupFingerprint:'f'.repeat(64),admission:{stopped:true,revision:revision()},remote:{custody:null,observation:{owner:'peer'.padEnd(64,'a'),state:'hosting',...revision()}}};
   const calls=[];
   const evidenceA={serverId:id32('a'),groupFingerprint:'f'.repeat(64),admission:{stopped:true,revision:revision()},remote:{custody:null,observation:{owner:meFp,state:'stopped',...revision()}}};
-  const ctx={state:null,isBusy:()=>false,isStopped:()=>true,$:get,bridgeReady:true,refreshInFlight:null,publicStatus:null,errorKind:null,friendCheckedAt:Date.now(),
+  const ctx={state:null,isBusy:()=>false,isStopped:()=>true,$:get,bridgeReady:true,refreshInFlight:null,handoffWaiting:false,publicStatus:null,errorKind:null,friendCheckedAt:Date.now(),
     CustomEvent:class{constructor(type,init){this.type=type;this.detail=init?.detail;}},
     render(){},refreshFriends(){},syncPublicContext(){return selected?.id??'';},refreshPublicAddress(){},runAction:async()=>false,
     window:{seedhost:{call:async method=>{calls.push({method,id:selected.id});
