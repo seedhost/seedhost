@@ -3,13 +3,18 @@ import { AGENT_CHECK_IN_MS, AGENT_OVER_LIMIT_HELP, agentLogRefusal, createOnceAg
 import type { PlayitApi } from './bedrock-tunnel.js';
 
 /*
- * A plain UDP tunnel on an approved playit agent, forwarding to one port on this PC's loopback. Rust servers and Simple
+ * A UDP tunnel on an approved playit agent, forwarding to one port on this PC's loopback. Rust servers and Simple
  * Voice Chat use it. A tunnel is found again by its exact name on that agent, so there is never a second one.
+ * playit refuses an untyped tunnel without a description (TunnelTypeRequiresDescription), which only its
+ * /v1/tunnels/create takes. The request below is the one playit.gg's own "new tunnel" page sends.
  */
 
 export interface UdpEndpoint { address: string; port: number }
-/** What a kind of tunnel is called: `prefix` starts every tunnel name, `label` is what messages call the address. */
-export interface UdpTunnelKind { prefix: string; label: string }
+/**
+ * A kind of tunnel: `prefix` starts every tunnel name, `label` is what messages call the address. `type` is playit's own
+ * name for the software; without one, `description` tells playit what the tunnel is for.
+ */
+export type UdpTunnelKind = { prefix: string; label: string } & ({ type: string } | { description: string });
 
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
 const EDGE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,6}(?:ply\.gg|joinmc\.link)$/;
@@ -74,11 +79,13 @@ export async function ensureUdpTunnel(api: PlayitApi, key: string, kind: UdpTunn
   let tunnel = tunnels[0];
   if (!tunnel) {
     const request = {
-      name, tunnel_type: null, port_type: 'udp', port_count: 1,
-      origin: { type: 'agent', data: { agent_id: agentId, local_ip: '127.0.0.1', local_port: localPort } }, enabled: true,
-      alloc: { type: 'region', details: { region: 'global' } }, firewall_id: null, proxy_protocol: null,
+      name, enabled: true,
+      protocol: 'type' in kind ? { type: 'tunnel-type', details: kind.type }
+        : { type: 'raw-ports', details: { port_type: 'udp', port_count: 1, software_description: kind.description } },
+      origin: { type: 'agent', data: { agent_id: agentId, config: { fields: [{ name: 'local_ip', value: '127.0.0.1' }, { name: 'local_port', value: String(localPort) }] } } },
+      endpoint: { type: 'region', details: { region: 'global', port: null } },
     };
-    const created = await createOnceAgentCheckedIn(() => api(key, '/tunnels/create', request), {
+    const created = await createOnceAgentCheckedIn(() => api(key, '/v1/tunnels/create', request), {
       waitMs: options.agentReadyMs ?? AGENT_CHECK_IN_MS,
       pollMs: options.pollMs ?? 1500,
       refusal: options.agentLogPath ? () => agentLogRefusal(options.agentLogPath!, AGENT_OVER_LIMIT_HELP) : undefined,

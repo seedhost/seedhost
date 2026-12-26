@@ -18,7 +18,7 @@ import type { UdpEndpoint, UdpTunnelKind } from './udp-tunnel.js';
 
 export const VOICE_CHAT_PROJECT = '9eGKb6K1';
 export const DEFAULT_VOICE_PORT = 24454;
-export const VOICE_TUNNEL: UdpTunnelKind = { prefix: 'Seed Hosting Voice ', label: 'voice chat' };
+export const VOICE_TUNNEL: UdpTunnelKind = { prefix: 'Seed Hosting Voice ', label: 'voice chat', type: 'mc-simple-voice-chat' };
 export const VOICE_FILE = 'seedhost-voice.json';
 const CONFIG_NAME = 'voicechat-server.properties';
 const MAX_CONFIG = 256 * 1024;

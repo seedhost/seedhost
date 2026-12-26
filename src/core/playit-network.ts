@@ -1,12 +1,14 @@
 import {Resolver, lookup, resolveSrv} from 'node:dns/promises';
 import {connect, isIPv4} from 'node:net';
-const allowed = new Set(['/v1/agents/rundata','/v1/tunnels/list','/tunnels/create','/tunnels/update','/tunnels/delete']);
+const allowed = new Set(['/v1/agents/rundata','/v1/tunnels/list','/v1/tunnels/create','/tunnels/create','/tunnels/update','/tunnels/delete']);
 export class PlayitApiRefusal extends Error { readonly definitiveRefusal = true; constructor(message:string, readonly code?:string) {super(message);} }
 /** Plain-English explanations for the definitive refusals a normal user can actually hit. */
 const REFUSAL_HELP:Record<string,string>={
   RequiresVerifiedAccount:'playit needs you to verify your playit.gg account (check your email) before it creates more addresses.',
   RequiresPlayitPremium:'Your playit.gg plan does not allow another address. Remove an unused tunnel at playit.gg, or upgrade your plan.',
   AgentOverLimit:'Your playit.gg account has reached its limit. Remove an unused tunnel at playit.gg and try again.',
+  AccountTunnelLimitReached:'Your playit.gg account has reached its tunnel limit. Delete a tunnel you no longer use at playit.gg and try again.',
+  AccountHasFlaggedTunnel:'One of the tunnels in your playit.gg account needs a new description. Update it at playit.gg and try again.',
   AgentVersionTooOld:'playit hasn’t confirmed this playit agent yet (it checks in a few seconds after it starts). Wait a minute and try again.',
   AgentNotFound:'playit no longer knows this PC’s approval. Approve this PC again.',
 };

@@ -4,11 +4,11 @@ import path from 'node:path';
 import { createSocket } from 'node:dgram';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { chooseVoicePort, ownVoiceHost, parseVoiceSettings, pingVoiceChat, readVoiceSettings, saveVoiceSettings, voiceConfigFile, withVoiceSettings } from '../dist/src/core/voice-chat.js';
+import { VOICE_TUNNEL, chooseVoicePort, ownVoiceHost, parseVoiceSettings, pingVoiceChat, readVoiceSettings, saveVoiceSettings, voiceConfigFile, withVoiceSettings } from '../dist/src/core/voice-chat.js';
 import { ensureUdpTunnel, removeUdpTunnels } from '../dist/src/core/udp-tunnel.js';
 
 const AGENT = '9f1b0f18-1f2e-4a5c-9a1f-3f0c8f0d77aa', KEY = 'c'.repeat(64);
-const KIND = { prefix: 'Seed Hosting Voice ', label: 'voice chat' };
+const KIND = VOICE_TUNNEL;
 async function folder(t) {
   const root = await mkdtemp(path.join(process.env.TMPDIR, 'seedhost-voice-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -70,10 +70,13 @@ test('one voice tunnel per name: created once, re-pointed in place, and removed 
   const api = async (_key, route, payload) => {
     routes.push(route);
     if (route === '/v1/tunnels/list') return { tunnels };
-    if (route === '/tunnels/create') {
-      assert.equal(payload.port_type, 'udp');
-      tunnels.push({ id: '22222222-2222-4222-8222-222222222222', name: payload.name, tunnel_type: null, port_type: 'udp', connect_addresses: [{ value: { address: 'voice.at.ply.gg:41234' } }],
-        origin: { details: { agent_id: AGENT, config_data: { fields: [{ name: 'local_ip', value: '127.0.0.1' }, { name: 'local_port', value: String(payload.origin.data.local_port) }] } } } });
+    if (route === '/v1/tunnels/create') {
+      // Exactly what playit.gg's own "new tunnel" page sends for Simple Voice Chat.
+      assert.deepEqual(payload, { name: 'Seed Hosting Voice w1', enabled: true, protocol: { type: 'tunnel-type', details: 'mc-simple-voice-chat' },
+        origin: { type: 'agent', data: { agent_id: AGENT, config: { fields: [{ name: 'local_ip', value: '127.0.0.1' }, { name: 'local_port', value: '24454' }] } } },
+        endpoint: { type: 'region', details: { region: 'global', port: null } } });
+      tunnels.push({ id: '22222222-2222-4222-8222-222222222222', name: payload.name, tunnel_type: payload.protocol.details, port_type: 'udp', connect_addresses: [{ value: { address: 'voice.at.ply.gg:41234' } }],
+        origin: { details: { agent_id: AGENT, config_data: { fields: structuredClone(payload.origin.data.config.fields) } } } });
       return { id: '22222222-2222-4222-8222-222222222222' };
     }
     if (route === '/tunnels/update') { tunnels.find((t) => t.id === payload.tunnel_id).origin.details.config_data.fields[1].value = String(payload.local_port); return {}; }
@@ -84,7 +87,7 @@ test('one voice tunnel per name: created once, re-pointed in place, and removed 
   const first = await ensureUdpTunnel(api, KEY, KIND, options);
   assert.deepEqual(first.endpoint, { address: 'voice.at.ply.gg', port: 41234 });
   assert.deepEqual(await ensureUdpTunnel(api, KEY, KIND, { ...options, localPort: 24455 }), first, 'the public address stays');
-  assert.equal(routes.filter((r) => r === '/tunnels/create').length, 1);
+  assert.equal(routes.filter((r) => r === '/v1/tunnels/create').length, 1);
   await assert.rejects(ensureUdpTunnel(api, KEY, KIND, { ...options, name: 'Something else' }), /Invalid voice chat tunnel request/);
   assert.equal(await removeUdpTunnels(api, KEY, KIND, { agentId: AGENT, name: options.name, pollMs: 1 }), 1);
   assert.equal(tunnels.length, 1, 'the Minecraft tunnel is still there');

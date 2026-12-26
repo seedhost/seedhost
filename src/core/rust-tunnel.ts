@@ -8,7 +8,7 @@ import { ensureUdpTunnel, removeUdpTunnels, udpEndpoint, type UdpEndpoint, type 
 
 export type RustEndpoint = UdpEndpoint;
 export type RustTunnelOptions = UdpTunnelOptions;
-const RUST: UdpTunnelKind = { prefix: 'Seed Hosting Rust ', label: 'Rust UDP' };
+const RUST: UdpTunnelKind = { prefix: 'Seed Hosting Rust ', label: 'Rust UDP', description: 'Rust dedicated game server' };
 
 export function rustConnectCommand(endpoint: RustEndpoint): string {
   return `client.connect ${endpoint.address}:${endpoint.port}`;
