@@ -190,3 +190,20 @@ test('client-only nested jars inside a server mod are skipped on dedicated serve
   };
   assert.deepEqual(await check(t, { 'a-hybrid.jar': fabricMod(withClientNested), 'z-newer.jar': fabricMod(newerBundler) }, fabric264), []);
 });
+
+const { checkMods, readServerMods } = await import('../dist/src/core/mod-preflight.js');
+// Shapes taken from real packs (Cabricality, The Content SMP): Quilt's own mod file says what else a mod stands in for,
+// and when a need or a conflict doesn't count. Reading it like Fabric's added a second Fabric API, which Quilt refuses.
+test('a Quilt mod’s own rules are followed: what it provides, “unless”, players-only needs and bare versions', async (t) => {
+  const root = await mkdtemp(path.join(process.env.TMPDIR, 'sh-quilt-mods-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const add = async (id, loader) => writeFile(path.join(root, id + '.jar'), await jarBytes(root, { 'quilt.mod.json': JSON.stringify({ schema_version: 1, quilt_loader: { group: 'x', id, version: '1.0.0', ...loader } }) }));
+  await add('quilted_fabric_api', { version: '4.0.0-beta.30+0.77.0-1.19.2', provides: [{ id: 'fabric-api', version: '0.77.0' }, 'net.fabricmc:fabric'] });
+  await add('drawers', { depends: [{ id: 'fabric-api', versions: '>=0.70.0' }, 'fabric', { id: 'library', versions: '1.2.0' }] });
+  await add('library', { version: '1.4.0' });
+  await add('mischief', { depends: [{ id: 'requiem', unless: 'requiem-lite' }, { id: 'satin', environment: 'client' }] });
+  await add('drawing', { breaks: [{ id: 'library', unless: 'indium' }] });
+  const context = { platform: 'quilt', gameVersion: '1.19.2', loaderVersion: '0.25.0', javaMajor: 17 };
+  assert.deepEqual(checkMods(context, await readServerMods(root)).map((issue) => issue.message), []);
+  await add('strict', { depends: [{ id: 'library', versions: '2.0.0' }, { id: 'absent' }] });
+  assert.deepEqual(checkMods(context, await readServerMods(root)).map((issue) => issue.kind).sort(), ['dependency-version', 'missing'], 'real problems are still found');
+});

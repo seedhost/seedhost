@@ -48,7 +48,7 @@ test('an unreachable recipient leaves the source fenced, and retrying the same o
     await assert.rejects(s.a.handoff(s.ib.fingerprint), /retry/i);
     const fenced = (await s.a.getState()).server!.ownership;
     assert.equal(fenced.state, 'offered');
-    await assert.rejects(s.a.startServer(true), /ownership/i);
+    await assert.rejects(s.a.startServer(true), /keeps it locked|isn’t on this PC/);
     await s.a.addPeer({ name: 'C', fingerprint: 'c'.repeat(64), host: '127.0.0.1', port: 1 });
     await assert.rejects(s.a.handoff('c'.repeat(64)), /pending.*another peer/i, 'a pending offer cannot be redirected');
     await connect(s);

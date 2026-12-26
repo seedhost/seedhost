@@ -140,7 +140,7 @@ test('failed adoption retains preparation evidence and fences possibly committed
   assert.equal(server.ownership.state, 'uncertain');
   const staging = (await readdir(f.root)).filter(x => x.startsWith('server-setup-'));
   assert.equal(staging.length, 1); assert.equal((await readdir(path.join(f.root, staging[0]))).length, 1);
-  await assert.rejects(f.app.startServer(true), /ownership/i);
+  await assert.rejects(f.app.startServer(true), /keeps it locked|isn’t on this PC/);
 });
 
 test('application creation locks preparation and adds a second server without disturbing the first', async t => {

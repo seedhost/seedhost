@@ -1,7 +1,7 @@
 import { constants, createWriteStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { lstat, mkdir, open, readdir, rm, statfs, type FileHandle } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rm, statfs, type FileHandle, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { crc32, createInflateRaw } from 'node:zlib';
 import { isUtf8 } from 'node:buffer';
@@ -335,11 +335,43 @@ const versionInName = (name: string) => /(?:^|[-_.])(1\.\d+(?:\.\d+)?|[2-9]\d\.\
 async function countJars(dir: string): Promise<number> {
   return (await entriesOf(dir)).filter(e => e.isFile() && /\.jar$/i.test(e.name)).length;
 }
+/** Version and build numbers compared number by number: 1.9.4 < 1.20.4-496 < 1.20.4-499. */
+function byVersion(a: string, b: string): number {
+  const parts = (v: string) => v.split(/[^0-9]+/).filter(Boolean).map(Number);
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d; }
+  return 0;
+}
 async function newestVersionFolder(dir: string): Promise<string | null> {
   const names = (await entriesOf(dir)).filter(e => e.isDirectory()).map(e => e.name);
-  if (!names.length) return null;
-  const parts = (v: string) => v.split(/[^0-9]+/).filter(Boolean).map(Number);
-  return names.sort((a, b) => { const x = parts(a), y = parts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d; } return 0; }).at(-1)!;
+  return names.sort(byVersion).at(-1) ?? null;
+}
+/** The jar the folder's own start script runs, when its scripts agree on one that is there. */
+async function scriptedJar(root: string, fileNames: string[], jars: string[]): Promise<string | null> {
+  const runnable = jars.filter(name => !/installer|-shim\.jar$/i.test(name)).sort((a, b) => b.length - a.length);
+  const launched = new Set<string>(), mentioned = new Set<string>();
+  for (const script of fileNames.filter(name => /\.(?:bat|cmd|sh|ps1|command)$/i.test(name)).slice(0, 20)) {
+    const file = path.join(root, script);
+    if (((await lstat(file).catch(() => null))?.size ?? Infinity) > 64 * 1024) continue;
+    for (const raw of (await readFile(file, 'utf8').catch(() => '')).split(/\r?\n/)) {
+      const line = raw.trim().toLowerCase();
+      if (/^(?:@?rem\b|::|#)/.test(line)) continue;
+      const jar = runnable.find(name => new RegExp(`(?:^|[\\s"'=/\\\\])${name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[\\s"'])`).test(line));
+      if (jar) (/(?:^|\s)-jar\s/.test(line) ? launched : mentioned).add(jar);
+    }
+  }
+  const named = launched.size ? launched : mentioned;
+  return named.size === 1 ? [...named][0]! : null;
+}
+/** The server jars of a folder, the one it runs first: what its start script names, otherwise the newest version. */
+async function jarsInOrder(root: string, fileNames: string[]): Promise<{ jars: string[]; scripted: string | null }> {
+  const found = fileNames.filter(name => /\.jar$/i.test(name));
+  if (found.length < 2) return { jars: found, scripted: null };
+  const scripted = await scriptedJar(root, fileNames, found);
+  const versions = new Map<string, string>();
+  for (const name of found.slice(0, 40)) versions.set(name, versionInName(name) ?? await jarVersion(path.join(root, name)) ?? '');
+  const jars = found.sort((a, b) => byVersion(versions.get(b) ?? '', versions.get(a) ?? '') || byVersion(b, a));
+  return { jars: scripted ? [scripted, ...jars.filter(name => name !== scripted)] : jars, scripted };
 }
 /** NeoForge 20.4.x / 21.1.x run Minecraft 1.20.4 / 1.21.1; year-based releases (26.1.x.y) map to 26.1.x. */
 function neoforgeGame(version: string): string | null {
@@ -355,14 +387,14 @@ export async function detectServer(root: string, from: 'zip' | 'folder' = 'zip')
   const entries = await entriesOf(root);
   const fileNames = entries.filter(e => e.isFile()).map(e => e.name);
   const has = (name: string) => fileNames.some(f => f.toLowerCase() === name.toLowerCase());
-  const jars = fileNames.filter(name => /\.jar$/i.test(name));
+  const { jars, scripted } = await jarsInOrder(root, fileNames);
   const argsFile = process.platform === 'win32' ? 'win_args.txt' : 'unix_args.txt';
   const mods = await countJars(path.join(root, 'mods')), plugins = await countJars(path.join(root, 'plugins'));
   const vanillaJar = jars.find(name => /^server\.jar$/i.test(name)) ?? jars.find(name => /^minecraft_server[._].+\.jar$/i.test(name));
   const vanillaVersion = async () => {
     if (vanillaJar) { const v = await jarVersion(path.join(root, vanillaJar)) ?? versionInName(vanillaJar); if (v) return v; }
     for (const dir of [path.join(root, '.fabric', 'server'), path.join(root, 'versions'), path.join(root, 'libraries', 'net', 'minecraft', 'server')]) {
-      for (const entry of await entriesOf(dir)) {
+      for (const entry of (await entriesOf(dir)).sort((a, b) => byVersion(b.name, a.name))) {
         const v = (GAME_VERSION.test(entry.name) ? entry.name : null) ?? versionInName(entry.name) ?? (/^(\d+\.\d+(?:\.\d+)?)-server\.jar$/.exec(entry.name)?.[1] ?? null);
         if (v) return v;
       }
@@ -383,30 +415,32 @@ export async function detectServer(root: string, from: 'zip' | 'folder' = 'zip')
       return { loader, gameVersion: game(version), args: [`@${relative}`, 'nogui'], mods };
     }
   }
+  // A start script says which of several servers the folder runs.
+  const pick = (match: (name: string) => boolean) => scripted ? [scripted].find(match) : jars.find(match);
   // Older Forge (1.16 and earlier): forge-<mc>-<forge>.jar runs directly.
-  const legacyForge = jars.find(name => /^forge-\d+\.\d+(?:\.\d+)?-[\w.]+?(?:-universal)?\.jar$/i.test(name) && !/installer/i.test(name));
+  const legacyForge = pick(name => /^forge-\d+\.\d+(?:\.\d+)?-[\w.]+?(?:-universal)?\.jar$/i.test(name) && !/installer/i.test(name));
   if (legacyForge) return { loader: 'forge', gameVersion: versionInName(legacyForge) ?? await vanillaVersion(), args: ['-jar', legacyForge, 'nogui'], mods };
 
-  const fabricSingle = jars.find(name => /^fabric-server-mc\..+\.jar$/i.test(name));
+  const fabricSingle = pick(name => /^fabric-server-mc\..+\.jar$/i.test(name));
   if (fabricSingle) return { loader: 'fabric', gameVersion: /^fabric-server-mc\.([^-]+)-/i.exec(fabricSingle)?.[1] ?? await vanillaVersion(), args: ['-jar', fabricSingle, 'nogui'], mods };
-  const fabric = jars.find(name => /^fabric-server-launch(?:er)?\.jar$/i.test(name));
+  const fabric = pick(name => /^fabric-server-launch(?:er)?\.jar$/i.test(name));
   if (fabric) return { loader: 'fabric', gameVersion: await vanillaVersion(), args: ['-jar', fabric, 'nogui'], mods };
-  const quilt = jars.find(name => /^quilt-server-launch(?:er)?\.jar$/i.test(name));
+  const quilt = pick(name => /^quilt-server-launch(?:er)?\.jar$/i.test(name));
   if (quilt) return { loader: 'quilt', gameVersion: await vanillaVersion(), args: ['-jar', quilt, 'nogui'], mods };
 
   for (const loader of ['purpur', 'paper'] as const) {
-    const jar = jars.find(name => new RegExp(`^${loader}(?:-.+)?\\.jar$`, 'i').test(name));
+    const jar = pick(name => new RegExp(`^${loader}(?:-.+)?\\.jar$`, 'i').test(name));
     if (jar) return { loader, gameVersion: await jarVersion(path.join(root, jar)) ?? versionInName(jar), args: ['-jar', jar, 'nogui'], mods: plugins };
   }
-  const bukkitLike = jars.find(name => /^(?:spigot|craftbukkit|folia|pufferfish|leaves)(?:-.+)?\.jar$/i.test(name));
+  const bukkitLike = pick(name => /^(?:spigot|craftbukkit|folia|pufferfish|leaves)(?:-.+)?\.jar$/i.test(name));
   if (bukkitLike) return { loader: 'paper', gameVersion: await jarVersion(path.join(root, bukkitLike)) ?? versionInName(bukkitLike), args: ['-jar', bukkitLike, 'nogui'], mods: plugins };
 
-  // A server jar under any other name: the usual server.jar, or the only jar there is.
-  const renamed = vanillaJar ?? (jars.length === 1 && !/installer/i.test(jars[0]!) && await jarVersion(path.join(root, jars[0]!)) ? jars[0] : undefined);
+  // A server jar under any other name: the one the start script runs, the usual server.jar, or the only jar there is.
+  const renamed = (scripted && await jarVersion(path.join(root, scripted)) ? scripted : undefined) ?? vanillaJar ?? (jars.length === 1 && !/installer/i.test(jars[0]!) && await jarVersion(path.join(root, jars[0]!)) ? jars[0] : undefined);
   if (renamed) {
     const platform = await pluginPlatform(path.join(root, renamed));
     if (platform) return { loader: platform, gameVersion: await jarVersion(path.join(root, renamed)) ?? versionInName(renamed) ?? await vanillaVersion(), args: ['-jar', renamed, 'nogui'], mods: plugins };
-    if (!vanillaJar) return { loader: 'vanilla', gameVersion: await jarVersion(path.join(root, renamed)), args: ['-jar', renamed, 'nogui'], mods: 0 };
+    if (renamed !== vanillaJar) return { loader: 'vanilla', gameVersion: await jarVersion(path.join(root, renamed)), args: ['-jar', renamed, 'nogui'], mods: 0 };
   }
   if (vanillaJar) return { loader: 'vanilla', gameVersion: await vanillaVersion(), args: ['-jar', vanillaJar, 'nogui'], mods: 0 };
 

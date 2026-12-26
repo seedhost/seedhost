@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
 PackageIdentifier: SeedHost.SeedHost
-PackageVersion: 1.0.0
+PackageVersion: 1.1.5
 PackageLocale: en-US
 Publisher: SeedHost
 PublisherUrl: https://seedhost.org
@@ -25,6 +25,6 @@ Tags:
 - co-op
 - mods
 - gaming
-ReleaseNotesUrl: https://github.com/seedhost/seedhost/releases/tag/v1.0.0
+ReleaseNotesUrl: https://github.com/seedhost/seedhost/releases/tag/v1.1.5
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0

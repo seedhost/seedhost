@@ -110,6 +110,7 @@
         <p id="profile-password-help" class="field-help">Leave blank to keep current password. New passwords are 12–128 characters.</p>
         <label for="profile-confirm-password">Confirm new password</label><input id="profile-confirm-password" type="password" minlength="12" maxlength="128" autocomplete="new-password">
         <button id="profile-save" type="submit" class="button button-primary">Save account changes</button>
+        <button id="profile-recovery" type="button" class="text-button" data-hint="Gets you back in if you forget your password. A new code replaces the last one.">Get a recovery code</button>
       </form>
       <p id="account-profile-feedback" class="field-help" role="status" aria-live="polite"></p>
     </section>
@@ -123,15 +124,23 @@
       <p id="account-unavailable" class="field-help" role="status" hidden></p>
       <label for="account-username">Username</label><input id="account-username" type="text" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}" autocomplete="username" spellcheck="false" required autofocus aria-describedby="account-username-help">
       <p id="account-username-help" class="field-help">3–24 letters, numbers, or underscores.</p>
+      <div id="account-code-field" hidden><label for="account-code">Recovery code</label><input id="account-code" type="text" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
       <label for="account-password">Password</label><input id="account-password" type="password" minlength="4" maxlength="128" pattern="[^\p{Cc}]*" autocomplete="new-password" required aria-describedby="account-password-help">
-      <p id="account-password-help" class="field-help">New passwords: 12–128 characters, no control characters. Short passwords are weak.</p>
+      <p id="account-password-help" class="field-help">New passwords: 12–128 characters, no control characters. Short passwords are weak. A forgotten password can’t be reset without your recovery code, which you get next.</p>
       <p id="account-error" class="field-error" role="alert" hidden></p>
       <button id="account-submit" type="submit" class="button button-primary button-large">Sign up</button>
       <div class="account-footer">
         <div><span id="account-question">Already have an account?</span> <button id="account-mode" type="button" class="text-button">Log in</button></div>
+        <button id="account-forgot" type="button" class="text-button" hidden>Forgot password?</button>
         <button id="account-offline" type="button" class="text-button">Use offline for now</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="account-recovery" class="account-dialog" aria-labelledby="account-recovery-title">
+    <h1 id="account-recovery-title">Save your recovery code</h1>
+    <p>It’s the only way back in if you forget your password. Keep it outside this PC, like in a password manager.</p>
+    <p id="account-recovery-code" class="recovery-code" tabindex="0"></p>
+    <div class="recovery-actions"><button id="account-recovery-copy" type="button" class="button">Copy</button><button id="account-recovery-done" type="button" class="button button-primary">I saved it</button></div>
   </dialog>
   <!-- Shared icon sprite. -->
   <svg class="sprite" aria-hidden="true" focusable="false">

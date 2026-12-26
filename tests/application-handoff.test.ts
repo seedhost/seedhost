@@ -29,7 +29,7 @@ test('two application instances replicate without authority, then explicitly han
     assert.equal(sb.server.profile.executable,'','never inherit the sender executable path');
     assert.equal(sb.server.snapshotId,sa.server.snapshotId);
     assert.equal(await readFile(path.join(sb.server.serverDir,'world.bin'),'utf8'),'stopped edits');
-    await assert.rejects(a.startServer(true),/ownership/i);assert.equal(approvals,1);
+    await assert.rejects(a.startServer(true),/keeps it locked|isn’t on this PC/);assert.equal(approvals,1);
     await b.saveProfile({executable:process.execPath,args:[path.resolve('tools/fake-java-server.mjs')]});
     await b.startServer(true);await assert.rejects(b.handoff(ia.fingerprint),/stop/i);await b.stopServer();
     await writeFile(path.join(sb.server.serverDir,'world.bin'),'B revision');

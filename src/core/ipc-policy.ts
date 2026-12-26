@@ -5,12 +5,12 @@ import { isValidEndpointHost } from './endpoints.js';
 import { validTimeout, isServerId, MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS } from './saved-state.js';
 import { isModKind, isModName } from './mods.js';
 import { isGameVersion, isModLoader, isProjectKey, validateModCategory, validateModEnvironment, validateModSort } from './modrinth.js';
-import { accountPassword, accountSignInPassword, accountUsername } from './accounts.js';
+import { accountPassword, accountRecoveryCode, accountSignInPassword, accountUsername } from './accounts.js';
 import { MAX_PROFILE_BATCH, MAX_PROFILE_PHOTO_BYTES, profileBio, profileColor } from './account-profile.js';
 import { validateOnboarding } from './onboarding.js';
 import { NOTIFY_DESTINATIONS, NOTIFY_KINDS } from './notify-kinds.js';
 import { validateSimpleProfileInput } from './java-arguments.js';
-import { SUPPORTED_SERVER_LOADERS, type ServerLoader } from './server-setup.js';
+import { isServerLoader, SUPPORTED_SERVER_LOADERS, type ServerLoader } from './server-setup.js';
 import { MIN_BACKUP_RETENTION, MAX_BACKUP_RETENTION } from './hosting-prefs.js';
 import { isCrashReportFilename } from './crash-reports.js';
 import { isMinecraftPlayerName, isOperatorPlayerAction } from './player-admin.js';
@@ -23,7 +23,7 @@ const NO_PAYLOAD=new Set(['pendingGroupInvite','notifySettings','updateAllMods',
   'premiumStatus','premiumPortal','premiumResume','agentHelperState','agentHelperReset',
   // Window chrome acts only on the trusted app window.
   'getWindowState','windowMinimize','windowToggleMaximize','windowToggleFullscreen','windowClose','quitApp','dataLocationInfo','relocateDataLocation','updateStatus','updateCheck','updateDownload','updateInstall']);
-const METHODS=new Set(['createGroupInvite','dismissGroupInvite','parseGroupInvite','acceptGroupInviteLink','cancelDisband','dismissDisbandNotice','notify','saveNotifySettings','resetWorld','setGroupMembersCanReset','deleteSnapshot','scanStorage','freeUpSpace','dataLocationInfo','relocateDataLocation','chooseServerImport','chooseServerZip','importServerZip','chooseServerFolder','importServerFolder','clearConsole','getPlayerHead','setWindowTheme','checkHostingGroups','accountFriendPresence','friendAlerts','saveAppHostingPrefs','saveServerHostingPrefs','pickBackupMirrorDir','mirrorLatestBackup','pinSnapshot','listCrashReports','readCrashReport','manageOperator','probeTickHealth','searchModpacks','createServerFromMrpack','previewServerUpgrade','listUpgradeVersions','upgradeServer','previewOptimize','optimizeServer','undoOptimize','forceStopServer','respondIncomingHandoff','openServerFolder','getHostingControlRoute','setHostingControlRoute','setGroupMemberInvites','updateMod','claimPendingGroup','startGroup','recoverStuckHosting','withdrawDirectHandoff','groupHostStats','groupHostConsole','groupConsoleCommand','getServerPerformance',...DASHBOARD_METHODS,...NO_PAYLOAD,'leaveGroup','disbandGroup','renameServer','setServerIcon','setBedrock','publicAddressStatus','publicAddressEnable','publicAddressDisable','publicAddressReapprove','publicAddressOpenApproval','publicAddressReplace','oldAddressRemove','oldAddressKeep','accountUpdateProfile','accountProfiles','accountProfileSave','accountProfilePhoto','accountRegister','accountLogin','accountSend','accountAccept','accountDecline','accountFriendSend','accountFriendAccept','accountFriendDecline','accountFriendRemove','removeFriend','saveProfile','sendCommand','saveSettings','addPeer','sendSnapshot','handoff','recoverStopped','groupRecoveryStatus','saveRelay','addMods','removeMod','searchMods','installMod','saveModTarget','openModPage','previewInvite','joinWithInvite','saveOnboarding','restoreSnapshot','createServer','configureSimpleProfile','saveGameGateway','openSetupLink','openIssueReport','selectServer','deleteServer','alwaysOnEnable','pairAlwaysOn','setupFabricMods','searchSetupMods','sharedInstallLocation','serverMoveInfo','pickServerLocation','moveServerFiles','keepOnlineStatus','keepOnlineSet','keepOnlineApprove','keepOnlineSetUpAddress',
+const METHODS=new Set(['createGroupInvite','dismissGroupInvite','parseGroupInvite','acceptGroupInviteLink','cancelDisband','dismissDisbandNotice','dismissAppNotice','accountRecover','accountRecoveryCode','notify','saveNotifySettings','resetWorld','setGroupMembersCanReset','deleteSnapshot','scanStorage','freeUpSpace','dataLocationInfo','relocateDataLocation','chooseServerImport','chooseServerZip','importServerZip','chooseServerFolder','importServerFolder','clearConsole','getPlayerHead','setWindowTheme','checkHostingGroups','accountFriendPresence','friendAlerts','saveAppHostingPrefs','saveServerHostingPrefs','pickBackupMirrorDir','mirrorLatestBackup','pinSnapshot','listCrashReports','readCrashReport','manageOperator','probeTickHealth','searchModpacks','createServerFromMrpack','previewServerUpgrade','listUpgradeVersions','upgradeServer','previewOptimize','optimizeServer','undoOptimize','forceStopServer','respondIncomingHandoff','openServerFolder','getHostingControlRoute','setHostingControlRoute','setGroupMemberInvites','updateMod','claimPendingGroup','startGroup','recoverStuckHosting','withdrawDirectHandoff','groupHostStats','groupHostConsole','groupConsoleCommand','getServerPerformance',...DASHBOARD_METHODS,...NO_PAYLOAD,'leaveGroup','disbandGroup','renameServer','setServerIcon','setBedrock','publicAddressStatus','publicAddressEnable','publicAddressDisable','publicAddressReapprove','publicAddressOpenApproval','publicAddressReplace','oldAddressRemove','oldAddressKeep','accountUpdateProfile','accountProfiles','accountProfileSave','accountProfilePhoto','accountRegister','accountLogin','accountSend','accountAccept','accountDecline','accountFriendSend','accountFriendAccept','accountFriendDecline','accountFriendRemove','removeFriend','saveProfile','sendCommand','saveSettings','addPeer','sendSnapshot','handoff','recoverStopped','groupRecoveryStatus','saveRelay','addMods','removeMod','searchMods','installMod','saveModTarget','openModPage','previewInvite','joinWithInvite','saveOnboarding','restoreSnapshot','createServer','configureSimpleProfile','saveGameGateway','openSetupLink','openIssueReport','selectServer','deleteServer','alwaysOnEnable','pairAlwaysOn','setupFabricMods','searchSetupMods','sharedInstallLocation','serverMoveInfo','pickServerLocation','moveServerFiles','keepOnlineStatus','keepOnlineSet','keepOnlineApprove','keepOnlineSetUpAddress',
   // Rust dedicated server methods
   'createRustServer','updateRustServer','getRustInfo','updateRustConfig','setRustModFramework','wipeRustServer','listRustPlugins','pickInstallRustPlugin','installRustPluginSource','setRustPluginEnabled','removeRustPlugin','readRustPluginConfig','writeRustPluginConfig','reloadRustPlugin','rustPlayerList','rustAdminAction','rustPublicAddressStatus','rustPublicAddressEnable','rustPublicAddressDisable',
   // SeedHost Premium, Cloud Sync, and DeepSeek Agentic Helper methods
@@ -88,6 +88,12 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
     case 'accountLogin':
       if(Object.keys(p).sort().join(',')!=='password,username')throw new Error('Invalid account request');
       return {username:accountUsername(p.username),password:accountSignInPassword(p.password)};
+    case 'accountRecover':
+      if(Object.keys(p).sort().join(',')!=='code,password,username')throw new Error('Invalid account request');
+      return {username:accountUsername(p.username),code:accountRecoveryCode(p.code),password:accountPassword(p.password)};
+    case 'accountRecoveryCode':
+      if(Object.keys(p).join(',')!=='password')throw new Error('Invalid account request');
+      return {password:accountSignInPassword(p.password)};
     case 'accountUpdateProfile':
       if(Object.keys(p).sort().join(',')!==('newPassword' in p?'currentPassword,newPassword,username':'currentPassword,username'))throw new Error('Invalid account profile request');
       return {username:accountUsername(p.username),currentPassword:accountSignInPassword(p.currentPassword),...('newPassword' in p?{newPassword:accountPassword(p.newPassword)}:{})};
@@ -141,6 +147,9 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       return {id:p.id,fingerprint:p.fingerprint};
     case 'cancelDisband':
       if(Object.keys(p).join(',')!=='fingerprint'||!fingerprint(p.fingerprint))throw new Error('Invalid group');return {fingerprint:p.fingerprint};
+    case 'dismissAppNotice':
+      if(Object.keys(p).length!==1||typeof p.text!=='string'||!p.text||p.text.length>2000)throw new Error('Invalid notice');
+      return {text:p.text};
     case 'dismissDisbandNotice':
       if(Object.keys(p).join(',')!=='id'||typeof p.id!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.id))throw new Error('Invalid notice');return {id:p.id};
     case 'disbandGroup':
@@ -345,16 +354,16 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
     }
     case 'previewServerUpgrade':{
       const allowed=new Set(['id','targetGameVersion','targetLoader']);
-      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!isGameVersion(p.targetGameVersion)||('targetLoader' in p&&!(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(String(p.targetLoader))))throw new Error('Invalid server upgrade preview request');
+      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!isGameVersion(p.targetGameVersion)||('targetLoader' in p&&!isServerLoader(p.targetLoader)))throw new Error('Invalid server upgrade preview request');
       return {id:p.id,targetGameVersion:p.targetGameVersion,...('targetLoader' in p?{targetLoader:p.targetLoader as ServerLoader}:{})};
     }
     case 'listUpgradeVersions':{
-      if(Object.keys(p).some(k=>k!=='id'&&k!=='loader')||!isServerId(p.id)||('loader' in p&&!(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(String(p.loader))))throw new Error('Invalid version list request');
+      if(Object.keys(p).some(k=>k!=='id'&&k!=='loader')||!isServerId(p.id)||('loader' in p&&!isServerLoader(p.loader)))throw new Error('Invalid version list request');
       return {id:p.id,...('loader' in p?{loader:p.loader as ServerLoader}:{})};
     }
     case 'upgradeServer':{
       const allowed=new Set(['id','targetGameVersion','targetLoader','updateMods','allowOlder']);
-      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!isGameVersion(p.targetGameVersion)||typeof p.updateMods!=='boolean'||('allowOlder' in p&&p.allowOlder!==true)||('targetLoader' in p&&!(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(String(p.targetLoader))))throw new Error('Invalid server upgrade request');
+      if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.id)||!isGameVersion(p.targetGameVersion)||typeof p.updateMods!=='boolean'||('allowOlder' in p&&p.allowOlder!==true)||('targetLoader' in p&&!isServerLoader(p.targetLoader)))throw new Error('Invalid server upgrade request');
       return {id:p.id,targetGameVersion:p.targetGameVersion,updateMods:p.updateMods,...('targetLoader' in p?{targetLoader:p.targetLoader as ServerLoader}:{}),...(p.allowOlder===true?{allowOlder:true}:{})};
     }
     case 'previewOptimize':case 'optimizeServer':{

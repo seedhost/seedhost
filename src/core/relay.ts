@@ -72,6 +72,8 @@ export interface RelayOptions {
   hostSessionPingMs?: number;
   /** Silence cutoff for pong-capable host sessions before closing a dead socket (default 90 s). */
   hostSessionSilenceMs?: number;
+  /** How long one request to hand the world over waits for an answer; the asking PC asks again (default 90 s). */
+  yieldWaitMs?: number;
   /** Optional durable storage behind this relay's store (SeedHost Cloud): see RelayStorageTier. */
   storageTier?: RelayStorageTier;
 }
@@ -249,6 +251,7 @@ export class RelayNode {
   private readonly defaultName: string;
   private readonly vault?: IdentityVault;
   private readonly idleReleaseMs: number;
+  private readonly yieldWaitMs: number;
   private readonly hostSessionPingMs: number;
   private readonly hostSessionSilenceMs: number;
   private readonly storageTier?: RelayStorageTier;
@@ -256,6 +259,7 @@ export class RelayNode {
   constructor(readonly root: string, readonly identity: PeerIdentity, options: RelayOptions = {}) {
     this.keepRevisions = options.keepRevisions ?? 10;
     this.idleReleaseMs = options.idleReleaseMs ?? IDLE_RELEASE_MS;
+    this.yieldWaitMs = options.yieldWaitMs ?? 90_000;
     if (!Number.isSafeInteger(this.idleReleaseMs) || this.idleReleaseMs < 1 || this.idleReleaseMs > STUCK_HOST_TIMEOUT_MS) throw new RangeError('idleReleaseMs must be a positive whole number of milliseconds, at most the stuck-host window');
     if (!Number.isInteger(this.keepRevisions) || this.keepRevisions < 1) throw new RangeError('keepRevisions must be a positive integer');
     this.hostSessionPingMs = options.hostSessionPingMs !== undefined && Number.isSafeInteger(options.hostSessionPingMs) && options.hostSessionPingMs >= 20 ? options.hostSessionPingMs : DEFAULT_HOST_SESSION_PING_MS;
@@ -1296,7 +1300,7 @@ export class RelayNode {
     this.log(`${this.nameOf(source) ?? 'A member'} pressed Start: the always-on PC stops the world and hands it over.`);
     // Whoever asks (again) while the world is being handed over waits for that same hand-over.
     this.handingOver ??= this.onYield().finally(() => { this.handingOver = undefined; });
-    await Promise.race([this.handingOver, new Promise((_, reject) => setTimeout(() => reject(new Error('The always-on PC couldn’t hand the world over in time; try again')), 90_000).unref())]);
+    await Promise.race([this.handingOver, new Promise((_, reject) => setTimeout(() => reject(new Error('The always-on PC couldn’t hand the world over in time; try again')), this.yieldWaitMs).unref())]);
   }
 
   /** Operations that change custody or membership wait while the authority moves, and stop for good once it moved. */
