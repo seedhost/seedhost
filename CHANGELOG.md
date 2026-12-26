@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.7
+
+Stable release for Windows and Linux x64. Both portable builds are unsigned. This update adds voice chat and far terrain as one switch each, and tidies up the world and Premium pages. Everyone in a hosting group should update, including the PC that keeps the group online.
 
 - **Voice chat:** A new switch on Overview and in Server settings adds Simple Voice Chat and gives it a public address, so friends outside your network can hear each other. It also works for servers that already have the mod. Seed Hosting checks that the address answers and tells you if it doesn’t. In a hosting group the address stays the same whoever hosts. If a PC keeps your group online, update Seed Hosting there too.
 - **Far terrain:** Another switch adds Distant Horizons and its SeedGen add-on, for the server and for the client pack your friends get. Seed Hosting picks versions that work together: SeedGen 0.9.1 breaks with Distant Horizons 3.4 and newer, and mod updates now respect that.
@@ -13,6 +15,8 @@
 - **Mods tab:** Installed mods are now one row you open when you need it, so the Modrinth search stays in view.
 - **Mods for players:** When a mod your players get needs another mod, that one is now added for them too, even if Modrinth lists it as server-only. Before, friends’ games could refuse to start (Tectonic without Lithostitched, for example).
 - **Rust servers:** New public addresses work again. playit now wants to know what each address is for, and refused the old request.
+
+Backups are kept on the same PC as the world. Keep an independent copy of worlds that matter to you.
 
 ## 1.1.6
 
