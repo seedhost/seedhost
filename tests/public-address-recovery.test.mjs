@@ -97,7 +97,9 @@ test('a Rust world only ever gets its own kind of address, keeps it after a rest
   const f = await playit(t), r = world('r', 28015, 'running', { game: 'rust' });
   assert.equal((await f.on(r)).state, 'off'); assert.equal(f.tunnels.length, 0);
   f.noAddress = true; assert.equal((await f.manager.enableRust(r, 28015)).state, 'pending'); f.noAddress = false;
-  await sleep(20); const command = (await f.manager.refreshRust(r)).connectCommand; assert.match(command, /^client\.connect w0\.tun\.ply\.gg:40000$/);
+  // playit names the address a moment later; a slow PC may need more than one look.
+  let command = null; for (let i = 0; i < 100 && !command; i++) { await sleep(20); command = (await f.manager.refreshRust(r)).connectCommand; }
+  assert.match(command, /^client\.connect w0\.tun\.ply\.gg:40000$/);
   await f.manager.close(); f.open(); await f.manager.restore([r]);
   for (let i = 0; i < 40 && f.manager.rustStatus('r').state !== 'ready'; i++) await sleep(20);
   assert.equal(f.manager.rustStatus('r').connectCommand, command); assert.equal(f.tunnels.length, 1); assert.equal(f.tunnels[0].port_type, 'udp');

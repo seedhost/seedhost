@@ -1,12 +1,12 @@
 {
-    "version": "1.1.5",
+    "version": "1.1.6",
     "description": "Free, open-source desktop app for friends to take turns hosting a shared Minecraft Java server on their own PCs",
     "homepage": "https://seedhost.org",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/seedhost/seedhost/releases/download/v1.1.5/SeedHost-1.1.5-win32-x64.zip",
-            "hash": "be5f354de8809421f4aecfbfaa3c461030836f57bb2532a145a364ae676c9b1e"
+            "url": "https://github.com/seedhost/seedhost/releases/download/v1.1.6/SeedHost-1.1.6-win32-x64.zip",
+            "hash": "c62143bc57545d820e076138e39fa9574f7e675f2448a84123bc1228535470c6"
         }
     },
     "extract_dir": "SeedHost-win32-x64",
