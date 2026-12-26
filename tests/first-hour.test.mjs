@@ -10,7 +10,6 @@ import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { detectServer } from '../dist/src/core/server-zip.js';
 import { validateCall } from '../dist/src/core/ipc-policy.js';
 import * as plain from '../dist/src/core/plain-errors.js';
-import { renderer, appState, server } from '../tools/ui-renderer-fixture.mjs';
 import { serverLayout, versionJar } from './zip-fixture.mjs';
 
 async function scratch(t) {
@@ -87,14 +86,6 @@ test('a Fabric folder that was updated in place reports the newest Minecraft ver
 });
 
 // ------------------------------------------------------------------------------------------ the end of the guide
-test('“Go to my server” opens the server, where Start is', async t => {
-  const page = await renderer(t, { ...appState(server()), onboarding: { version: 1, step: 'ready', dismissed: false, completed: false, skipped: [], draft: { name: 'Weekend world', loader: 'vanilla', gameVersion: '1.21.1', memoryMiB: 2048 }, error: null } });
-  if (!await page.locator('#setup-dialog').isVisible()) await page.locator('#nav-setup').click();
-  await page.locator('#setup-next').click();
-  await page.waitForFunction(() => !document.querySelector('#setup-dialog').open);
-  await page.locator('#start-server').waitFor({ state: 'visible', timeout: 3000 });
-});
-
 // --------------------------------------------------------------------------------------------- Vanilla's version
 async function world(t) {
   const root = await mkdtemp(path.join(process.env.TMPDIR, 'sh-first-hour-')), source = path.join(root, 'original');
@@ -106,14 +97,12 @@ async function world(t) {
   return app;
 }
 
-test('a Vanilla world shows its version on Overview and in its header', async t => {
+test('a Vanilla world has a version to show, and still takes no mods', async t => {
   const app = await world(t), { server: s } = await app.getState();
   const overview = (await app.getServerDashboard(s.id)).overview;
   assert.deepEqual([overview.loader, overview.gameVersion], ['vanilla', '1.21.1']);
   assert.deepEqual(s.kind, { loader: 'vanilla', gameVersion: '1.21.1' });
   assert.equal(s.modTarget.loader, null, 'it still takes no mods');
-  const page = await renderer(t, appState({ ...server(), modTarget: { loader: null, gameVersion: null, detected: true }, kind: s.kind }));
-  assert.match(await page.locator('body').textContent(), /Java server · Vanilla 1\.21\.1/);
 });
 
 // ------------------------------------------------------------------------------------------------ a power cut

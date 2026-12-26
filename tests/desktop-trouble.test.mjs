@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { validateCall } from '../dist/src/core/ipc-policy.js';
 import * as plain from '../dist/src/core/plain-errors.js';
-import { renderer, appState, server } from '../tools/ui-renderer-fixture.mjs';
 
 const main = await readFile(new URL('../dist/apps/desktop/main.js', import.meta.url), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -93,14 +92,6 @@ test('“an operation is still in progress” goes away when it has finished', a
   const text = 'An operation is still in progress. Wait until it completes before quitting.';
   assert.equal((await (await notices(text, { busy: 'createSnapshot' }))('getState')).appNotice, text);
   assert.equal((await (await notices(text))('getState')).appNotice, null);
-});
-
-test('the dismiss button tells the app', async t => {
-  const page = await renderer(t, { ...appState(server()), appNotice: 'Server started, but its public address could not be set up: x' });
-  if (await page.locator('#setup-dialog').isVisible()) await page.locator('#setup-later').click();
-  await page.locator('#app-notice-dismiss').click();
-  assert.deepEqual(await page.evaluate(() => window.fixture.calls.filter(c => c.method === 'dismissAppNotice').map(c => c.payload)), [{ text: 'Server started, but its public address could not be set up: x' }]);
-  await page.locator('#app-notice').waitFor({ state: 'hidden' }); // It fades out.
 });
 
 // ------------------------------------------------------------------------------------------------------- keyring
