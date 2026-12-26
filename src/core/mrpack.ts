@@ -6,7 +6,7 @@ import { durableWriteFile, renameRetryingWindowsLock } from './atomic-fs.js';
 import { streamDownloadToFile } from './download-stream.js';
 import { readZip, writeZip, type ZipEntry } from './zip.js';
 import { validateRelativePath } from './paths.js';
-import { CLIENT_PACK_DIR, isModName, modsDirectory } from './mods.js';
+import { CLIENT_FILES_DIR, CLIENT_PACK_DIR, clientFiles, isModName, modsDirectory } from './mods.js';
 import { indexedMods, modTarget, readModIndex } from './mod-index.js';
 import { isGameVersion, isPluginLoader, ModrinthClient, type ModLoader } from './modrinth.js';
 import type { ServerLoader } from './server-setup.js';
@@ -56,6 +56,8 @@ export interface ParsedMrpack {
   clientOnlyFileCount: number;
   totalDownloadBytes: number;
   overrideEntries: Array<{ targetPath: string; data: Buffer }>;
+  /** `client-overrides/`: settings and packs for players only. */
+  clientOverrideEntries: Array<{ targetPath: string; data: Buffer }>;
 }
 
 export interface MrpackInspection {
@@ -90,6 +92,8 @@ function isReservedControlFile(relativePath: string): boolean {
     || lower === 'seedhost-bedrock.json'
     || lower === 'server.jar'
     || lower === 'fabric-server-launch.jar'
+    || lower === 'quilt-server-launch.jar'
+    || lower === 'quilt-server-launcher.properties'
     || lower === 'paper-server.jar'
     || lower === 'purpur-server.jar'
     || lower === 'libraries'
@@ -129,7 +133,7 @@ function detectLoaderFromDeps(deps: Record<string, unknown>): { loader: ServerLo
   if (typeof deps['fabric-loader'] === 'string' && deps['fabric-loader']) return { loader: 'fabric', loaderVersion: deps['fabric-loader'] };
   if (typeof deps['neoforge'] === 'string' && deps['neoforge']) return { loader: 'neoforge', loaderVersion: deps['neoforge'] };
   if (typeof deps['forge'] === 'string' && deps['forge']) return { loader: 'forge', loaderVersion: deps['forge'] };
-  if (typeof deps['quilt-loader'] === 'string' && deps['quilt-loader']) return { loader: 'fabric', loaderVersion: deps['quilt-loader'] };
+  if (typeof deps['quilt-loader'] === 'string' && deps['quilt-loader']) return { loader: 'quilt', loaderVersion: deps['quilt-loader'] };
   return { loader: 'vanilla', loaderVersion: null };
 }
 
@@ -202,7 +206,9 @@ export async function parseMrpackArchive(mrpackPath: string): Promise<ParsedMrpa
     }
   }
   const overrideEntries = [...overrideMap.entries()].map(([targetPath, data]) => ({ targetPath, data }));
-  return { name, versionId, summary, gameVersion, loader, loaderVersion, files, serverFileCount, clientOnlyFileCount, totalDownloadBytes, overrideEntries };
+  const clientOverrideEntries = entries.filter((entry) => entry.name.startsWith('client-overrides/') && entry.name !== 'client-overrides/')
+    .map((entry) => ({ targetPath: safePackRelativePath(entry.name.slice('client-overrides/'.length)), data: entry.data }));
+  return { name, versionId, summary, gameVersion, loader, loaderVersion, files, serverFileCount, clientOnlyFileCount, totalDownloadBytes, overrideEntries, clientOverrideEntries };
 }
 
 export async function inspectMrpack(mrpackPath: string): Promise<MrpackInspection> {
@@ -290,14 +296,14 @@ export async function populateServerDirFromMrpack(
   serverDir: string,
   options: { testOrigin?: string } = {},
 ): Promise<{ serverFiles: number; clientMods: number; overridesApplied: number }> {
-  const tasks: Array<{ entry: MrpackFileEntry; relativePath: string; destination: string; kind: 'server' | 'client' }> = [];
+  const tasks: Array<{ entry: MrpackFileEntry; relativePath: string; destination: string; kind: 'server' | 'client' | 'client-file' }> = [];
   for (const entry of parsed.files) {
     if (isReservedControlFile(entry.path)) continue;
     if (entry.env.server !== 'unsupported') {
       tasks.push({ entry, relativePath: entry.path, destination: path.join(serverDir, ...entry.path.split('/')), kind: 'server' });
-    } else if (entry.env.client !== 'unsupported' && entry.path.startsWith('mods/') && isModName(path.basename(entry.path))) {
-      const base = path.basename(entry.path);
-      tasks.push({ entry, relativePath: `${CLIENT_PACK_DIR}/${base}`, destination: path.join(serverDir, CLIENT_PACK_DIR, base), kind: 'client' });
+    } else if (entry.env.client !== 'unsupported') {
+      const relativePath = clientOnlyPath(entry.path);
+      tasks.push({ entry, relativePath, destination: path.join(serverDir, ...relativePath.split('/')), kind: relativePath.startsWith(CLIENT_PACK_DIR + '/') ? 'client' : 'client-file' });
     }
   }
 
@@ -331,10 +337,21 @@ export async function populateServerDirFromMrpack(
     await durableWriteFile(dest, override.data, { mode: 0o644, ensureDir: true, dirSync: false });
     overridesApplied++;
   }
+  for (const override of parsed.clientOverrideEntries) {
+    const relativePath = clientOnlyPath(override.targetPath);
+    await assertSafeDestinationPath(serverDir, relativePath);
+    await durableWriteFile(path.join(serverDir, ...relativePath.split('/')), override.data, { mode: 0o644, ensureDir: true, dirSync: false });
+  }
 
   const serverFiles = tasks.filter((t) => t.kind === 'server').length;
   const clientMods = tasks.filter((t) => t.kind === 'client').length;
   return { serverFiles, clientMods, overridesApplied };
+}
+
+/** Where a file only players need is kept: mods with the client mods, everything else beside them, as in their game folder. */
+function clientOnlyPath(relativePath: string): string {
+  const base = path.posix.basename(relativePath);
+  return relativePath === `mods/${base}` && isModName(base) ? `${CLIENT_PACK_DIR}/${base}` : `${CLIENT_FILES_DIR}/${relativePath}`;
 }
 
 async function fileHashes(filePath: string): Promise<{ sha1: string; sha512: string; size: number }> {
@@ -490,6 +507,8 @@ export async function exportClientMrpack(
       overrideMods++;
     }
   }
+
+  for (const file of await clientFiles(serverDir)) zipEntries.push({ name: `client-overrides/${file.name}`, file: file.path });
 
   const dependencies: Record<string, string> = { minecraft: gameVersion };
   if (loader === 'fabric') dependencies['fabric-loader'] = await clientPackFabricLoader(serverDir);

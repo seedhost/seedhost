@@ -49,7 +49,7 @@ test('an unanswered direct hand-off can be released only while its recipient is 
   assert.equal((await app.getState()).server.ownership.state, 'offered');
   // Nothing else could release it: this is exactly the dead end the withdraw exists for.
   await assert.rejects(app.recoverStopped(true), /Cannot recover/i);
-  await assert.rejects(app.startServer(true), /not safely held|Hosting blocked/i);
+  await assert.rejects(app.startServer(true), /hand-off .* is still waiting for an answer/);
   await assert.rejects(app.withdrawDirectHandoff(false), /Confirm/i);
 
   // The recipient comes online: a definitive "it is alive" answer wins, and no release is allowed.

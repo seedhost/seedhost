@@ -29,8 +29,12 @@ function parseNeoForgeVersion(raw: string): { gameVersion: string; unstable: boo
   return { gameVersion, unstable: Boolean(unstable) };
 }
 
-export type ServerLoader = 'vanilla' | 'fabric' | 'paper' | 'purpur' | 'neoforge' | 'forge';
+/** 'quilt' comes only from a modpack that is made for it; new servers offer the list below. */
+export type ServerLoader = 'vanilla' | 'fabric' | 'quilt' | 'paper' | 'purpur' | 'neoforge' | 'forge';
 export const SUPPORTED_SERVER_LOADERS: readonly ServerLoader[] = ['vanilla', 'fabric', 'paper', 'purpur', 'neoforge', 'forge'];
+
+/** Every type a server can already be, and so can stay when its version changes: the list above plus Quilt. */
+export const isServerLoader = (value: unknown): value is ServerLoader => value === 'quilt' || (SUPPORTED_SERVER_LOADERS as readonly unknown[]).includes(value);
 
 export interface CreateServerInput {
   name: string;
@@ -67,6 +71,12 @@ function object(value: unknown): JsonObject {
   return value as JsonObject;
 }
 const versionId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(value) && !value.includes('..');
+/** One manifest header, folded at 72 bytes as jar manifests require. */
+function manifestLine(name: string, value: string): string {
+  let line = `${name}: ${value}`; const lines: string[] = [];
+  while (line.length > 72) { lines.push(line.slice(0, 72)); line = ' ' + line.slice(72); }
+  return [...lines, line].join('\r\n') + '\r\n';
+}
 const isHash = (value: unknown, length: number): value is string => typeof value === 'string' && new RegExp(`^[a-f0-9]{${length}}$`).test(value);
 type Release = { id: string; url: string; sha1: string; test?: boolean };
 export interface ServerSetupOptions {
@@ -80,7 +90,7 @@ function validateCreateInput(input: CreateServerInput): void {
   object(input);
   if (Object.keys(input).sort().join(',') !== 'eulaAccepted,gameVersion,javaExecutable,loader,memoryMiB,name' ||
       typeof input.name !== 'string' || !input.name.trim() || input.name.length > 100 || /[\x00-\x1f\x7f<>:"/\\|?*]/.test(input.name) || /[ .]$/.test(input.name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(input.name) ||
-      !versionId(input.gameVersion) || !(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(input.loader) || !Number.isInteger(input.memoryMiB) || input.memoryMiB < 256 || input.memoryMiB > 1048576 || typeof input.eulaAccepted !== 'boolean') throw new Error('Invalid new-server input');
+      !versionId(input.gameVersion) || !isServerLoader(input.loader) || !Number.isInteger(input.memoryMiB) || input.memoryMiB < 256 || input.memoryMiB > 1048576 || typeof input.eulaAccepted !== 'boolean') throw new Error('Invalid new-server input');
   // An empty Java choice means "automatic": Seed Hosting finds or installs a matching official runtime.
   if (input.javaExecutable !== '') validateJavaExecutable(input.javaExecutable);
 }
@@ -336,7 +346,7 @@ export class ServerSetupClient {
    * pre-releases, release candidates and loader builds that are only published as betas.
    */
   async listLoaderVersions(loader: ServerLoader): Promise<Array<{ id: string; test: boolean }>> {
-    if (!(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(loader)) throw new Error('Unsupported server loader');
+    if (!isServerLoader(loader)) throw new Error('Unsupported server loader');
     const official = (await this.releases(undefined, true)).versions;
     const mojangTest = new Map(official.map(v => [v.id, v.test === true]));
     const offered = new Map<string, boolean>(); // id -> test
@@ -349,6 +359,10 @@ export class ServerSetupClient {
     else if (loader === 'fabric') {
       const list = await this.metadataJson(`${this.testOrigin ?? 'https://meta.fabricmc.net'}/v2/versions/game`, ['meta.fabricmc.net']);
       if (!Array.isArray(list) || list.length > 10000) throw new Error('Invalid Fabric version list');
+      for (const raw of list) { const entry = object(raw); offer(entry.version, entry.stable !== true); }
+    } else if (loader === 'quilt') {
+      const list = await this.metadataJson(`${this.testOrigin ?? 'https://meta.quiltmc.org'}/v3/versions/game`, ['meta.quiltmc.org']);
+      if (!Array.isArray(list) || list.length > 10000) throw new Error('Invalid Quilt version list');
       for (const raw of list) { const entry = object(raw); offer(entry.version, entry.stable !== true); }
     } else if (loader === 'paper') {
       const project = object(await this.metadataJson(`${this.testOrigin ?? 'https://fill.papermc.io'}/v3/projects/paper`, ['fill.papermc.io']));
@@ -430,17 +444,60 @@ export class ServerSetupClient {
       });
       remainingBytes -= downloaded;
     }
-    const header = (name: string, value: string) => {
-      let line = `${name}: ${value}`; const lines: string[] = [];
-      while (line.length > 72) { lines.push(line.slice(0, 72)); line = ' ' + line.slice(72); }
-      return [...lines, line].join('\r\n') + '\r\n';
-    };
-    const manifest = 'Manifest-Version: 1.0\r\n' + header('Main-Class', 'net.fabricmc.loader.impl.launch.server.FabricServerLauncher') + header('Class-Path', libraries.map(library => library.filename).join(' ')) + '\r\n';
+    const manifest = 'Manifest-Version: 1.0\r\n' + manifestLine('Main-Class', 'net.fabricmc.loader.impl.launch.server.FabricServerLauncher') + manifestLine('Class-Path', libraries.map(library => library.filename).join(' ')) + '\r\n';
     await assertDestination();
     await writeZip(path.join(sourceDir, 'fabric-server-launch.jar'), [
       { name: 'META-INF/MANIFEST.MF', data: Buffer.from(manifest) },
       { name: 'fabric-server-launch.properties', data: Buffer.from(`launch.mainClass=${profile.mainClass}\n`) },
     ]);
+    return loaderVersion;
+  }
+
+  /**
+   * Quilt for a modpack made for it: the same data-only launcher as Fabric's, with every library from Quilt's or
+   * Fabric's official Maven and checked against its published SHA-256.
+   * https://github.com/QuiltMC/quilt-installer (InstallServer.java)
+   */
+  private async prepareQuilt(sourceDir: string, gameVersion: string, wanted: string | null, remainingBytes: number, operation: AbortSignal, assertDestination: () => Promise<void>): Promise<string> {
+    const meta = this.testOrigin ?? 'https://meta.quiltmc.org';
+    const mavens = [(this.testOrigin ?? 'https://maven.quiltmc.org') + '/repository/release/', (this.testOrigin ?? 'https://maven.fabricmc.net') + '/'];
+    const hosts = ['maven.quiltmc.org', 'maven.fabricmc.net'], isLoader = (value: unknown): value is string => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]{1,32})?$/.test(value);
+    const list = await this.loaderMetadata('Quilt', gameVersion, `${meta}/v3/versions/loader/${gameVersion}`, ['meta.quiltmc.org'], operation);
+    if (!Array.isArray(list) || list.length > 2048) throw new Error('Invalid Quilt loader metadata');
+    const published = list.map(entry => object(object(entry).loader).version).filter(isLoader);
+    const released = published.filter(version => !version.includes('-')).sort((a, b) => compareGameVersions(b, a));
+    const loaderVersion = wanted && published.includes(wanted) ? wanted : released[0];
+    if (!loaderVersion) throw noBuild('Quilt', gameVersion);
+    const profile = object(JSON.parse((await this.bytes(`${meta}/v3/versions/loader/${gameVersion}/${loaderVersion}/server/json`, ['meta.quiltmc.org'], this.maxMetadataBytes, operation)).toString('utf8')));
+    if (profile.id !== `quilt-loader-${loaderVersion}-${gameVersion}` || profile.inheritsFrom !== gameVersion || profile.mainClass !== 'org.quiltmc.loader.impl.launch.knot.KnotServer'
+      || profile.launcherMainClass !== 'org.quiltmc.loader.impl.launch.server.QuiltServerLauncher' || !Array.isArray(profile.libraries) || !profile.libraries.length || profile.libraries.length > 64) throw new Error('Unsupported Quilt launcher layout');
+    const files = new Map<string, string>();
+    for (const raw of profile.libraries) {
+      const library = object(raw), name = library.name, base = library.url;
+      if (typeof name !== 'string' || !/^[a-z0-9]+(?:\.[a-z0-9]+)*:[A-Za-z0-9_-]+:[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(name) || name.includes('..')) throw new Error('Unsafe Quilt library name');
+      if (typeof base !== 'string' || !mavens.includes(base)) throw new Error('Quilt library is not from an official Maven');
+      const [group, artifact, version] = name.split(':') as [string, string, string];
+      const file = `${group.replaceAll('.', '/')}/${artifact}/${version}/${artifact}-${version}.jar`;
+      files.set(`libraries/${file}`, base + file);
+    }
+    if (![...files.keys()].some(file => file.includes(`/quilt-loader-${loaderVersion}.jar`))) throw new Error('Unsupported Quilt launcher layout');
+    await assertDestination();
+    for (const [file, url] of files) {
+      const checksum = (await this.bytes(url + '.sha256', hosts, 256, operation)).toString('utf8').trim();
+      if (!isHash(checksum, 64)) throw new Error('Quilt Maven SHA-256 checksum is missing or invalid; no unverified fallback');
+      if (remainingBytes < 1) throw new Error('Server executable download budget exceeded');
+      await mkdir(path.dirname(path.join(sourceDir, file)), { recursive: true });
+      remainingBytes -= await this.downloadToFile(url, hosts, path.join(sourceDir, file), {
+        maxBytes: remainingBytes, hashAlgorithm: 'sha256', expectedHash: checksum, mode: 0o600, operation,
+        integrityError: 'Quilt library integrity check failed', assertDestination,
+      });
+    }
+    await assertDestination();
+    await writeZip(path.join(sourceDir, 'quilt-server-launch.jar'), [
+      { name: 'META-INF/MANIFEST.MF', data: Buffer.from('Manifest-Version: 1.0\r\n' + manifestLine('Main-Class', profile.launcherMainClass) + manifestLine('Class-Path', [...files.keys()].join(' ')) + '\r\n') },
+      ...['fabric-server-launch.properties', 'quilt-server-launch.properties'].map(name => ({ name, data: Buffer.from(`launch.mainClass=${profile.mainClass}\n`) })),
+    ]);
+    await writeFile(path.join(sourceDir, 'quilt-server-launcher.properties'), 'serverJar=server.jar\n', { flag: 'wx', mode: 0o600 });
     return loaderVersion;
   }
 
@@ -651,7 +708,7 @@ export class ServerSetupClient {
       java = await probeJava(input.javaExecutable, TRUSTED_PROBE_MS);
       if (java.major < required) throw new Error(`Minecraft ${input.gameVersion} requires Java ${required} or newer; selected Java is ${java.major}`);
     } else java = await this.ensureJava(runtimeRoot!, required, component, operation);
-    const needsMojangJar = input.loader === 'vanilla' || input.loader === 'fabric';
+    const needsMojangJar = ['vanilla', 'fabric', 'quilt'].includes(input.loader);
     let mojangServerDownload: { url: string; size: number; sha1: string } | null = null;
     if (needsMojangJar) {
       const download = object(object(metadata.downloads).server);
@@ -684,7 +741,8 @@ export class ServerSetupClient {
           assertDestination: assertSource,
         });
         if (input.loader === 'fabric') await this.prepareFabric(sourceDir, input.gameVersion, java.major, this.maxArtifactBytes - downloaded, operation, assertSource);
-        const jarName = input.loader === 'fabric' ? 'fabric-server-launch.jar' : 'server.jar';
+        if (input.loader === 'quilt') await this.prepareQuilt(sourceDir, input.gameVersion, options.loaderVersion ?? null, this.maxArtifactBytes - downloaded, operation, assertSource);
+        const jarName = input.loader === 'fabric' ? 'fabric-server-launch.jar' : input.loader === 'quilt' ? 'quilt-server-launch.jar' : 'server.jar';
         launchArgs = [`-Xms${Math.min(512, input.memoryMiB)}M`, `-Xmx${input.memoryMiB}M`, '-jar', jarName, 'nogui'];
       } else if (input.loader === 'paper') {
         await this.preparePaper(sourceDir, input.gameVersion, operation, assertSource);

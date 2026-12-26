@@ -104,6 +104,8 @@ async function signup(page, username) {
   // Disposable loopback-only credentials, never a user account or logged secret.
   await fill(page, '#account-password', randomBytes(24).toString('hex'));
   await click(page, '#account-submit');
+  await wait(page, () => document.querySelector('#account-recovery').open); // A new account shows its recovery code once.
+  await click(page, '#account-recovery-done');
   await wait(page, () => !document.querySelector('#account-dialog').open && document.querySelector('#account-heading').textContent.startsWith('@'));
   assert.equal((await page.evaluate(() => window.seedhost.call('accountStatus'))).username, username);
 }
@@ -226,6 +228,8 @@ const cases = {
     assert.equal(await page.locator('#account-dialog').evaluate(dialog => dialog.open), true, 'Escape must not exit a pending sign-in');
     await shot(page, 'pending-signin');
     await releaseMutation(app, page);
+    await wait(page, () => document.querySelector('#account-recovery').open); // A new account shows its recovery code once.
+    await click(page, '#account-recovery-done');
     await wait(page, () => !document.querySelector('#account-dialog').open && document.querySelector('#account-heading').textContent.startsWith('@'));
     assert.equal((await page.evaluate(() => window.seedhost.call('accountStatus'))).username, 'pending_signup');
     assert.equal(await page.locator('#friend-add-form').isVisible(), true, 'Friends tools appear after sign-in');

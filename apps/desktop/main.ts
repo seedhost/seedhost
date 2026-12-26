@@ -1,3 +1,4 @@
+import { inPlainWords, keyStoreMissing } from '../../src/core/plain-errors.js';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -283,7 +284,8 @@ function syncLoginItem(startAtLogin:boolean,startMinimizedToTray:boolean):void{
 if(!app.isPackaged){try{const version=JSON.parse(readFileSync(fileURLToPath(new URL('../../../package.json',import.meta.url)),'utf8')).version;if(typeof version==='string'&&/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version))app.getVersion=()=>version;}catch{/* keep Electron's own answer */}}
 const html=fileURLToPath(new URL('../../../apps/desktop/index.html',import.meta.url));
 const rendererUrl=pathToFileURL(html).href;
-function show(){if(window&&!window.isDestroyed()){if(window.isMinimized())window.restore();window.show();window.focus();}}
+let windowDown=false;
+function show(){if(window&&!window.isDestroyed()){if(windowDown){windowDown=false;window.reload();}if(window.isMinimized())window.restore();window.show();window.focus();}}
 const WINDOW_THEME_BG = Object.freeze({ dark: '#0B0D0C', light: '#F6F7F6' });
 let savedWindowTheme: 'dark' | 'light' | 'system' = 'dark';
 function resolveWindowBackground(theme: 'dark' | 'light' | 'system'): string {
@@ -329,7 +331,10 @@ async function quit():Promise<boolean>{
     if(state.busy){show();appNotice='An operation is still in progress. Wait until it completes before quitting.';return false;}
     if(state.server?.processAlive)show();
     if(state.server?.stopRecovery&&!await confirmForceStop(state.server.id,state.server.stopRecovery.attemptId))return false;
-    incomingHandoff.close();await keepOnline?.close().catch(()=>undefined);await backend.close();await publicAddress?.close();await helpers?.closeAll();
+    incomingHandoff.close();await keepOnline?.close().catch(()=>undefined);
+    try{await backend.close();}catch(error){resumeKeepOnline();throw error;}
+    // The world is saved and stopped: an address that doesn't close cleanly can't keep the app open.
+    await publicAddress?.close().catch(error=>console.error('Closing the public address failed',error));await helpers?.closeAll().catch(error=>console.error('Closing the group helpers failed',error));
     // Release the single-instance lock and tray before quitting so an update relaunch can take over cleanly.
     app.releaseSingleInstanceLock?.();
     if(typeof tray!=='undefined'&&tray&&!tray.isDestroyed?.())tray.destroy();
@@ -338,6 +343,25 @@ async function quit():Promise<boolean>{
     return true;
   }catch(e){show();appNotice='Could not quit safely: '+String(e).slice(0,300);return false;}
   finally{quitting=false;}
+}
+/** A refused Quit leaves the app running, so the groups this PC keeps online come back too. */
+function resumeKeepOnline():void{
+  const service=keepOnline;if(!service||process.env.SEEDHOST_TEST_LOOPBACK==='1')return;
+  void service.restore().catch(()=>undefined).finally(()=>{if(!quitAllowed)service.start();});
+}
+/**
+ * The window stopped and could not be loaded again. A running server doesn't need it: players stay on, and opening the
+ * app again (tray or shortcut) loads the window. With nothing running, the app closes the way Quit does.
+ */
+async function windowLost(title:string,text:string):Promise<void>{
+  windowDown=true;
+  if(backend?.needsSafeStop){
+    const {response}=await dialog.showMessageBox({type:'warning',title,message:title,detail:text+' Your server keeps running. Open Seed Hosting again from the tray or its shortcut to get the window back.',buttons:['Open Seed Hosting','Later'],defaultId:0,cancelId:1}).catch(()=>({response:1}));
+    if(response===0)show();
+    return;
+  }
+  try{dialog.showErrorBox(title,text+' Reopen Seed Hosting; if it keeps happening, report it from Settings → Help.');}catch{/* No display available. */}
+  if(!await quit()){quitAllowed=true;app.quit();}
 }
 /**
  * Windows is shutting down, restarting or signing out while a server runs. Without this it ends Minecraft at once and
@@ -377,7 +401,9 @@ async function moveDataLocation():Promise<{started:true}|null>{
     const target=path.resolve(picked.filePaths[0]);
     await planProfileMove(root,target,defaultRoot);
     const baseArgs=process.argv.slice(1).filter(arg=>!arg.startsWith('--profile-root=')&&!['--updated','--update-failed','--location-failed','--minimized'].includes(arg));
-    incomingHandoff.close();await keepOnline?.close().catch(()=>undefined);await backend.close();await publicAddress?.close();await helpers?.closeAll();
+    incomingHandoff.close();await keepOnline?.close().catch(()=>undefined);
+    try{await backend.close();}catch(error){resumeKeepOnline();throw error;}
+    await publicAddress?.close();await helpers?.closeAll();
     try{await relocateProfileData(root,target,defaultRoot);}
     catch(error){
       console.error('Data move failed',error);
@@ -402,7 +428,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     if(app.isPackaged&&!profileArgument){try{app.setAsDefaultProtocolClient('seedhost');}catch{/* best-effort protocol registration */}}
     // Tells the SeedHost mod that this app understands its links: an older app would open and do nothing.
     if(app.isPackaged||profileArgument)try{mkdirSync(handoffDir,{recursive:true});writeFileSync(path.join(handoffDir,'app.json'),JSON.stringify({format:1,version:app.getVersion()}),'utf8');void forgetWorldHandoff(handoffDir,null);}catch{/* the mod then asks for an update */}
-    if(!safeStorage.isEncryptionAvailable())throw new Error('OS protected key storage (Windows DPAPI, macOS Keychain, or a Linux Secret Service) is unavailable. Refusing to store an unencrypted identity.');
+    if(!safeStorage.isEncryptionAvailable())throw new Error(keyStoreMissing(process.platform));
     let publicSelectionEpoch=0;
     const selectionEpochNow=()=>publicSelectionEpoch;
     const image=nativeImage.createFromPath(fileURLToPath(new URL('../../../apps/desktop/icon.png',import.meta.url)));
@@ -436,14 +462,12 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       if(details.reason==='clean-exit')return;
       console.error('Seed Hosting renderer stopped',details);
       if(!rendererRecoveryAttempted&&!window.isDestroyed()){rendererRecoveryAttempted=true;window.reload();return;}
-      try{dialog.showErrorBox('Seed Hosting window stopped','The interface stopped unexpectedly. Reopen Seed Hosting; if it keeps happening, report it from Settings → Help.');}catch{/* No display available. */}
-      quitAllowed=true;app.quit();
+      void windowLost('Seed Hosting window stopped','The interface stopped unexpectedly.');
     });
     window.webContents.on('did-fail-load',(_event,code,description,_url,isMainFrame)=>{
       if(!startupCompleted||!isMainFrame||code===-3)return;
       console.error('Seed Hosting window failed to load',code,description);
-      try{dialog.showErrorBox('Seed Hosting could not open its window',`${description||'Unknown error'} (${code})`);}catch{/* No display available. */}
-      quitAllowed=true;app.quit();
+      void windowLost('Seed Hosting could not open its window',`${description||'Unknown error'} (${code}).`);
     });
     if(app.isPackaged)window.webContents.on('devtools-opened',()=>window.webContents.closeDevTools());
     const pushToRenderer=(payload:unknown)=>{if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('seedhost:event',payload);};
@@ -595,6 +619,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         openBrowser:async (url,onClosed)=>showPlayitApproval(url,{onClosed}),closeBrowser:url=>closePlayitApproval(url),trace:traceApproval,
         log:line=>console.log(line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300))}});
       await backend.open();
+      if(backend.openedFromCopy)appNotice='The file with your server list was damaged, so Seed Hosting used its last good copy. Your worlds and backups were not touched. Check that this drive is healthy and has free space.';
       // Micro-batch high-rate console/state push events (~32ms) so the UI renders live without IPC flooding.
       let pendingEvents:unknown[]=[];let flushTimer:ReturnType<typeof setTimeout>|undefined;
       backend.onEvent(ev=>{
@@ -833,7 +858,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       const sender=new URL(event.senderFrame?.url??'about:blank');sender.hash='';
       const p=validateCall(method,payload,sender.href,rendererUrl,{senderId:event.sender.id,expectedSenderId:window.webContents.id,isMainFrame:event.senderFrame===window.webContents.mainFrame});
       if(typeof bootReady!=='undefined'&&!['getWindowState','windowMinimize','windowToggleMaximize','windowToggleFullscreen','windowClose','quitApp'].includes(method))await bootReady;
-      switch(method){
+      const answer=async()=>{switch(method){
         case 'accountStartGroup':{
           const a=await accounts.status();if(!a.signedIn||!a.online||!a.username)throw new Error('Sign in first');
           const state=await backend.getState();
@@ -938,6 +963,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'accountProfilePhoto':return accounts.setProfilePhoto(p.data);
         case 'accountRegister':{const r=await accounts.authenticate('register',p as any);void linkPremium();return r;}
         case 'accountLogin':{const r=await accounts.authenticate('login',p as any);void linkPremium();return r;}
+        case 'accountRecover':{const r=await accounts.recover(p as any);void linkPremium();return r;}
+        case 'accountRecoveryCode':return accounts.newRecoveryCode(p.password);
         case 'accountLogout':{const r=await accounts.logout();await linkPremium();return r;}
         case 'accountSend':return accounts.send(p.username,{fingerprint:p.fingerprint,serverId:p.serverId});
         // A failed acceptance comes back as data (one plain reason plus details to copy), not as a bare error string.
@@ -963,6 +990,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return left;
         }
         case 'cancelDisband':return backend.cancelDisband(p.fingerprint);
+        case 'dismissAppNotice':if(appNotice===p.text){appNotice=null;appNoticeAction=null;}return {dismissed:true};
         case 'dismissDisbandNotice':return backend.dismissDisbandNotice(p.id);
         case 'disbandGroup':{
           const epoch=publicSelectionEpoch,state=await backend.getState();
@@ -1113,6 +1141,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             return status.state==='off'?null:status;
           };
           const server=state.server?{...state.server,bedrock:{...state.server.bedrock,public:bedrockPublic(state.server)}}:null;
+          if(!state.busy&&appNotice?.startsWith('An operation is still in progress.'))appNotice=null;
           return {...state,server,addressHealth:health,appNotice:appNotice??publicAddress.bedrockNotice?.()??null,appNoticeAction:appNotice&&appNoticeAction?.notice===appNotice?appNoticeAction.page:null,publicAgent,incomingHandoff:incomingHandoff.status(),version:app.getVersion(),servers:state.servers.map(entry=>({...entry,...publicJoin(entry)})),
             onboarding:{...state.onboarding,checks,completed:checks.ready==='complete'}};
         }
@@ -1696,7 +1725,10 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const saved=await dialog.showSaveDialog(window,{title:'Save the client mod pack',buttonLabel:'Save pack',defaultPath:path.join(app.getPath('downloads'),(state.server?.name||'server').replace(/[^\w .-]+/g,'_')+' client mods.zip'),filters:[{name:'Zip archive',extensions:['zip']}]});
           if(saved.canceled||!saved.filePath)return;
           const destination=/\.zip$/i.test(saved.filePath)?saved.filePath:saved.filePath+'.zip';
-          return backend.exportClientPack(destination);
+          // The address players use: the group's one address, or this server's own.
+          const id=state.server?.id,entry=state.servers.find(server=>server.id===id);
+          const shared=id?await backend.groupAddressStatus(id).catch(()=>null):null;
+          return backend.exportClientPack(destination,{address:shared?.address??(entry&&!entry.group?publicAddress.status(entry).reservedAddress:null)??null});
         }
         case 'exportClientMrpack':{
           const state=await backend.getState();
@@ -1927,7 +1959,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'agentHelperSetAutoApprove':return agentHelper.setAutoApproveSafeFixes(p.enabled as boolean);
         case 'agentHelperReset':agentHelper.resetConversation();return agentHelper.getState();
         default:throw new Error('This operation is not available in this build');
-      }
+      }};
+      try{return await answer();}catch(error){throw typeof inPlainWords==='function'?inPlainWords(error):error;}
     });
     tray=new Tray(trayIcon);tray.setToolTip('Seed Hosting — Minecraft servers you share with friends');
     tray.setContextMenu(Menu.buildFromTemplate([{label:'Open Seed Hosting',click:show},{type:'separator'},{label:'Quit safely',click:()=>{void quit();}}]));

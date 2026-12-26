@@ -5,7 +5,7 @@ It saves and closes the world, then hands it to the free [SeedHost](https://seed
 server from a copy. Friends can join it and take turns hosting it.
 
 - Minecraft 26.3 or newer, Fabric Loader 0.19 or newer, Fabric API, Java 25.
-- Needs the SeedHost app, version 1.1.6 or newer, on Windows or Linux x64.
+- Needs the SeedHost app, version 1.1.7 or newer, on Windows or Linux x64.
 - Only the person sharing the world needs the mod.
 
 ## How it talks to the app

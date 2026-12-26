@@ -13,6 +13,8 @@ import { NO_HARD_LINK_CODES } from './atomic-fs.js';
 export type ModKind = 'server' | 'client';
 /** Client-only mods live here inside the managed server, so they travel with snapshots but are never loaded. */
 export const CLIENT_PACK_DIR = 'seedhost-client-mods';
+/** What else a modpack has only for players (resource and shader packs, game settings), laid out as in their game folder. */
+export const CLIENT_FILES_DIR = 'seedhost-client-files';
 export interface ModEntry { name: string; size: number; source?: ModSource }
 
 export function serverExtensionsDirName(loader?: ModLoader | null): 'mods' | 'plugins' {
@@ -192,16 +194,38 @@ export async function removeMod(serverDir: string, kind: ModKind, name: string, 
   await rm(path.join(modsDirectory(serverDir, kind, loader), name));
 }
 
-const README = `Client mods for this server
-===========================
+/** What the pack's README tells players; anything unknown is worded around. */
+export interface ClientPackInfo { name?: string; gameVersion?: string | null; loader?: string | null; loaderVersion?: string | null; address?: string | null }
+const LOADER_TITLES: Record<string, string> = { fabric: 'Fabric', quilt: 'Quilt', forge: 'Forge', neoforge: 'NeoForge' };
+const oneLine = (value: string) => value.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200);
 
-1. Install the same mod loader (Fabric, Forge, NeoForge...) and Minecraft version the server uses.
+/** Files for players that aren't mods, with their path in a game folder. */
+export async function clientFiles(serverDir: string): Promise<Array<{ name: string; path: string }>> {
+  const root = path.join(serverDir, CLIENT_FILES_DIR), found: Array<{ name: string; path: string }> = [];
+  const walk = async (relative: string): Promise<void> => {
+    for (const entry of (await readdir(path.join(root, relative), { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
+      const name = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await walk(name);
+      else if (entry.isFile() && found.length < 5000) found.push({ name, path: path.join(root, ...name.split('/')) });
+    }
+  };
+  await walk('');
+  return found;
+}
+
+const readmeFor = (info: ClientPackInfo, extras: boolean) => {
+  const loader = info.loader ? `${LOADER_TITLES[info.loader] ?? info.loader}${info.loaderVersion ? ' ' + info.loaderVersion : ''}` : null;
+  const title = info.name ? `Client mods for ${oneLine(info.name)}` : 'Client mods for this server';
+  return `${title}
+${'='.repeat(title.length)}
+
+1. ${info.gameVersion || loader ? `Install ${[info.gameVersion ? `Minecraft ${info.gameVersion}` : null, loader].filter(Boolean).join(' with ')}. The server uses exactly this.` : 'Install the same mod loader (Fabric, Forge, NeoForge...) and Minecraft version the server uses.'}
 2. Copy every .jar from the "mods" folder in this zip into your game's mods folder:
      Windows: %APPDATA%\\.minecraft\\mods
      macOS:   ~/Library/Application Support/minecraft/mods
      Linux:   ~/.minecraft/mods
    (Launchers such as Prism or CurseForge use the instance's own mods folder instead.)
-3. Start the game and join the server using the address your host shared.
+${extras ? `   Copy the other folders and files in this zip (resource packs, shaders, settings) next to that mods folder.\n` : ''}3. Start the game and join the server ${info.address ? `at this address: ${oneLine(info.address)}` : 'using the address your host shared'}.
 
 Want to take turns hosting this world too?
 Get SeedHost (free & open-source): https://seedhost.org/join
@@ -209,9 +233,10 @@ Get SeedHost (free & open-source): https://seedhost.org/join
 Only install mods from people you trust: mods run code on your computer.
 Exported by SeedHost (https://seedhost.org).
 `;
+};
 
 /** Zip the client pack (plus install instructions) for players. The destination must be outside the server folder. */
-export async function exportClientPack(serverDir: string, destination: string): Promise<{ mods: number; bytes: number }> {
+export async function exportClientPack(serverDir: string, destination: string, info: ClientPackInfo = {}): Promise<{ mods: number; bytes: number }> {
   if (typeof destination !== 'string' || !path.isAbsolute(destination) || !/\.zip$/i.test(destination)) {
     throw new Error('Choose an absolute destination ending in .zip');
   }
@@ -221,11 +246,13 @@ export async function exportClientPack(serverDir: string, destination: string): 
     throw new Error('Save the client pack outside the server folder, or it would be copied into every snapshot');
   }
   const mods = await listMods(serverDir, 'client');
-  if (!mods.length) throw new Error('There are no client mods to export. Add some to the client pack first.');
+  const extras = await clientFiles(serverDir);
+  if (!mods.length && !extras.length) throw new Error('There are no client mods to export. Add some to the client pack first.');
   const directory = modsDirectory(serverDir, 'client');
   const { bytes } = await writeZip(target, [
-    { name: 'README.txt', data: Buffer.from(README.replace(/\n/g, '\r\n')) },
+    { name: 'README.txt', data: Buffer.from(readmeFor(info, extras.length > 0).replace(/\n/g, '\r\n')) },
     ...mods.map((mod) => ({ name: `mods/${mod.name}`, file: path.join(directory, mod.name) })),
+    ...extras.map((extra) => ({ name: extra.name, file: extra.path })),
   ]);
   return { mods: mods.length, bytes };
 }

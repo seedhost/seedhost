@@ -119,7 +119,7 @@ test('actual child exit during settings persistence fences ownership before lock
     (app as any).persist=persist;
     const state=await app.getState();
     assert.equal(state.busy,null);assert.equal(state.server!.ownership.state,'uncertain');
-    await assert.rejects(app.startServer(true),/ownership/i);
+    await assert.rejects(app.startServer(true),/keeps it locked|isn’t on this PC/);
     await app.recoverStopped(true);assert.equal((await app.getState()).server!.ownership.state,'owned');
     await app.saveProfile({executable:process.execPath,args:[fixture,'--lifetime-ms=30000']});
     await app.startServer(true);await app.stopServer();assert.equal((await app.getState()).server!.ownership.state,'owned');
@@ -308,6 +308,6 @@ test('real A to B handoff cannot be undone by reimporting A while B hosts', asyn
     assert.equal((await b.getState()).server!.state,'running');
     // B holds this world's authority; the entry it came from still refuses to host here.
     await a.selectServer(original.id);
-    await assert.rejects(a.startServer(true),/ownership/i);
+    await assert.rejects(a.startServer(true),/keeps it locked|isn’t on this PC/);
   } finally { await a.close(); await b.close(); await rm(root,{recursive:true,force:true}); }
 });

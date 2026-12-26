@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { durableWriteJson } from './atomic-fs.js';
+import { plainMessage } from './plain-errors.js';
 import type { IdentityVault } from './identity-store.js';
 import {
   EMPTY_SELECTION,
@@ -409,7 +410,7 @@ export class PremiumClient {
         autoSyncOnStop: info.autoSyncOnStop,
         catalog,
         subscription: null,
-        error: String((error as Error).message),
+        error: plainMessage(error),
       };
     }
   }

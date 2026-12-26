@@ -13,13 +13,13 @@ import { AlwaysOnRunner } from '../dist/src/core/keep-online.js';
 const fakeServer = path.resolve('tools/fake-java-server.mjs');
 const healthy = { executable: process.execPath, args: [fakeServer, '--lifetime-ms=60000'] };
 
-async function fixture(t) {
+async function fixture(t, { yieldWaitMs, friendOptions } = {}) {
   const root = await mkdtemp(path.join(process.env.TMPDIR, 'keep-online-server-'));
-  const relay = new RelayNode(path.join(root, 'home'), await createIdentity(), { log() {}, name: 'Friends' });
+  const relay = new RelayNode(path.join(root, 'home'), await createIdentity(), { log() {}, name: 'Friends', yieldWaitMs });
   const apps = [];
   const make = async (name, options = {}) => { const app = new SeedHostApplication(path.join(root, name), await createIdentity(), { resolveGroupLaunchProfile: async () => healthy, groupHandbackCheckMs: 0, ...options }); apps.push(app); await app.open(); return app; };
   // `home` is the Seed Hosting app on the always-on PC (the same PC that runs the group).
-  const home = await make('home'), friend = await make('friend');
+  const home = await make('home'), friend = await make('friend', friendOptions);
   const runners = [];
   t.after(async () => { for (const r of runners) r.stop(); for (const app of apps) await app.close().catch(() => {}); await relay.close(); await rm(root, { recursive: true, force: true }); });
   await relay.open(); await relay.listen();
@@ -57,6 +57,17 @@ test('the always-on PC runs the world, hands it to a friend who presses Start, a
   assert.equal(await f.runner.tick(), 'started');
   assert.equal(await world(f.home), 'day 3 with pugsy');
   await f.home.stopServer();
+});
+
+test('a friend’s Start waits for a world that takes long to store, instead of giving up half-way', async (t) => {
+  const f = await fixture(t, { yieldWaitMs: 200, friendOptions: { groupHandbackWaitMs: 300 } });
+  assert.equal(await f.runner.tick(), 'started');
+  await writeFile(path.join((await f.home.getState()).server.serverDir, 'world.bin'), 'a big evening');
+  // The server is off by then, and its world is still being copied: nobody is hosting, and it isn't free yet either.
+  const store = f.home.publishStoppedGroupWorld; f.home.publishStoppedGroupWorld = async function (...args) { await new Promise(resolve => setTimeout(resolve, 4000)); return store.apply(this, args); };
+  await f.friend.startGroup(f.pin, true);
+  assert.equal((await f.friend.getState()).server.state, 'running'); assert.equal(await world(f.friend), 'a big evening');
+  await f.friend.stopServer(); await f.relay.settled();
 });
 
 test('Address + hand-offs never runs the world on the always-on PC', async (t) => {

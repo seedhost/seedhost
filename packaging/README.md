@@ -1,22 +1,22 @@
 # Packaging & Distribution Manifests
 
-This folder holds ready-to-submit package manager manifests for Seed Hosting (`seedhost`) releases (currently targeting **`v1.0.0`**) plus the free SignPath Foundation code-signing application kit.
+This folder holds ready-to-submit package manager manifests for Seed Hosting (`seedhost`) releases (currently targeting **`v1.1.5`**) plus the free SignPath Foundation code-signing application kit.
 
-All archive URLs and SHA-256 hashes match the official [`v1.0.0`](https://github.com/seedhost/seedhost/releases/tag/v1.0.0) release `SHA256SUMS.txt`.
+All archive URLs and SHA-256 hashes match the official [`v1.1.5`](https://github.com/seedhost/seedhost/releases/tag/v1.1.5) release `SHA256SUMS.txt`.
 
 ## 1. Windows Package Manager (`winget`)
 
-Files: `packaging/winget/manifests/s/SeedHost/SeedHost/1.0.0/`
+Files: `packaging/winget/manifests/s/SeedHost/SeedHost/1.1.5/`
 
 - Validate locally on Windows:
   ```powershell
-  winget validate --manifest packaging\winget\manifests\s\SeedHost\SeedHost\1.0.0
+  winget validate --manifest packaging\winget\manifests\s\SeedHost\SeedHost\1.1.5
   ```
 - Submit to `microsoft/winget-pkgs`:
   1. Fork https://github.com/microsoft/winget-pkgs
-  2. Copy `packaging/winget/manifests/s/SeedHost/SeedHost/1.0.0/` into `manifests/s/SeedHost/SeedHost/1.0.0/` in your fork
-  3. Open a pull request titled `New package: SeedHost.SeedHost version 1.0.0`
-  - Or run `wingetcreate submit packaging\winget\manifests\s\SeedHost\SeedHost\1.0.0` if `wingetcreate` is installed.
+  2. Copy `packaging/winget/manifests/s/SeedHost/SeedHost/1.1.5/` into `manifests/s/SeedHost/SeedHost/1.1.5/` in your fork
+  3. Open a pull request titled `New package: SeedHost.SeedHost version 1.1.5`
+  - Or run `wingetcreate submit packaging\winget\manifests\s\SeedHost\SeedHost\1.1.5` if `wingetcreate` is installed.
 
 Once merged, Windows users can install SeedHost with:
 ```powershell
@@ -44,7 +44,7 @@ Files: `packaging/aur/PKGBUILD` and `packaging/aur/.SRCINFO`
   cd seedhost-bin
   makepkg --printsrcinfo > .SRCINFO
   git add PKGBUILD .SRCINFO
-  git commit -m "seedhost-bin 1.0.0-1"
+  git commit -m "seedhost-bin 1.1.5-1"
   git push
   ```
 - Once live, Arch / CachyOS / Manjaro / EndeavourOS / Omarchy users install with:

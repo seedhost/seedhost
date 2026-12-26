@@ -69,7 +69,7 @@ import { initializeOnboardingScope, readOnboarding, saveOnboarding, validateOnbo
 import { readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
 import { LIVE_BACKUP_INTERVAL_MS, excludeWhileRunning, liveBackupsToKeep, readLiveBackups, whileSavingIsPaused, writeLiveBackups, type LiveBackups } from './live-backup.js';
-import { ServerSetupClient, discoverJava, probeJava, setupNameForExistingServer, SUPPORTED_SERVER_LOADERS, type CreateServerInput, type ServerLoader } from './server-setup.js';
+import { ServerSetupClient, discoverJava, probeJava, setupNameForExistingServer, isServerLoader, type CreateServerInput, type ServerLoader } from './server-setup.js';
 import { validateSimpleProfileInput, validateCustomJavaArgs, withCustomJavaArgs, withoutJvmHeapArgs, type SimpleProfileInput } from './java-arguments.js';
 import { findAlwaysOnPC, normalizePairingCode, pairingInvite, type FoundAlwaysOn } from './always-on.js';
 import { readGameGateway, saveGameGatewayConfig, validateGameGateway } from './game-gateway-config.js';
@@ -189,6 +189,8 @@ function isConnectionProblem(error: unknown): boolean {
 /** A session this PC played while its group had already gone on without it, kept as a backup. */
 const APART_BACKUP = 'Played here without the group';
 const GROUP_WENT_ON = 'GROUP_WENT_ON';
+/** A second copy of state.json, written after every change. */
+const LAST_GOOD_STATE = 'state.last-good.json';
 const groupWentOnError = (kept: boolean): Error => Object.assign(new Error(kept
   ? `The server stopped. The group went on without this PC while it was out of contact, so what was played here could not be shared. It is kept as a backup, “${APART_BACKUP}”, in Backups. Press Start to play the group’s newest copy.`
   : 'The group went on without this PC and has a newer copy of this world, so there is nothing to give back. Press Start to play the group’s newest copy.'), { code: GROUP_WENT_ON });
@@ -373,7 +375,9 @@ export type AppPushEvent =
   | { type: 'state'; serverId: string | null; serverState: string; busy: string | null }
   | { type: 'crash'; serverId: string; diagnosis: CrashDiagnosis }
   /** An automatic (scheduled) backup failed; Run now reports its own error instead. */
-  | { type: 'backup-failed'; serverId: string; message: string };
+  | { type: 'backup-failed'; serverId: string; message: string }
+  /** Another member hosts the group's world since this PC lost contact; `stopped`: this PC's own copy was stopped. */
+  | { type: 'group-went-on'; serverId: string; stopped: boolean };
 
 /** Fixed-capacity O(1) circular ring buffer with cached snapshot array. */
 class LogRingBuffer {
@@ -545,6 +549,9 @@ export class SeedHostApplication {
   private readonly tickHealth = new TickHealthTracker();
   private readonly livePlayersByServer = new Map<string, Map<string, { name: string; id?: string }>>();
   private readonly recentUuidByServer = new Map<string, Map<string, string>>();
+  /** Whether this run opened with the library file's copy because the file itself was damaged. */
+  openedFromCopy = false;
+  private kindCache: { stamp: string; loader: string | null; gameVersion: string | null } | null = null;
   private readonly overviewCache = new Map<string, { at: number; worldBytes: number | null; loaderVersion: string | null }>();
   private readonly crashRestartTimes = new Map<string, number[]>();
   private readonly crashRestartPaused = new Set<string>();
@@ -591,11 +598,22 @@ export class SeedHostApplication {
     let legacyState = false;
     try { text = await readFile(path.join(this.root, 'state.json'), 'utf8'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    if (text !== undefined) {
-      let value: unknown;
-      try { value = JSON.parse(text); } catch { throw new Error('Invalid saved application state: state.json is not valid JSON. The file was left unchanged.'); }
+    let value: unknown;
+    try { if (text !== undefined) value = JSON.parse(text); } catch { /* Damaged: see below. */ }
+    this.openedFromCopy = false;
+    if (value === undefined) {
+      // A full or failing drive can leave the library file empty, cut short or gone. The copy holds the same content.
+      const copy = await readFile(path.join(this.root, LAST_GOOD_STATE), 'utf8').then((raw) => { const parsed: unknown = JSON.parse(raw); parseSavedState(parsed); return parsed; }).catch(() => undefined);
+      if (copy === undefined && text !== undefined) throw new Error('Invalid saved application state: state.json is not valid JSON. The file was left unchanged.');
+      if (copy !== undefined) {
+        if (text !== undefined) await rename(path.join(this.root, 'state.json'), path.join(this.root, `state.json.damaged-${Date.now()}`)).catch(() => undefined);
+        value = copy; this.openedFromCopy = true;
+      }
+    }
+    if (value !== undefined) {
       this.saved = parseSavedState(value);
       legacyState = (value as { version: number }).version === 1;
+      if (this.openedFromCopy) { await this.persist(); this.log('The library file was damaged, so its last good copy was used. All worlds and backups are where they were.'); }
     }
     try { this.hostingPrefs = await readHostingPrefs(this.root); }
     catch (error) { this.hostingPrefs = defaultHostingPrefs(); this.log('Hosting preferences unreadable; defaults loaded: ' + String((error as Error).message).slice(0, 200)); }
@@ -749,7 +767,7 @@ export class SeedHostApplication {
         : await readServerPort(serverDir);
       const rustSummary = isRust ? await this.getRustSummary(active) : null;
       server = { ...active, game: active.game ?? 'minecraft', profile: { ...active.profile, args: [...active.profile.args] },
-        state: this.process?.state ?? 'offline', ownership, ownershipError, ownerName: this.nameOf(ownership.owner), mods, modsError, modInstallError, modTarget: target,
+        state: this.process?.state ?? 'offline', ownership, ownershipError, ownerName: this.nameOf(ownership.owner), mods, modsError, modInstallError, modTarget: target, kind: await this.serverKind(active, target),
         processAlive: this.process?.pid !== undefined, stopRecovery: this.stopRecovery(active.id),
         playerPort: activePlayerPort,
         icon: await readServerIconDataUrl(serverDir),
@@ -1840,9 +1858,10 @@ export class SeedHostApplication {
   }
 
   /** Lease holder only: run the group's agent here so the shared address answers from this PC. */
-  private async startGroupSharedAddress(server: SavedServer): Promise<boolean> {
+  private async startGroupSharedAddress(server: SavedServer, attempt = 0): Promise<boolean> {
     const group = server.group;
     if (!group) return false;
+    this.endGroupAddressRetry();
     const peer = this.saved.peers.find((entry) => entry.fingerprint === group.fingerprint);
     if (!peer) return false;
     // "Keep this group online": the group's one address lives on the always-on PC and forwards to whoever hosts.
@@ -1854,7 +1873,7 @@ export class SeedHostApplication {
       this.groupKeepOnline.set(group.fingerprint, keep);
       this.groupKeepOnlineAt.set(group.fingerprint, Date.now());
     }
-    if (keep?.alwaysOn) return this.startGroupGameTunnel(server, peer, keep.alwaysOn.deviceName);
+    if (keep?.alwaysOn) return this.startGroupGameTunnel(server, peer, keep.alwaysOn.deviceName, attempt);
     if (!this.options.groupAddress) return false;
     this.staleGroupAddressView(group.fingerprint);
     try {
@@ -1897,7 +1916,11 @@ export class SeedHostApplication {
         this.log(GROUP_ADDRESS_DELETED, server.id);
         return false;
       }
-      this.log('The group’s shared public address could not start on this PC: ' + String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300), server.id);
+      const why = String((error as Error)?.message ?? error);
+      // A group that answers "no" won't change its mind; anything else (no internet, playit down) is worth another try.
+      const refused = /^Relay refused|untrusted|Invite required|disband|no longer holds/i.test(why);
+      if (!attempt || refused) this.log('The group’s shared public address could not start on this PC: ' + why.replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) + (refused ? '' : ' Seed Hosting keeps trying while the server runs.'), server.id);
+      if (!refused) this.retryGroupSharedAddress(server.id, attempt);
       return false;
     }
   }
@@ -1911,7 +1934,7 @@ export class SeedHostApplication {
    * running here. The always-on PC forwards a player only to the PC its ledger names as holding the world, and drops
    * these tunnels the moment that changes; this PC closes them before the world can move (stopGroupSharedAddress).
    */
-  private async startGroupGameTunnel(server: SavedServer, peer: SavedPeer, keptBy: string): Promise<boolean> {
+  private async startGroupGameTunnel(server: SavedServer, peer: SavedPeer, keptBy: string, attempt = 0): Promise<boolean> {
     await this.closeGroupGameTunnel();
     try {
       const ownership = await this.ledger().status();
@@ -1927,7 +1950,8 @@ export class SeedHostApplication {
       this.log(`Players reach this PC through the group’s address, which ${keptBy}’s PC keeps online.`, server.id);
       return true;
     } catch (error) {
-      this.log('The group’s address could not reach this PC: ' + String((error as Error)?.message ?? error).slice(0, 300), server.id);
+      if (!attempt) this.log('The group’s address could not reach this PC: ' + String((error as Error)?.message ?? error).slice(0, 300) + ' Seed Hosting keeps trying while the server runs.', server.id);
+      this.retryGroupSharedAddress(server.id, attempt);
       return false;
     }
   }
@@ -1939,8 +1963,38 @@ export class SeedHostApplication {
     await tunnel?.close().catch((error) => this.log('Group address tunnel cleanup: ' + String(error)));
   }
 
+  /** The next try of a group address that didn't start (no internet, playit down), while the server keeps running. */
+  private groupAddressRetry?: { timer?: NodeJS.Timeout };
+  /** The retry running right now, if any: Stop waits for it, so it can't start an agent afterwards. */
+  private groupAddressAttempt: Promise<void> = Promise.resolve();
+
+  private retryGroupSharedAddress(serverId: string, attempt = 0): void {
+    if (this.groupAddressRetry || this.closing) return;
+    const retry: { timer?: NodeJS.Timeout } = {};
+    this.groupAddressRetry = retry;
+    const wait = () => {
+      retry.timer = setTimeout(() => {
+        const server = this.activeServer();
+        if (this.groupAddressRetry !== retry) return;
+        if (!this.process?.pid || server?.id !== serverId || !server.group) { this.groupAddressRetry = undefined; return; }
+        // A start or another operation has the word first; look again shortly.
+        if (this.busy) { wait(); return; }
+        this.groupAddressAttempt = this.startGroupSharedAddress(server, attempt + 1).then(started => {
+          if (started && server.group) this.watchGroupAddressOnline(server.id, server.group.fingerprint);
+        }).catch(() => undefined);
+      }, this.groupLeaseCheckMs * Math.min(20, 2 ** attempt));
+      retry.timer.unref?.();
+    };
+    wait();
+  }
+
+  private endGroupAddressRetry(): void { clearTimeout(this.groupAddressRetry?.timer); this.groupAddressRetry = undefined; }
+
   private async stopGroupSharedAddress(): Promise<void> {
     this.stopGroupOnlineWatch();
+    this.endGroupAddressRetry();
+    await this.groupAddressAttempt;
+    this.endGroupAddressRetry(); // It may have planned another one.
     await this.closeGroupGameTunnel();
     const lease = this.groupLease;
     this.disarmGroupLease();
@@ -2004,7 +2058,7 @@ export class SeedHostApplication {
             const server = this.saved.servers.find((entry) => entry.id === serverId);
             if (!current() || lease.state !== 'lost' || this.busy || !this.process?.pid || !server) return;
             this.log('Contact with the group is back and this PC still holds the world, so the group’s public address is starting here again.', serverId);
-            // One attempt per loss: a failure is logged once and the address stays off until the next Start.
+            // A failure is logged once and tried again later (retryGroupSharedAddress); this lease is over either way.
             if (!await this.startGroupSharedAddress(server) && current()) lease.state = 'revoked';
           });
           await lease.action;
@@ -2192,6 +2246,10 @@ export class SeedHostApplication {
     try { await renameRetryingWindowsLock(temporary, file); }
     finally { await rm(temporary, { force: true }); }
     await syncDirectory(this.root);
+    // The same content once more, for open() when a drive problem damages the file above. Never worth failing over.
+    const copy = path.join(this.root, LAST_GOOD_STATE), next = `${copy}.${randomUUID()}.tmp`;
+    try { await writeFile(next, JSON.stringify(this.saved), { mode: 0o600 }); await renameRetryingWindowsLock(next, copy); }
+    catch { await rm(next, { force: true }).catch(() => undefined); }
   }
 
   private async fenceUnexpectedExit(): Promise<void> {
@@ -2407,14 +2465,26 @@ export class SeedHostApplication {
       loaderVersion = await this.detectLoaderVersion(server.serverDir, target.loader);
       this.overviewCache.set(server.id, { at: Date.now(), worldBytes, loaderVersion });
     }
+    const kind = await this.serverKind(server, target);
     return {
       lastBackupAt,
       lastBackupBytes,
       worldBytes,
-      loader: target.loader,
+      loader: kind.loader,
       loaderVersion,
-      gameVersion: target.gameVersion,
+      gameVersion: kind.gameVersion,
     };
+  }
+
+  /** What the world runs, for showing only: Vanilla has no mod target, so its version is read from the server files. */
+  private async serverKind(server: SavedServer, target: { loader: string | null; gameVersion: string | null }): Promise<{ loader: string | null; gameVersion: string | null }> {
+    if (server.game === 'rust' || (target.loader && target.gameVersion)) return { loader: target.loader, gameVersion: target.gameVersion };
+    const stamp = [server.serverDir, ...await Promise.all([server.serverDir, path.join(server.serverDir, 'server.jar')].map(file => lstat(file).then(info => `${info.mtimeMs}:${info.size}`, () => '')))].join('|');
+    if (this.kindCache?.stamp !== stamp) {
+      const found = await detectServer(server.serverDir, 'folder').catch(() => null);
+      this.kindCache = { stamp, loader: found?.loader ?? null, gameVersion: found?.gameVersion ?? null };
+    }
+    return { loader: target.loader ?? this.kindCache.loader, gameVersion: target.gameVersion ?? this.kindCache.gameVersion };
   }
 
   private async detectLoaderVersion(serverDir: string, loader: string | null): Promise<string | null> {
@@ -2505,7 +2575,7 @@ export class SeedHostApplication {
   /** Remove the backup of an import that never reached the library (the app was closed or it failed half-way). */
   private async sweepUnfinishedImports(): Promise<void> {
     const managed = path.join(this.root, 'managed'), notes = await importNotes(managed);
-    if (!notes.length || this.saved.activation) return;
+    if (!notes.length || this.saved.activation || this.openedFromCopy) return;
     const store = sharedDefaultStore(this.root), manifests = await loadStoreManifests(store), used = new Set<string>();
     for (const entry of this.saved.servers) {
       if (!samePath(entry.storeDir, store)) continue;
@@ -4130,7 +4200,7 @@ export class SeedHostApplication {
   async listUpgradeVersions(id: string, input: { loader?: ServerLoader } = {}) {
     const server = this.selectedServer(id);
     const target = await modTarget(server.serverDir, await readModIndex(server.serverDir)).catch(() => null);
-    const currentLoader: ServerLoader = target?.loader === 'quilt' ? 'fabric' : target?.loader ?? 'vanilla';
+    const currentLoader: ServerLoader = target?.loader ?? 'vanilla';
     const loader = input.loader ?? currentLoader;
     const versions = await (this.options.serverSetup ?? new ServerSetupClient()).listLoaderVersions(loader);
     const current = target?.gameVersion ?? null;
@@ -4146,7 +4216,7 @@ export class SeedHostApplication {
   async upgradeServer(id: string, input: { targetGameVersion: string; targetLoader?: ServerLoader; updateMods: boolean; allowOlder?: boolean }) {
     this.assertStopped();
     if (!isGameVersion(input.targetGameVersion)) throw new Error('Choose a valid target Minecraft version');
-    if (input.targetLoader !== undefined && !(SUPPORTED_SERVER_LOADERS as readonly string[]).includes(input.targetLoader)) {
+    if (input.targetLoader !== undefined && !isServerLoader(input.targetLoader)) {
       throw new Error('Choose a supported server loader');
     }
     return this.operation('upgradeServer', token => this.editGroupWorld(token, async () => {
@@ -4157,7 +4227,7 @@ export class SeedHostApplication {
       await Promise.all([assertModInstallComplete(server.serverDir), assertServerFileTransactionsComplete(server.serverDir)]);
       const index = await readModIndex(server.serverDir);
       const currentTarget = await modTarget(server.serverDir, index);
-      const fallbackLoader: ServerLoader = currentTarget.loader && currentTarget.loader !== 'quilt' ? currentTarget.loader : 'vanilla';
+      const fallbackLoader: ServerLoader = currentTarget.loader ?? 'vanilla';
       const targetLoader: ServerLoader = input.targetLoader ?? fallbackLoader;
       const backupName = switchBackupName(targetLoader, input.targetGameVersion);
       const previousGameVersion = currentTarget.gameVersion ?? null;
@@ -5316,6 +5386,7 @@ export class SeedHostApplication {
       if (!isRustServer && !/^\s*eula\s*=\s*true\s*$/m.test(eula)) {
         throw new Error('Minecraft EULA acceptance is missing in the managed server copy; review and accept it yourself before launching');
       }
+      if (ledgerStatus.owner !== this.identity.fingerprint || ledgerStatus.state !== 'owned') throw new Error(this.notHeldHere(server, ledgerStatus));
       if (ledgerStatus.snapshotId !== approval.snapshotId) throw new Error('Snapshot revision mismatch; reconcile metadata before hosting');
       revalidate();
       await this.options.beforeServerStart?.({ id: server.id, playerPort });
@@ -5472,8 +5543,8 @@ export class SeedHostApplication {
           } catch (error) {
             // Execution was already admitted and the tracked process is running. Lost telemetry is UNKNOWN,
             // not a failed launch or released authority; keep the hosting ledger so orderly Stop can publish.
-            this.hostSessionRevision = undefined;
-            this.log('Hosting is running locally, but the group could not observe it: ' + String(error));
+            this.log('Hosting is running locally, but the group could not observe it yet: ' + String(error));
+            this.scheduleHostSessionReconnect();
           }
         }
         await this.timed('public address', () => this.startGameGateway());
@@ -7161,14 +7232,15 @@ export class SeedHostApplication {
   }
 
   /** Read-only, so it is allowed while hosting and on any PC that has the files. */
-  async exportClientPack(destination: string): Promise<{ mods: number; bytes: number }> {
+  async exportClientPack(destination: string, options: { address?: string | null } = {}): Promise<{ mods: number; bytes: number }> {
     return this.operation('exportClientPack', async () => {
       await this.refreshBeforeExport();
       const server = this.activeServer();
       if (!server) throw new Error('No server imported');
       await assertModInstallComplete(server.serverDir);
-      await readModIndex(server.serverDir);
-      const result = await exportClientPack(server.serverDir, destination);
+      const target = await modTarget(server.serverDir, await readModIndex(server.serverDir)), kind = await this.serverKind(server, target);
+      const loader = kind.loader === 'vanilla' ? null : kind.loader;
+      const result = await exportClientPack(server.serverDir, destination, { name: server.name, gameVersion: kind.gameVersion, loader, loaderVersion: await this.detectLoaderVersion(server.serverDir, loader), address: options.address ?? null });
       this.log(`Exported ${result.mods} client mod(s) to ${destination}.`);
       return result;
     });
@@ -7817,8 +7889,8 @@ export class SeedHostApplication {
       return `${server.name} isn’t on this PC: another PC${this.nameOf(custody.owner) ? ` (${this.nameOf(custody.owner)})` : ''} has it. Ask that PC to hand it back first. Nothing was changed.`;
     }
     if (custody.state === 'offered') return `A hand-off of ${server.name} is still waiting for an answer, so this PC keeps it locked. Retry or withdraw that hand-off first. Nothing was changed.`;
-    if (custody.state === 'hosting') return `${server.name}’s last session on this PC didn’t finish cleanly, so it stays locked. Make sure no Java process is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
-    return `Seed Hosting can’t confirm how ${server.name}’s last session or hand-off ended, so this PC keeps it locked. Make sure no Java process is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
+    if (custody.state === 'hosting') return `${server.name}’s last session on this PC didn’t finish cleanly, so it stays locked. Make sure no ${server.game === 'rust' ? 'Rust server' : 'Java process'} is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
+    return `Seed Hosting can’t confirm how ${server.name}’s last session or hand-off ended, so this PC keeps it locked. Make sure no ${server.game === 'rust' ? 'Rust server' : 'Java process'} is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
   }
 
   /** Choose (or clear) the always-on group of the SELECTED world. With no world yet, the choice is the PC's single
@@ -7992,6 +8064,42 @@ export class SeedHostApplication {
     }
   }
 
+  /**
+   * This PC was out of contact and the group gave the world to somebody else, so what runs here is a second copy that
+   * can never be handed over. With nobody on, it stops now (its progress becomes a backup, see settleIfGroupWentOn).
+   * With players on, they and the host are told once, and it stops when they have left.
+   */
+  private async groupWentOnWhileRunning(revision: NonNullable<SeedHostApplication['hostSessionRevision']>): Promise<boolean> {
+    const relay = this.saved.peers.find((entry) => entry.fingerprint === revision.relayFingerprint), running = this.process;
+    const status = relay ? await relayStatus(this.identity, relay, { retries: 0 }).catch(() => null) : null;
+    if (!status || status.generation <= revision.generation || !running || this.hostSessionRevision?.reservation !== revision.reservation) return false;
+    const { serverId } = revision, who = status.ownerName ? `${status.ownerName} has the world now` : 'the group has a newer copy of the world';
+    this.log(`The group went on without this PC while it was out of contact: ${who}. What is played here is not shared with the group.`, serverId);
+    let told = false;
+    const look = async (): Promise<void> => {
+      if (!this.opened || this.process !== running || running.state !== 'running' || this.activeServer()?.id !== serverId) return;
+      if (!this.busy) {
+        const rust = this.activeServer()?.game === 'rust';
+        const players = await this.knownPlayers(serverId) ?? (rust ? null : this.livePlayersByServer.get(serverId)?.size ?? 0);
+        if (this.process !== running || this.busy) { again(); return; }
+        if (players === 0) {
+          await this.stopServer().catch((error) => { if ((error as { code?: string })?.code !== GROUP_WENT_ON) this.log('Stopping this PC’s copy: ' + String((error as Error)?.message ?? error).slice(0, 300), serverId); });
+          if (running.pid === undefined) this.emitEvent({ type: 'group-went-on', serverId, stopped: true });
+          return;
+        }
+        if (!told) {
+          told = true;
+          try { running.sendCommand('say This PC lost contact with the group, and the group went on without it. What you play here is only kept as a backup. The server stops when everyone has left.'); } catch { /* It just stopped. */ }
+          this.emitEvent({ type: 'group-went-on', serverId, stopped: false });
+        }
+      }
+      again();
+    };
+    const again = () => { setTimeout(() => { void look().catch(() => again()); }, Math.min(30_000, 60 * (this.options.groupHostReconnectMs ?? 500))).unref(); };
+    void look().catch(() => again());
+    return true;
+  }
+
   private scheduleHostSessionReconnect(): void {
     if (!this.opened || this.hostSessionReconnectTimer) return;
     const rev = this.hostSessionRevision;
@@ -8005,8 +8113,8 @@ export class SeedHostApplication {
       if (!this.opened || !current || this.process?.state !== 'running' || this.activeServer()?.id !== current.serverId || this.groupHostSession) return;
       void this.openGroupHostSession({
         generation: current.generation, snapshotId: current.snapshotId, lineage: current.lineage, reservation: current.reservation,
-      }, current.serverId, current.relayFingerprint).catch(() => {
-        this.scheduleHostSessionReconnect();
+      }, current.serverId, current.relayFingerprint).catch(async () => {
+        if (!await this.groupWentOnWhileRunning(current)) this.scheduleHostSessionReconnect();
       });
     }, delayMs);
     this.hostSessionReconnectTimer.unref?.();
@@ -8553,7 +8661,8 @@ export class SeedHostApplication {
         if (!status) throw new Error('The group’s always-on PC no longer has a copy of the world.' + unchanged);
         if (status.state !== 'transferred' || status.owner === me) return status;
         const name = status.ownerName ?? 'Another member';
-        if (status.hosting && (!yielded || (stillHandingOver && Date.now() < handoverDeadline))) {
+        // While it hands over, its server is already off and the world is still being stored: not hosting, not free yet.
+        if (stillHandingOver ? Date.now() < handoverDeadline : status.hosting && !yielded) {
           // "Address + server": the always-on PC runs the world only while nobody else does; it hands it over now.
           const keep = await relayAlwaysOnStatus(this.identity, relay).catch(() => null);
           if (keep?.alwaysOn?.mode === 'server' && keep.alwaysOn.device === status.owner) {
@@ -8561,6 +8670,7 @@ export class SeedHostApplication {
             // Asked before and still at it: an always-on PC with an older version answers at once, so don't hurry it.
             if (yielded) await new Promise(resolve => setTimeout(resolve, 1000));
             yielded = true;
+            stillHandingOver = false;
             await relayAlwaysOnYield(this.identity, relay).catch((error) => {
               // Its answer is only that 90 seconds have passed: a big world is still being saved and stored.
               if (/hand the world over in time/.test(String((error as Error)?.message ?? error)) && Date.now() < handoverDeadline) { stillHandingOver = true; return; }

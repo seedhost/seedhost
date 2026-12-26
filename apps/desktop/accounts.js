@@ -1147,22 +1147,25 @@
     const unavailable=!status?.configured;
     $('account-unavailable').hidden=!unavailable;
     if(unavailable)$('account-unavailable').textContent=status?'No account directory is configured. Local hosting still works.':'Checking account availability…';
-    $('account-submit').textContent=working?'Please wait…':mode==='register'?'Sign up':'Log in';
-    for(const id of ['account-username','account-password','account-submit','account-mode'])$(id).disabled=working||unavailable;
+    $('account-submit').textContent=working?'Please wait…':mode==='register'?'Sign up':mode==='recover'?'Set password':'Log in';
+    for(const id of ['account-username','account-password','account-submit','account-mode','account-code','account-forgot'])$(id).disabled=working||unavailable;
     $('account-close').disabled=$('account-offline').disabled=working;
   }
   function setAccountMode(next){
     mode=next;
     $('account-form').dataset.mode=mode;
-    const register=mode==='register';
-    $('account-password').value='';
-    $('account-password').minLength=register?12:4;
-    $('account-password').autocomplete=register?'new-password':'current-password';
+    const register=mode==='register',recover=mode==='recover';
+    $('account-password').value=$('account-code').value='';
+    $('account-password').minLength=register||recover?12:4;
+    $('account-password').autocomplete=register||recover?'new-password':'current-password';
+    document.querySelector('label[for="account-password"]').textContent=recover?'New password':'Password';
     $('account-username-help').hidden=$('account-password-help').hidden=!register;
+    $('account-code-field').hidden=!recover;$('account-code').required=recover;
+    $('account-forgot').hidden=mode!=='login';
     $('account-error').hidden=true;
-    $('account-title').textContent=register?'Create an account':'Welcome back';
-    $('account-question').textContent=register?'Already have an account?':'New to Seed Hosting?';
-    $('account-mode').textContent=register?'Log in':'Sign up';
+    $('account-title').textContent=register?'Create an account':recover?'Set a new password':'Welcome back';
+    $('account-question').textContent=register?'Already have an account?':recover?'Know your password?':'New to Seed Hosting?';
+    $('account-mode').textContent=register||recover?'Log in':'Sign up';
     renderAccountForm();
   }
   function openAccount(next,firstRun=false){
@@ -1186,17 +1189,51 @@
   $('account-dialog').addEventListener('cancel',event=>{if(working)event.preventDefault();else $('account-password').value='';});
   $('account-mode').addEventListener('click',()=>{
     if(working)return;
-    setAccountMode(mode==='register'?'login':'register');
+    setAccountMode(mode==='login'?'register':'login');
     $($('account-username').value?'account-password':'account-username').focus();
+  });
+  $('account-forgot').addEventListener('click',()=>{
+    if(working)return;
+    setAccountMode('recover');
+    $($('account-username').value?'account-code':'account-username').focus();
+  });
+  // Shown once: the directory keeps only a digest, so this is the person's one chance to save the code.
+  function showRecoveryCode(code){
+    if(typeof code!=='string'||!code)return Promise.resolve();
+    const dialog=$('account-recovery');
+    $('account-recovery-code').textContent=code;$('account-recovery-copy').textContent='Copy';
+    dialog.showModal();
+    return new Promise(resolve=>dialog.addEventListener('close',()=>{$('account-recovery-code').textContent='';resolve();},{once:true}));
+  }
+  $('account-recovery').addEventListener('cancel',event=>event.preventDefault());
+  // Chromium closes a dialog on a second Escape even when `cancel` was refused.
+  $('account-recovery').addEventListener('keydown',event=>{if(event.key==='Escape')event.preventDefault();});
+  $('account-recovery-done').addEventListener('click',()=>$('account-recovery').close());
+  $('account-recovery-copy').addEventListener('click',async()=>{
+    try{await navigator.clipboard.writeText($('account-recovery-code').textContent);$('account-recovery-copy').textContent='Copied ✓';}
+    catch{$('account-recovery-copy').textContent='Select it and press Ctrl+C';}
+  });
+  $('profile-recovery').addEventListener('click',async()=>{
+    if(working||!status?.signedIn||!status.online)return;
+    const password=$('profile-current-password').value;
+    if(!password){$('account-profile-feedback').textContent='Type your current password first.';$('profile-current-password').focus();return;}
+    clearProfilePasswords();working=true;$('account-profile-feedback').textContent='';render();
+    let code='';
+    try{code=(await window.seedhost.call('accountRecoveryCode',{password}))?.recoveryCode;}
+    catch(e){$('account-profile-feedback').textContent=message(e);}
+    finally{working=false;render();}
+    await showRecoveryCode(code);
   });
   $('account-form').addEventListener('submit',async event=>{
     event.preventDefault();if(working||!status?.configured||!$('account-form').reportValidity())return;
     working=true;$('account-error').hidden=true;render();
-    const finishLoading=window.seedLoading?.begin(mode==='register'?'Creating your account…':'Signing in…');
-    const credentials={username:$('account-username').value,password:$('account-password').value};
+    const finishLoading=window.seedLoading?.begin(mode==='register'?'Creating your account…':mode==='recover'?'Setting your new password…':'Signing in…');
+    const credentials={username:$('account-username').value,...(mode==='recover'?{code:$('account-code').value}:{}),password:$('account-password').value};
     $('account-password').value='';
     try{
-      applyStatus(await window.seedhost.call(mode==='register'?'accountRegister':'accountLogin',credentials));
+      const {recoveryCode,...signedInAs}=await window.seedhost.call({register:'accountRegister',recover:'accountRecover'}[mode]??'accountLogin',credentials);
+      applyStatus(signedInAs);
+      await showRecoveryCode(recoveryCode);
       const state=await window.seedhost.call('getState');
       hasGroup=Boolean(state?.relay); serverName=validText(state?.server?.name)?state.server.name:'';
       $('account-dialog').close();changed();
