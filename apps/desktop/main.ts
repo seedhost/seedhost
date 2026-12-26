@@ -1813,7 +1813,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         }
         case 'rustPublicAddressDisable':return publicAddress.disableRust(p.id as string);
 
-        // ---- SeedHost Premium, Cloud Sync & DeepSeek Agentic Helper IPC handlers ----
+        // ---- SeedHost Premium, Cloud Sync & DeepSeek Agentic Server Engineer IPC handlers ----
         case 'premiumStatus':{
           const linkError=await linkPremium();
           const account=await accounts.status().catch(()=>null);

@@ -1,4 +1,4 @@
-/* SeedHost Premium — Redesigned Storefront, Cloud Backups & DeepSeek V4.1 Flash Agentic Helper
+/* SeedHost Premium — Redesigned Storefront, Cloud Backups & DeepSeek V4.1 Flash Agentic Server Engineer
    Built strictly on SeedHost native design tokens (tokens.css) for dark & light theme parity. */
 
 .premium-page {
@@ -589,7 +589,7 @@
   border: 1px solid var(--c-border);
 }
 
-/* ---- DeepSeek V4.1 Flash Agentic Helper Drawer ---- */
+/* ---- DeepSeek V4.1 Flash Agentic Server Engineer Drawer ---- */
 .agent-drawer {
   margin: 0 0 0 auto;
   height: 100vh;
@@ -615,6 +615,11 @@
   flex-direction: column;
   height: 100%;
 }
+
+/* With the add-on the same chat fills its own page. */
+.engineer-page:not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
+.engineer-page > .agent-drawer-inner { flex: 1; width: 100%; height: auto; min-height: 0; max-width: var(--content-max); margin: 0 auto; overflow: hidden; border: 1px solid var(--c-border); border-radius: var(--r-lg, 14px); background: var(--c-surface-1); }
+.engineer-page #agent-drawer-close { display: none; }
 
 .agent-drawer-head {
   display: flex;

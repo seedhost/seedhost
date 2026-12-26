@@ -3065,7 +3065,9 @@
     const k = keepOnline ?? keepOnlineLast;
     const fingerprint = state?.server?.group?.fingerprint ?? null;
     // Only the owner can move the group; members never see the switch. Rust/Bedrock keep their own addresses.
-    const show = Boolean(fingerprint && k?.youOwn && k.fingerprint === fingerprint && state?.server?.game !== 'rust' && cloudGroup && !cloudGroup.unavailable);
+    // A PC that already keeps the group online does this job: the card would only be an ad. Turning that off brings it back.
+    const pcKeepsIt = Boolean(k && k.mode !== 'off' && (k.keptByThisPc || k.keptBy)) && !cloudGroupBusy && !['serving', 'moving'].includes(cloudGroup?.group?.state);
+    const show = Boolean(fingerprint && k?.youOwn && k.fingerprint === fingerprint && state?.server?.game !== 'rust' && cloudGroup && !cloudGroup.unavailable && !pcKeepsIt);
     if (card.hidden !== !show) card.hidden = !show;
     if (!show) return;
     const g = cloudGroup.group, serving = g?.state === 'serving', moving = cloudGroupBusy || g?.state === 'moving';
@@ -3127,6 +3129,7 @@
     if (card.hidden) { syncKeepOnlinePolling(null, null); $('group-address-kept').hidden = true; $('group-address')?.classList.remove('is-kept-online'); return; }
     const fingerprint = state.server.group.fingerprint;
     if (keepOnlineFor !== fingerprint && bridgeReady && !keepOnlineInFlight) void refreshKeepOnline();
+    if (typeof renderCloudGroup === 'function') renderCloudGroup();
     const live = keepOnline, k = live ?? keepOnlineLast;
     const offline = Boolean((k && k.online === false) || (!live && keepOnlineLast && keepOnlineError));
     const offlineReason = (k && k.online === false ? k.offlineDetail : keepOnlineError) || '';

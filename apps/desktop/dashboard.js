@@ -1296,7 +1296,7 @@
   const modsBody = addPage('mods', 'Mods', 'Modrinth & client pack', 'i-puzzle'); modsBody.append($('mods-details'));
 
   // Friends is a static global page: its account card never moves between ordinary and hosting contexts.
-  pages.splice(pages.length - 1, 0, 'friends', 'premium');
+  pages.splice(pages.length - 1, 0, 'friends', 'engineer', 'premium');
   // Direct device trust is an advanced app setting, not friend enrollment.
   $('settings-advanced').append($('advanced-peers'));
 
@@ -2330,7 +2330,7 @@
   }
   $('rail-add-server')?.addEventListener('click', () => { if (!$('add-server').disabled) $('add-server').click(); else selectPage('home'); });
   function syncRoute() {
-    const serverPage = !['home', 'friends', 'premium', 'settings'].includes(currentPage);
+    const serverPage = !['home', 'friends', 'engineer', 'premium', 'settings'].includes(currentPage);
     // Remembered backend selection is not an opened workspace. Home stays a library;
     // its stop-first control remains available if a server is running.
     const workspaceOpen = serverPage && Boolean(state?.server);
@@ -2347,8 +2347,8 @@
 
   function selectPage(name, focus = false) {
     if (TAB_GROUPS[name]) { const group = name; name = groupMemory[group] || TAB_GROUPS[group][0]; if (focus) { selectPage(name); $(group + '-tab').focus(); return; } }
-    if (!pages.includes(name)) return;
-    if (!['home', 'friends', 'premium', 'settings'].includes(name) && !state?.server) return;
+    if (!pages.includes(name) || (name === 'engineer' && $('engineer-tab').hidden)) return;
+    if (!['home', 'friends', 'engineer', 'premium', 'settings'].includes(name) && !state?.server) return;
     const pageChanged = currentPage !== name;
     currentPage = name;
     for (const p of pages) {
@@ -2367,7 +2367,7 @@
     syncRoute();
     if (focus) $(name + '-tab').focus();
     // Seeing the place a notification is about clears its badge.
-    window.seedNotifications?.seen?.(['home', 'friends', 'premium', 'settings'].includes(name) ? { page: name } : { serverId: state?.server?.id });
+    window.seedNotifications?.seen?.(['home', 'friends', 'engineer', 'premium', 'settings'].includes(name) ? { page: name } : { serverId: state?.server?.id });
     // Ordinary page changes are observable so the guide closes instead of floating over another workspace.
     if (pageChanged) window.dispatchEvent(new Event('seedhost-page-changed'));
   }
@@ -2375,8 +2375,8 @@
   // One fixed information architecture (redesign 2/7): app places in the sidebar (Home, Friends, App settings in the
   // footer), then the open world's seven tabs. Sharing and Settings group the tools that used to be separate tabs;
   // those keep their old tab ids as sub-tabs, so every existing click target and panel id is unchanged.
-  const TAB_ORDER = ['home', 'friends', 'settings', 'premium', 'operate', 'console', 'players', 'mods', 'backups', 'peers', 'tunnels', 'scheduler', 'server-settings', 'server-files'];
-  const GLOBAL_PAGES = ['home', 'friends', 'settings', 'premium'];
+  const TAB_ORDER = ['home', 'friends', 'engineer', 'settings', 'premium', 'operate', 'console', 'players', 'mods', 'backups', 'peers', 'tunnels', 'scheduler', 'server-settings', 'server-files'];
+  const GLOBAL_PAGES = ['home', 'friends', 'engineer', 'settings', 'premium'];
   const TAB_GROUPS = { sharing: ['peers', 'tunnels'], 'world-settings': ['server-settings', 'scheduler', 'server-files'] };
   const WORLD_TABS = ['operate', 'console', 'players', 'mods', 'backups', 'sharing', 'world-settings'];
   const groupMemory = {}, groupTabs = {};

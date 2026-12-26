@@ -23,22 +23,22 @@ const text = id => page.locator(id).textContent();
 const keep = { fingerprint: pin, mode: 'off', keptBy: null, keptByThisPc: false, waitingForOwner: false, request: null, youOwn: true, address: null, addressState: null, addressDetail: null, problem: null, migrated: false };
 const serving = { group: pin, label: 'moss-island', address: 'moss-island.play.seedhost.org', state: 'serving', error: null, custody: 'owned', cloudBytes: 300 * 1024 ** 2, revisions: 2, pendingUpload: false, problem: null, since: 1 };
 
-async function open(cloud, { youOwn = true, hold = null, keepResult = null } = {}) {
+async function open(cloud, { youOwn = true, hold = null, keepResult = null, keptOn = {} } = {}) {
   await page.evaluate(() => window.dashboardFixture.reset()); await page.reload();
   await page.waitForFunction(() => document.querySelector('#splash').hidden);
-  await page.evaluate(({ pin, cloud, keep, youOwn, hold, keepResult }) => {
+  await page.evaluate(({ pin, cloud, keep, youOwn, hold, keepResult, keptOn }) => {
     const f = window.dashboardFixture.read();
     f.state.relay = { name: 'Group', fingerprint: pin, parkOnStop: true };
     f.state.server.group = { name: 'Group', fingerprint: pin, parkOnStop: true };
     f.state.servers[0].group = { fingerprint: pin, parkOnStop: true };
     f.state.server.ownership = { state: 'transferred', owner: pin }; f.state.pendingGroups = [];
-    const responses = { keepOnlineStatus: { value: { ...keep, youOwn } }, cloudGroupStatus: { value: cloud },
+    const responses = { keepOnlineStatus: { value: { ...keep, youOwn, ...keptOn } }, cloudGroupStatus: { value: cloud },
       cloudKeepGroup: keepResult ?? { value: { state: 'serving' } },
       groupHostingOverview: { value: [{ serverId: 'alpha', hosting: false, holder: null, holderName: null, holderIsThisPc: false }] } };
     window.dashboardFixture.set({ state: f.state, friends: { members: [{ name: 'Angel', fingerprint: f.state.deviceId, you: true }], canManage: true, owner: f.state.deviceId, custody: 'parked', holder: null },
       responses, ...(hold ? { holdCalls: [hold] } : {}) });
     document.dispatchEvent(new Event('visibilitychange'));
-  }, { pin, cloud, keep, youOwn, hold, keepResult });
+  }, { pin, cloud, keep, youOwn, hold, keepResult, keptOn });
   await page.locator('#server-list [data-action="open"][data-id="alpha"]').click(); await page.locator('#sharing-tab').click(); await page.locator('#peers-tab').click();
   await page.waitForFunction(() => !document.getElementById('keep-online-card').hidden && !/Checking/.test(document.getElementById('keep-online-status').textContent));
 }
@@ -106,4 +106,16 @@ test('on: Move back to my PC uses the existing verified move; when Cloud Sync en
   assert.equal(await page.locator('#cloud-group-off').isVisible(), true);
   assert.match(await page.locator('#cloud-group-off').getAttribute('class'), /button-primary/);
   assert.equal(await page.locator('#cloud-group-on').isVisible(), false);
+});
+
+test('a group that a PC already keeps online shows no Cloud Sync card; one that rests in the cloud still does', async () => {
+  const free = { signedIn: true, entitled: false, quotaBytes: 0, usedBytes: 0, group: null };
+  for (const keptOn of [{ mode: 'address', keptBy: 'omarchy' }, { mode: 'server', keptBy: 'This PC', keptByThisPc: true }]) {
+    await open(free, { keptOn });
+    await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'cloudGroupStatus'));
+    await page.waitForTimeout(300);
+    assert.equal(await visible(), false, JSON.stringify(keptOn));
+  }
+  await open({ signedIn: true, entitled: true, quotaBytes: 15 * 1024 ** 3, usedBytes: 0, group: serving }, { keptOn: { mode: 'address', keptBy: 'SeedHost Cloud' } });
+  await page.waitForFunction(() => !document.getElementById('cloud-group-card').hidden);
 });

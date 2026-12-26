@@ -1,4 +1,4 @@
-/* SeedHost Premium Modular Subscription Builder, Cloud Backups & DeepSeek V4.1 Flash Agentic Helper */
+/* SeedHost Premium Modular Subscription Builder, Cloud Backups & DeepSeek V4.1 Flash Agentic Server Engineer */
 'use strict';
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -178,6 +178,23 @@
     }
   }
 
+  /** The add-on is active. While Premium can't be reached the last known answer stands, so the tab doesn't come and go. */
+  let engineerOwned = false;
+  function agentEntitled() {
+    const sub = premiumData?.subscription;
+    if (sub || !premiumData?.account?.signedIn) engineerOwned = Boolean(sub?.entitlements?.active && sub.entitlements.agentTier && sub.entitlements.agentTier !== 'none');
+    return engineerOwned;
+  }
+  /** One chat, two homes: its own sidebar page with the add-on, the drawer (with the offer) without it. */
+  function placeEngineer() {
+    const tab = $('engineer-tab'), panel = $('engineer-panel'), drawer = $('agent-helper-drawer'), chat = document.querySelector('.agent-drawer-inner');
+    if (!tab || !panel || !drawer || !chat) return;
+    const owned = agentEntitled(), home = owned ? panel : drawer;
+    if (chat.parentElement !== home) { if (drawer.open) drawer.close(); home.append(chat); renderAgentDrawer(); }
+    if (tab.hidden === owned) tab.hidden = !owned;
+    if (!owned && window.seedNav?.current?.() === 'engineer') window.seedNav.select('premium');
+  }
+
   function renderPremium() {
     const data = premiumData;
     const sub = data?.subscription;
@@ -185,14 +202,10 @@
 
     const badge = $('nav-premium-badge');
     if (badge) {
-      if (sub?.entitlements?.active) {
-        badge.textContent = sub.formattedMonthly;
-        badge.hidden = false;
-      } else {
-        badge.textContent = 'OPTIONAL';
-        badge.hidden = false;
-      }
+      badge.hidden = !sub?.entitlements?.active;
+      badge.textContent = badge.hidden ? '' : sub.formattedMonthly;
     }
+    placeEngineer();
 
     const accountPill = $('premium-account-pill');
     if (accountPill) {
@@ -310,7 +323,7 @@
       }
     };
 
-    buildTierCards('modular-agent-tiers', 'agent', catalog.agentPlans, 'Skip Agentic Helper');
+    buildTierCards('modular-agent-tiers', 'agent', catalog.agentPlans, 'Skip Agentic Server Engineer');
     buildTierCards('modular-sync-tiers', 'cloudSync', catalog.cloudSyncPlans, 'Local backups only');
 
     // Sync Quick Pick preset pills highlight
@@ -323,7 +336,7 @@
     const selectedItems = [];
     const a = catalog.agentPlans.find((p) => p.id === draftSelection.agent);
     const s = catalog.cloudSyncPlans.find((p) => p.id === draftSelection.cloudSync);
-    if (a) selectedItems.push({ group: 'Agentic Helper', tier: TIER_UI[a.id]?.shortName || a.name, fullName: a.name, priceCents: a.priceCents });
+    if (a) selectedItems.push({ group: 'Agentic Server Engineer', tier: TIER_UI[a.id]?.shortName || a.name, fullName: a.name, priceCents: a.priceCents });
     if (s) selectedItems.push({ group: 'Cloud Sync & Storage', tier: TIER_UI[s.id]?.shortName || s.name, fullName: s.name, priceCents: s.priceCents });
     const totalCents = selectedItems.reduce((sum, item) => sum + item.priceCents, 0);
 
@@ -544,7 +557,7 @@
     }
   }
 
-  // ---- DeepSeek V4.1 Flash Personal Agentic Helper Drawer ----
+  // ---- DeepSeek V4.1 Flash Personal Agentic Server Engineer Drawer ----
 
   function appendInlineFormatted(parent, text) {
     // Pure-DOM inline parser for **bold** and `code` (zero innerHTML).
@@ -701,7 +714,7 @@
     renderAgentContextBar();
     renderAgentStarters();
 
-    const entitled = Boolean(premiumData?.subscription?.entitlements?.active && premiumData?.subscription?.entitlements?.agentTier !== 'none');
+    const entitled = agentEntitled();
     const paywall = $('agent-paywall-card');
     const body = $('agent-chat-body');
     if (paywall) paywall.hidden = entitled;
@@ -718,7 +731,7 @@
       quotaEl.textContent = `Monthly allowance: ${pctNum.toFixed(1)}% used (${quota.messagesUsed} turns)`;
       if (quotaBar) { quotaBar.hidden = false; quotaBar.value = Math.min(100, pctNum); }
     } else if (quotaEl) {
-      quotaEl.textContent = entitled ? 'DeepSeek V4.1 Flash active' : 'Requires Agentic Helper add-on';
+      quotaEl.textContent = entitled ? 'DeepSeek V4.1 Flash active' : 'Requires Agentic Server Engineer add-on';
       if (quotaBar) quotaBar.hidden = true;
     }
 
@@ -746,7 +759,7 @@
       const welcome = document.createElement('div');
       welcome.className = 'agent-bubble is-assistant';
       welcome.append(renderRichMarkdown(
-        'Hi! I’m your **SeedHost Agentic Helper** powered by **DeepSeek V4.1 Flash**.\n\n'
+        'Hi! I’m your **SeedHost Agentic Server Engineer** powered by **DeepSeek V4.1 Flash**.\n\n'
         + 'Ask me in plain English to:\n'
         + '- **Fix crashes or errors** by reading your logs & crash reports\n'
         + '- **Stop lag & tune RAM** with safe backed-up config changes\n'
@@ -898,9 +911,10 @@
     }
     await refreshPremium();
     await refreshAgentState();
+    const entitled = agentEntitled();
     const dlg = $('agent-helper-drawer');
-    if (dlg && !dlg.open) dlg.showModal();
-    const entitled = Boolean(premiumData?.subscription?.entitlements?.active && premiumData?.subscription?.entitlements?.agentTier !== 'none');
+    if (entitled) window.seedNav?.select?.('engineer');
+    else if (dlg && !dlg.open) dlg.showModal();
     if (prefillAndSend && entitled) {
       void submitAgentPrompt(prefillAndSend);
     } else {
@@ -1099,6 +1113,7 @@
 
   window.addEventListener('seedhost-page-changed', () => {
     if (window.seedNav?.current?.() === 'premium') void refreshPremium();
+    if (window.seedNav?.current?.() === 'engineer') void refreshAgentState();
   });
 
   window.addEventListener('focus', () => {

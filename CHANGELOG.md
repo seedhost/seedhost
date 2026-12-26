@@ -7,7 +7,9 @@
 - **Before you turn them on:** Both switches first tell you which mods your friends need. Friends without the mods can still join. If your client pack lacks one of these mods, one button adds it.
 - **Reset world:** Now at the top right of each world’s page instead of at the bottom of Settings. It replaces **Refresh data**, because the page refreshes by itself.
 - **Overview:** The last console line and **Technical details** are gone. The console has its own tab, and folder locations are in **Settings → Storage**. The page now fits the window instead of scrolling.
-- **Top bar:** The **Agentic Helper** button is gone from the top of the window. The helper is still on the **Premium** page.
+- **Agentic Server Engineer:** The new name for the Agentic Helper. With the add-on it has its own tab under Home and Friends. The button at the top of the window is gone.
+- **Premium button:** No longer says **Optional**.
+- **Keep in SeedHost Cloud:** No longer shown for a group that one of your PCs already keeps online.
 - **Mods tab:** Installed mods are now one row you open when you need it, so the Modrinth search stays in view.
 - **Mods for players:** When a mod your players get needs another mod, that one is now added for them too, even if Modrinth lists it as server-only. Before, friends’ games could refuse to start (Tectonic without Lithostitched, for example).
 - **Rust servers:** New public addresses work again. playit now wants to know what each address is for, and refused the old request.

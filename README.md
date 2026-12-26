@@ -56,7 +56,7 @@
 
 ### Optional paid add-ons
 
-Hosting is free and needs neither of these. [SeedHost Premium](https://seedhost.org/premium) adds **Cloud Sync** (encrypted off-site backups, and a group world that friends can start while your PC is off) and the **Agentic Helper** (a chat that reads your server's logs and settings and helps fix problems). Minecraft always runs on a player's own PC.
+Hosting is free and needs neither of these. [SeedHost Premium](https://seedhost.org/premium) adds **Cloud Sync** (encrypted off-site backups, and a group world that friends can start while your PC is off) and the **Agentic Server Engineer** (a chat that reads your server's logs and settings and helps fix problems). Minecraft always runs on a player's own PC.
 
 ## Download
 

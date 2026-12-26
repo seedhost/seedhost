@@ -57,7 +57,7 @@ existing rules and tests.
 3. **Turning it on (one click per world, owner only)**: Premium checks the entitlement, the app picks the address name
    from the world name, invites SeedHost Cloud with an invitation only it can use, approves its Keep-online request
    (same click), and the cloud pulls the group with `home-move`. The current home PC must be online once for this move.
-   Progress shows on the world's Sharing → Group page. Solo worlds keep the existing Cloud Sync backups.
+   Progress shows on the world's Sharing → Group page. The card is hidden while a PC keeps the group online; turning that off shows it. Solo worlds keep the existing Cloud Sync backups.
 4. **Turning it off, or Cloud Sync ends**: "Move back to my PC" runs the existing verified move in reverse (files
    evicted from the server are restored from R2 and re-checked first). Once the owner's PC commits the move, SeedHost
    Cloud stops serving the group and its address, and deletes the R2 copy after a grace period (default 7 days). While

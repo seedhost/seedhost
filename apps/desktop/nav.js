@@ -54,7 +54,7 @@
     replaying = true;
     try {
       const sameWorld = !target.server || target.server === activeServer()?.id;
-      if (!sameWorld && !['home', 'friends', 'premium', 'settings'].includes(target.page)) { if (!openWorld(target.server)) return false; }
+      if (!sameWorld && !['home', 'friends', 'engineer', 'premium', 'settings'].includes(target.page)) { if (!openWorld(target.server)) return false; }
       else if (!goPage(target.page)) return false;
       cursor += step; return true;
     } finally { replaying = false; }
@@ -113,7 +113,7 @@
     add('Go to', 'Friends', () => goPage('friends'), { keywords: 'people requests invitations groups', shortcut: 'Ctrl 2' });
     add('Go to', 'SeedHost Premium', () => goPage('premium'), { keywords: 'subscription modular cloud sync billing ai helper' });
     add('Go to', 'App settings', () => goPage('settings'), { keywords: 'preferences options', shortcut: 'Ctrl ,' });
-    add('Actions', 'Open Agentic Helper (DeepSeek V4.1 Flash)', () => window.seedPremium?.openAgent?.(), { keywords: 'ai assistant helper deepseek fix crash lag rust minecraft' });
+    add('Actions', 'Open Agentic Server Engineer (DeepSeek V4.1 Flash)', () => window.seedPremium?.openAgent?.(), { keywords: 'ai assistant helper deepseek fix crash lag rust minecraft' });
     for (const [cat, label, words] of [['appearance', 'Appearance', 'theme accent colour dark light density motion sound'], ['app', 'App and updates', 'window startup tray updates version'], ['advanced', 'Advanced', 'direct transfers pc to pc fingerprint trusted'], ['storage', 'Storage', 'free up space disk clean delete backups cache'], ['help', 'Help & feedback', 'report issue bug problem broken feedback support github']]) {
       add('App settings', label, () => { goPage('settings'); press($('settings-cat-' + cat)); }, { keywords: 'settings ' + words });
     }

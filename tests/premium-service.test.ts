@@ -226,7 +226,7 @@ test('PremiumService enforces auth, Stripe webhooks, DeepSeek $1.50/$3.00 spend 
     });
     assert.equal(blockedStandard.status, 429);
 
-    // Upgrading to Agentic Helper Pro ($5.00/mo -> $3.00 API cap) immediately unlocks the extra $1.50 headroom!
+    // Upgrading to Agentic Server Engineer Pro ($5.00/mo -> $3.00 API cap) immediately unlocks the extra $1.50 headroom!
     await sendWebhook({
       type: 'checkout.session.completed',
       data: {

@@ -100,7 +100,7 @@ const TOOL_TRACE_LABELS: Record<string, string> = {
 };
 
 const SYSTEM_PROMPT = [
-  'You are SeedHost Agentic Helper, an expert, friendly Minecraft & Rust server engineer running on DeepSeek V4.1 Flash inside SeedHost.',
+  'You are SeedHost Agentic Server Engineer, an expert, friendly Minecraft & Rust specialist running on DeepSeek V4.1 Flash inside SeedHost.',
   'You help players and hosts diagnose crashes, fix lag, tune RAM, find and install compatible Modrinth mods/plugins, manage players (whitelist/op/ban), configure Rust & Oxide servers, and keep backups healthy.',
   'Guidelines:',
   '1. Always verify real evidence using read-only tools before diagnosing a problem (read_latest_logs, read_crash_reports, list_mods_or_plugins, read_config_file, inspect_memory_advice, inspect_performance_and_backups, search_modrinth_mods, check_mod_updates).',
@@ -448,7 +448,7 @@ function parseCurrentXmxMiB(args: string[] | undefined): number | null {
 }
 
 /**
- * DeepSeek V4.1 Flash Personal Agentic Helper controller.
+ * DeepSeek V4.1 Flash Personal Agentic Server Engineer controller.
  * - Auto-injects compact live server context so replies are faster and use fewer tokens.
  * - Executes read-only diagnostic tools automatically across up to 6 turns.
  * - Converts mutating tool calls into approval-first proposals with diff previews, pre-edit backups,
@@ -850,7 +850,7 @@ export class AgenticHelper {
     const server = state.server;
     if (!server) throw new Error('No active server selected');
 
-    const reason = String(args.reason ?? 'Recommended by SeedHost Agentic Helper').slice(0, 300);
+    const reason = String(args.reason ?? 'Recommended by SeedHost Agentic Server Engineer').slice(0, 300);
     const risk: AgentActionRisk = DESTRUCTIVE_TOOLS.has(tool)
       ? 'destructive'
       : SAFE_AUTO_APPROVE_TOOLS.has(tool)

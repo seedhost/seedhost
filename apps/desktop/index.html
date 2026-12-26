@@ -219,6 +219,7 @@
         <button id="operate-tab" class="nav-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="operate-panel" tabindex="0"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><span class="nav-copy"><span class="nav-text">My server</span><span class="nav-sub">Start, backups &amp; mods</span></span><span id="nav-server-led" class="led" aria-hidden="true"></span></button>
         <button id="console-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="console-panel" tabindex="-1" hidden><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-console"/></svg></span><span class="nav-copy"><span class="nav-text">Console</span><span class="nav-sub">Live server output</span></span></button>
         <button id="friends-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="friends-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-friends"/></svg></span><span class="nav-copy"><span class="nav-text">Friends</span><span class="nav-sub">People &amp; requests</span></span><span id="nav-requests-count" class="nav-count nav-alert-count" aria-hidden="true" hidden></span><span id="nav-keep-online-alert" class="nav-count nav-keep-online-alert" aria-hidden="true" hidden></span></button>
+        <button id="engineer-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="engineer-panel" tabindex="-1" hidden><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-command"/></svg></span><span class="nav-copy"><span class="nav-text">Agentic Server Engineer</span><span class="nav-sub">Diagnose &amp; fix your server</span></span></button>
         <button id="peers-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="peers-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-friends"/></svg></span><span class="nav-copy"><span class="nav-text">Friends</span><span class="nav-sub">Share hosting</span></span><span id="nav-friend-count" class="nav-count" hidden></span></button>
       </div>
       <section class="rail-section" aria-labelledby="rail-heading">
@@ -230,7 +231,7 @@
         <div class="footer-nav">
           <button class="guide-button" id="nav-setup" type="button"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-guide"/></svg></span><span class="nav-copy"><span class="nav-text">Setup guide</span><span class="nav-sub">Step by step</span></span></button>
           <button id="settings-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></span><span class="nav-copy"><span class="nav-text">App settings</span><span class="nav-sub">Look, startup &amp; updates</span></span><span id="nav-update-badge" class="nav-count nav-update-badge" hidden>NEW</span></button>
-          <button id="premium-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="premium-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg></span><span class="nav-copy"><span class="nav-text">Premium</span><span class="nav-sub">AI helper &amp; Cloud Sync</span></span><span id="nav-premium-badge" class="nav-count" hidden>MODULAR</span></button>
+          <button id="premium-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="premium-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg></span><span class="nav-copy"><span class="nav-text">Premium</span><span class="nav-sub">Server engineer &amp; Cloud Sync</span></span><span id="nav-premium-badge" class="nav-count" hidden></span></button>
         </div>
         <div class="footer-row">
           <button id="profile-open" type="button" class="profile-button" aria-haspopup="dialog" data-hint="Profile and account settings"><span id="profile-avatar" class="avatar" aria-hidden="true"></span><span class="profile-copy"><span class="profile-label">Profile</span><span id="profile-name" class="section-caption"></span></span><span id="device-led" class="led" aria-hidden="true"></span></button>
@@ -301,7 +302,7 @@
         </div>
       </div>
       <div id="error-banner" class="notice notice-error" role="alert" hidden>
-        <span id="error-text"></span><button id="error-undo-mods" type="button" class="button button-small" hidden>Undo the last mod change</button><button id="error-ask-ai" type="button" class="button button-small" data-hint="Ask your Agentic Helper to diagnose and fix this error"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Ask Agentic Helper</button><button id="error-copy" type="button" class="button button-small button-quiet">Copy details</button><button id="dismiss-error" type="button" class="text-button" aria-label="Dismiss error">Dismiss</button>
+        <span id="error-text"></span><button id="error-undo-mods" type="button" class="button button-small" hidden>Undo the last mod change</button><button id="error-ask-ai" type="button" class="button button-small" data-hint="Ask your Agentic Server Engineer to diagnose and fix this error"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Ask Agentic Server Engineer</button><button id="error-copy" type="button" class="button button-small button-quiet">Copy details</button><button id="dismiss-error" type="button" class="text-button" aria-label="Dismiss error">Dismiss</button>
       </div>
 
       <!-- ===== My server ===== -->
@@ -663,6 +664,9 @@
         </div>
       </section>
 
+      <!-- Agentic Server Engineer: premium.js moves the chat here while the add-on is active; without it the drawer shows the offer. -->
+      <section id="engineer-panel" class="page engineer-page" role="tabpanel" aria-labelledby="engineer-tab" hidden></section>
+
       <!-- ===== SeedHost Premium (Modular Add-ons & Cloud Sync) ===== -->
       <section id="premium-panel" class="page" role="tabpanel" aria-labelledby="premium-tab" hidden>
         <div class="page-inner premium-page">
@@ -674,7 +678,7 @@
             </div>
             <div class="premium-header-actions">
               <span id="premium-account-pill" class="badge">Free plan</span>
-              <button id="premium-open-agent-btn" type="button" class="button button-small"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Helper</button>
+              <button id="premium-open-agent-btn" type="button" class="button button-small"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Server Engineer</button>
               <button id="premium-account-toggle-btn" type="button" class="button button-small" disabled>Connecting…</button>
             </div>
           </header>
@@ -715,7 +719,7 @@
           <div id="premium-view-builder">
             <div class="premium-presets" aria-label="Quick plan presets">
               <span class="premium-presets-label">Quick picks:</span>
-              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none">Agentic Helper Only <strong>$2.50</strong></button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none">Agentic Server Engineer Only <strong>$2.50</strong></button>
               <button type="button" class="premium-preset-pill" data-preset-agent="none" data-preset-sync="sync_15gb">Cloud Sync Only <strong>$2.50</strong></button>
               <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="sync_15gb">Starter Bundle <strong>$5.00</strong> <span class="premium-pill-tag">Popular</span></button>
               <button type="button" class="premium-preset-pill" data-preset-agent="agent_pro" data-preset-sync="sync_50gb">Power Host <strong>$10.00</strong></button>
@@ -728,14 +732,14 @@
                     <span class="premium-module-icon is-ai" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span>
                     <div class="premium-module-copy">
                       <div class="premium-module-title-row">
-                        <h2 id="mod-agent-title">Agentic Helper</h2>
+                        <h2 id="mod-agent-title">Agentic Server Engineer</h2>
                         <span class="agent-model-chip">DeepSeek V4.1 Flash</span>
                       </div>
                       <p class="field-help">Your personal server mechanic. Finds why a server crashed or lagged and proposes 1-click fixes with an automatic backup first.</p>
                     </div>
                   </div>
                   <div id="modular-agent-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-agent-title"></div>
-                  <ul class="premium-perks-list" aria-label="Agentic Helper features">
+                  <ul class="premium-perks-list" aria-label="Agentic Server Engineer features">
                     <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Inspects live logs, configs, mods &amp; Rust plugins automatically</span></li>
                     <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Shows an exact preview and backs up your world before applying fixes</span></li>
                     <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Destructive changes always wait for your confirmation</span></li>
@@ -1614,9 +1618,9 @@
     <div class="agent-drawer-inner">
       <header class="agent-drawer-head">
         <div>
-          <h2 id="agent-drawer-title"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Helper <span class="agent-model-chip">DeepSeek V4.1 Flash</span></h2>
+          <h2 id="agent-drawer-title"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Server Engineer <span class="agent-model-chip">DeepSeek V4.1 Flash</span></h2>
         </div>
-        <button id="agent-drawer-close" type="button" class="icon-button" aria-label="Close Agentic Helper"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+        <button id="agent-drawer-close" type="button" class="icon-button" aria-label="Close Agentic Server Engineer"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </header>
 
       <div id="agent-context-bar" class="agent-context-bar" role="status">
@@ -1626,13 +1630,13 @@
 
       <div id="agent-paywall-card" class="agent-messages" hidden>
         <div class="card rust-card">
-          <h3>Unlock your Agentic Helper</h3>
+          <h3>Unlock your Agentic Server Engineer</h3>
           <p class="field-help">Powered by <strong>DeepSeek V4.1 Flash</strong>. Reads your logs and crash reports, recommends &amp; installs compatible Modrinth mods, tunes RAM &amp; lag settings, manages players, and fixes Rust/Oxide configs — always with a backup first.</p>
           <ul class="field-help agent-paywall-list">
             <li><strong>Standard — $2.50/mo</strong> · Everyday troubleshooting, lag fixes &amp; config edits</li>
             <li><strong>Pro — $5.00/mo</strong> · 2× monthly AI allowance for big modpacks &amp; Rust servers</li>
           </ul>
-          <button id="agent-paywall-upgrade-btn" type="button" class="button button-primary">Add Agentic Helper in Premium</button>
+          <button id="agent-paywall-upgrade-btn" type="button" class="button button-primary">Add Agentic Server Engineer in Premium</button>
         </div>
       </div>
 
