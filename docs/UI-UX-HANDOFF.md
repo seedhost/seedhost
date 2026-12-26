@@ -143,7 +143,7 @@ Sidebar                                   World workspace
 4. **Faster public address.** playit starts at the same time as Minecraft, not after it.
 5. **Keep this group online, member view.** Members who aren't the keeping PC see information only: who keeps it online, the address, the mode, and whether that PC is online (with a last-seen time). The owner also gets **Turn off** and **Move to another PC**. Short network blips no longer show a "disconnected" error: it needs about 35 s of real outage.
 6. **Group edits.** Any member can rename the world or change its photo.
-   - **Reset world** (Settings → Server danger zone): backup first, then a seed choice (new random / same / my own). Owner-only unless the owner allows it in Group settings.
+   - **Reset world** (a row on Overview): backup first, then a seed choice (new random / same / my own). Owner-only unless the owner allows it in Group settings.
    - **Server properties autosave** (no Save button; a "Saved" pill and inline validation).
 7. **Shared live console.** Every group member sees the host's console live and can type commands. Each command is shown with who sent it (for example `@alex: /time set day`).
 

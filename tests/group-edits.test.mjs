@@ -311,13 +311,17 @@ test('UI: member can rename and open photo dialog, Reset world enforces group se
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#server-photo-trigger').isEnabled(), true, 'any group member can change world photo when stopped');
 
-  // Open World Settings: Reset world button is disabled for member when membersCanResetWorld is false, with hover reason.
-  await page.locator('#world-settings-tab').click();
-  await page.locator('#server-settings-tab').click();
-  await page.waitForFunction(() => !document.querySelector('#property-motd').disabled);
+  // Overview: Reset world is disabled for a member when membersCanResetWorld is false, and the row says why.
   assert.equal(await page.locator('#reset-world-btn').isVisible(), true);
   assert.equal(await page.locator('#reset-world-btn').isDisabled(), true, 'member cannot reset when group setting is off');
   assert.match((await page.locator('#reset-world-btn').getAttribute('data-hint')) || '', /owner/i);
+  assert.match(await page.locator('#reset-world-help').textContent(), /Only the group owner can reset the world/);
+
+  // Open World Settings.
+  await page.locator('#world-settings-tab').click();
+  await page.locator('#server-settings-tab').click();
+  await page.waitForFunction(() => !document.querySelector('#property-motd').disabled);
+  assert.equal(await page.locator('#reset-world-btn').isVisible(), false, 'Reset world is on Overview, not here');
 
   // Properties autosave: Save properties button is GONE!
   assert.equal(await page.locator('#properties-save').count(), 0, 'Save properties button must be removed');
@@ -358,6 +362,8 @@ test('UI: member can rename and open photo dialog, Reset world enforces group se
   await page.waitForFunction(() => !document.querySelector('#reset-world-btn').disabled);
 
   // Open Reset world dialog: default is random, custom shows input, confirm calls resetWorld.
+  await page.locator('#operate-tab').click();
+  assert.match(await page.locator('#reset-world-help').textContent(), /Start fresh with a new map/);
   await page.locator('#reset-world-btn').click();
   await page.locator('#reset-world-dialog').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#reset-world-seed-random').isChecked(), true, 'New random seed is default');

@@ -247,9 +247,11 @@
 
 /* Reset world card & dialog */
 #profile-details:not([open]) > :not(summary) { display: none; }
-.reset-world-card { display: grid; gap: var(--s-4); justify-items: start; border-color: color-mix(in srgb, var(--c-danger) 28%, var(--c-border)); }
-.reset-world-card h2 { margin: 0; }
-.reset-world-card > .field-help { margin: 0; color: var(--c-text-2); }
+.reset-world-card { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.reset-world-copy { display: grid; gap: 3px; min-width: 0; }
+.reset-world-card > .button { flex: none; }
+.reset-world-card h2 { margin: 0; justify-self: start; font: var(--t-label); font-weight: 600; }
+.reset-world-card .field-help { margin: 0; color: var(--c-text-2); }
 .reset-world-card #reset-world-feedback:empty { display: none; }
 .reset-world-dialog { width: min(460px, calc(100vw - 48px)); }
 .reset-world-seeds { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; border: 0; }

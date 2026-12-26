@@ -1009,14 +1009,14 @@
     }
   });
   settingsBody.append($('profile-details'));
-  // Danger area: Reset world (removes world folders only, backs up first, respects owner/group permission).
-  settingsBody.insertAdjacentHTML('beforeend',
-    '<section id="reset-world-card" class="card dashboard-card group-danger reset-world-card">' +
-      '<h2 data-hint="Saves a backup first, then replaces only the world map folders. Server properties, mods, ops, bans and whitelist stay intact.">Reset world</h2>' +
-      '<p class="field-help">Start fresh with a new map. Keeps settings and mods.</p>' +
-      '<div class="page-actions"><button id="reset-world-btn" type="button" class="button button-danger">Reset world…</button></div>' +
-      '<p id="reset-world-feedback" class="field-help" role="status" aria-live="polite"></p>' +
-    '</section>');
+  // Reset world: one quiet row on Overview (removes world folders only, backs up first, respects owner/group permission).
+  const RESET_WORLD_HELP = 'Start fresh with a new map. Keeps settings and mods.';
+  const resetWorldCard = el('section', 'card reset-world-card'); resetWorldCard.id = 'reset-world-card'; resetWorldCard.setAttribute('aria-labelledby', 'reset-world-heading');
+  resetWorldCard.innerHTML = '<div class="reset-world-copy"><h2 id="reset-world-heading" data-hint="Saves a backup first, then replaces only the world map folders. Server properties, mods, ops, bans and whitelist stay intact.">Reset world</h2>' +
+      '<p id="reset-world-help" class="field-help">' + RESET_WORLD_HELP + '</p>' +
+      '<p id="reset-world-feedback" class="field-help" role="status" aria-live="polite"></p></div>' +
+      '<button id="reset-world-btn" type="button" class="button button-danger" aria-describedby="reset-world-help">Reset world…</button>';
+  $('operate-panel').querySelector('.page-inner').append(resetWorldCard);
   let resetWorldBusy = false;
   function renderResetWorld() {
     const btn = $('reset-world-btn');
@@ -1038,6 +1038,8 @@
     const hint = disableReason || 'Always saves a backup first, then generates a fresh map.';
     btn.dataset.hint = hint;
     btn.title = hint;
+    const help = $('reset-world-help'), text = disableReason || RESET_WORLD_HELP;
+    if (help && help.textContent !== text) help.textContent = text;
   }
   function selectedResetSeedMode() {
     const checked = document.querySelector?.('#reset-world-dialog input[name="reset-world-seed-mode"]:checked');
@@ -1639,7 +1641,7 @@
   for (const [id, label] of [['players', 'Players online'], ['version', 'Version'], ['backup', 'Last backup'], ['port', 'Port'], ['mods', 'Server mods']]) {
     const item = el('div', 'overview-fact'); const dt = el('dt', '', label); dt.id = 'overview-' + id + '-label'; const value = el('dd', '', '—'); value.id = 'overview-' + id; item.append(dt, value); facts.append(item);
   }
-  performance.before(facts, overviewExtras);
+  performance.before(facts, overviewExtras, resetWorldCard);
   const crashCard = el('section', 'card dashboard-card crash-diagnosis-card'); crashCard.id = 'crash-diagnosis-card'; crashCard.hidden = true; crashCard.setAttribute('role', 'alert');
   crashCard.innerHTML = '<div class="compact-heading"><div><span id="crash-category-badge" class="badge is-failed">Crash</span><h2 id="crash-headline">Server crashed unexpectedly</h2></div><div class="page-actions"><button id="crash-start-again" type="button" class="button button-small" hidden>Start again</button><button id="crash-open-reports" type="button" class="button button-small">Inspect crash reports</button><button id="crash-dismiss" type="button" class="text-button">Dismiss</button></div></div><p id="crash-suggestion" class="crash-suggestion"></p><p id="crash-meta" class="field-help"></p>';
   facts.before(crashCard);
