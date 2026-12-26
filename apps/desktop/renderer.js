@@ -2023,14 +2023,7 @@
     $('server-heading').textContent = serverKindLine(server);
     $('server-empty').hidden = Boolean(server);
     renderServers(blocked);
-    $('server-info').hidden = !server;
-    $('server-directory').textContent = server?.serverDir || '—';
-    $('store-directory').textContent = server?.storeDir || '—';
-    $('snapshot-id').textContent = server?.snapshotId || 'No backup yet';
     const ownership = server?.ownership;
-    $('server-details').hidden = !server;
-    $('ownership-state').textContent = !server ? '—' : !ownership ? 'Unknown · hosting blocked' :
-      typeof ownership === 'object' ? `${ownership.state || 'Unknown'} · ${ownership.owner === state.deviceId ? 'this device' : 'another / unknown device'}` : String(ownership);
     const processLabels = { offline: 'Stopped', failed: 'Failed', running: 'Hosting', starting: 'Starting', stopping: 'Stopping' };
     const stopRecovery = server?.stopRecovery;
     const finishingStop = typeof state?.busy === 'string' && state.busy.startsWith('stopServer');
@@ -2104,6 +2097,8 @@
     const needsJava = Boolean(server) && !hint && !active && (!server.profile?.executable || !server.profile?.args?.length);
     $('server-action-hint').textContent = needsJava ? 'Choose Java before starting: open the Setup guide → Memory → Advanced: change Java.' : hint; $('server-action-hint').hidden = !needsJava && !hint;
     renderPublishPending(blocked);
+    // This Overview card only holds two notices; without either there is nothing to frame.
+    document.querySelector('#operate-panel .server-card').hidden = $('stop-recovery-reminder').hidden && $('publish-pending').hidden;
     $('server-toolbar').hidden = !server;
     for (const id of ['mods-details', 'profile-details', 'console-section', 'server-status']) $(id).hidden = !server;
     if (typeof window.seedServerHeader?.sync === 'function') {
@@ -2115,8 +2110,6 @@
     $('console-tab').hidden = !server;
     if (!server && $('console-tab').getAttribute('aria-selected') === 'true') selectPage('operate');
     const logs = window.seedDashboard.logsFor(state);
-    $('console-peek').hidden = !server || !logs.length;
-    $('console-peek-line').textContent = logs.length ? logs[logs.length - 1] : 'No process output yet.';
     renderConsoleControls(blocked);
     $('console-empty').hidden = Boolean(logs.length);
     $('device-fingerprint').value = state?.deviceId || '';
@@ -4347,7 +4340,6 @@
     else if (name === 'storage') void refreshDataLocation();
     else if (!updateInfo?.downloading && !updateInfo?.busy) stopUpdatePoll();
   });
-  $('open-console').addEventListener('click', () => selectPage('console'));
   $('start-listener').addEventListener('click', () => {
     if ($('start-listener').disabled) return;
     return runAction('startPeerListener');

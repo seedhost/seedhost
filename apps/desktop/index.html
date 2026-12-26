@@ -394,7 +394,6 @@
               </div>
               <p id="server-action-hint" class="action-hint" hidden></p>
               <div id="publish-pending" class="well publish-pending" role="status" hidden><p id="publish-pending-copy" class="field-help"></p><button id="retry-publish" type="button" class="button button-small">Retry hand-off</button></div>
-              <div id="console-peek" class="console-peek well" hidden><span class="console-peek-prompt" aria-hidden="true">›_</span><p id="console-peek-line" class="console-peek-line mono">No process output yet.</p><button id="open-console" type="button" class="text-button">Open console</button></div>
               <div id="relay-card" class="relay-card well" hidden>
                 <div class="compact-heading"><h3>The group’s world <span id="relay-name" class="section-caption"></span></h3><span id="relay-holder" class="subtle-label">NOT CHECKED</span></div>
                 <p id="relay-help" class="field-help">Between hosts the group keeps the latest world, so a friend can pick it up even when this PC is off.</p>
@@ -415,12 +414,6 @@
                   </div>
                 </div>
               </div>
-              <details id="server-details" class="server-details"><summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Technical details</span></summary><dl id="server-info" class="server-facts well" hidden>
-                <div><dt>Managed server</dt><dd id="server-directory" class="mono"></dd></div>
-                <div><dt>Backup store</dt><dd id="store-directory" class="mono"></dd></div>
-                <div><dt>Latest backup</dt><dd id="snapshot-id" class="mono"></dd></div>
-                <div><dt>Who can host</dt><dd id="ownership-state"></dd></div>
-              </dl></details>
             </div>
 
             <!-- ===== First-class Rust Dedicated Server Workspace (shown when active server is Rust) ===== -->

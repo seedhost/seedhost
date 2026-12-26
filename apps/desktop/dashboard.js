@@ -2113,7 +2113,6 @@
         helpEl.dataset.hint = 'Stop the server before saving a backup.';
       }
     }
-    $('console-peek-line').textContent = logs.at(-1) || 'No process output yet.';
     if ($('console-jump')) $('console-jump').hidden = $('follow-logs').checked || logs.length === 0;
   }
   // Following pauses by itself when someone scrolls up to read, and resumes from Jump to latest or at the bottom.

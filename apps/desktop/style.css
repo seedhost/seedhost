@@ -267,20 +267,10 @@ body.is-splashing .activity { visibility: hidden; }
 .getting-started code { color: var(--text); }
 .server-toolbar { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; padding: 16px 4px 4px; border-top: 1px solid var(--line); }
 .action-hint { margin-top: 12px; color: var(--warning); font-size: var(--fs-small); line-height: 1.6; }
-.console-peek { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 8px 8px 8px 14px; }
-.console-peek-prompt { color: var(--accent-text); font-family: var(--font-mono); font-weight: 600; }
-.console-peek-line { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--fs-small); white-space: nowrap; text-overflow: ellipsis; }
 .player-gateway, .relay-card { margin-top: 14px; padding: 14px 16px; }
 .player-gateway > p { margin-top: 6px; overflow-wrap: anywhere; }
 .relay-card > .field-help { margin-top: 6px; }
 .relay-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
-.server-details { margin-top: 12px; }
-.server-details > summary { padding: 6px 0; color: var(--dim); font-size: var(--fs-small); font-weight: 600; border: 0 !important; }
-.server-details[open] > summary { margin-bottom: 8px; }
-.server-facts { display: grid; gap: 7px; padding: 12px 14px; }
-.server-facts > div { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 10px; font-size: var(--fs-small); }
-.server-facts dt { color: var(--dim); }
-.server-facts dd { color: var(--muted); overflow-wrap: anywhere; }
 .snapshot-history > .field-help { margin-top: 6px; }
 .backup-policy-bar { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--well); }
 .backup-policy-group { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }

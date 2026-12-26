@@ -6,6 +6,7 @@
 - **Far terrain:** Another switch adds Distant Horizons and its SeedGen add-on, for the server and for the client pack your friends get. Seed Hosting picks versions that work together: SeedGen 0.9.1 breaks with Distant Horizons 3.4 and newer, and mod updates now respect that.
 - **Before you turn them on:** Both switches first tell you which mods your friends need. Friends without the mods can still join. If your client pack lacks one of these mods, one button adds it.
 - **Reset world:** Now at the top right of each world’s page instead of at the bottom of Settings. It replaces **Refresh data**, because the page refreshes by itself.
+- **Overview:** The last console line and **Technical details** are gone. The console has its own tab, and folder locations are in **Settings → Storage**.
 - **Mods tab:** Installed mods are now one row you open when you need it, so the Modrinth search stays in view.
 - **Mods for players:** When a mod your players get needs another mod, that one is now added for them too, even if Modrinth lists it as server-only. Before, friends’ games could refuse to start (Tectonic without Lithostitched, for example).
 - **Rust servers:** New public addresses work again. playit now wants to know what each address is for, and refused the old request.

@@ -115,7 +115,7 @@ try {
   await a.app.close(); a = undefined;
   await b.page.bringToFront(); await click(b.page, '#check-relay'); await holder(b.page, 'WAITING WITH THE GROUP');
   await click(b.page, '#claim-relay'); await idle(b.page);
-  await b.page.waitForFunction(() => document.querySelector('#ownership-state').textContent.includes('this device'));
+  await b.page.waitForFunction(async () => { const s = await window.seedhost.call('getState'); return s.server?.ownership?.owner === s.deviceId; });
   const claimed = await state(b.page);
   assert.equal(await readFile(path.join(claimed.server.serverDir, 'world.bin'), 'utf8'), 'played on A');
   assert.equal(claimed.server.profile.executable, '', 'B does not inherit the executable path from A');
@@ -140,7 +140,7 @@ try {
   a = await launch('a');
   await click(a.page, '#check-relay'); await holder(a.page, 'WAITING WITH THE GROUP');
   await click(a.page, '#claim-relay'); await idle(a.page);
-  await a.page.waitForFunction(() => document.querySelector('#ownership-state').textContent.includes('this device'));
+  await a.page.waitForFunction(async () => { const s = await window.seedhost.call('getState'); return s.server?.ownership?.owner === s.deviceId; });
   const back = await state(a.page);
   assert.equal(back.server.ownership.generation, 4);
   assert.equal(await readFile(path.join(back.server.serverDir, 'world.bin'), 'utf8'), 'played on B');

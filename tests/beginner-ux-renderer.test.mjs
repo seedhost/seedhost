@@ -233,8 +233,8 @@ test('Operate with a server uses plain words and keeps addresses honest', async 
   await page.locator('#backups-tab').click();
   assert.equal(await page.getByRole('button', { name: 'Save backup', exact: true }).count(), 1);
   assert.equal(await page.locator('#snapshot-history-title').textContent(), 'Backups');
-  assert.equal(await page.locator('#server-details').evaluate(d => d.open), false, 'paths and IDs are folded away');
-  assert.equal(await page.locator('#server-directory').isVisible(), false);
+  assert.equal(await page.locator('#console-peek, #server-details').count(), 0, 'Overview shows no log line, paths or IDs');
+  assert.equal(await page.locator('#operate-panel .server-card').evaluate(n => n.hidden), true, 'and no empty card is left behind');
   assert.equal(await page.locator('#join-help, .marquee, #ticker-track').count(), 0, 'the recap and join widgets are gone');
   assert.match(await page.locator('#server-list .server-card-address').textContent(), /No public address yet/, 'no address is fabricated without a playit record');
   await page.waitForFunction(() => document.querySelectorAll('#snapshot-list li').length === 1);

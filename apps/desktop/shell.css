@@ -264,7 +264,7 @@ body.in-workspace .page-header .page-lead { margin-top: 4px; font-size: var(--fs
 .friend-list li.friend-item[data-initial] { grid-template-columns: 32px minmax(0, 1fr) auto auto; min-height: 0; padding-top: 10px; padding-bottom: 10px; }
 .friend-list li.friend-item[data-initial] > * { margin: 0; }
 #operate-panel .server-card { display: flex; flex-direction: column; gap: 10px; }
-#operate-panel .server-card > .console-peek, #operate-panel .server-card > #server-details { margin-top: 0; }
+#operate-panel .server-card[hidden], #operate-panel .server-section:has(> .server-card[hidden]):has(> #rust-workspace[hidden]) { display: none; }
 .friend-list li.friend-item[data-initial]::before { grid-row: auto; align-self: center; }
 .friend-list li.account-request[data-initial]::before { grid-row: 1 / span 3; }
 /* Multi-host: progressive disclosure — before a group exists, only the way to create one is shown. */

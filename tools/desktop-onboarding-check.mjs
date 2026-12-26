@@ -105,7 +105,7 @@ try {
   const original = await state(), firstSnapshot = original.server.snapshotId;
   await wait(() => document.querySelectorAll('#snapshot-list li').length > 0);
   await writeFile(path.join(original.server.serverDir, 'world-marker.txt'), 'revised\n');
-  await click('create-snapshot'); await wait(id => document.querySelector('#snapshot-id').textContent !== id, firstSnapshot);
+  await click('create-snapshot'); await wait(async id => (await window.seedhost.call('getState')).server?.snapshotId !== id, firstSnapshot);
   const revised = await state();
   await click('backups-tab');
   await wait(id => document.querySelector(`#snapshot-list button[data-snapshot="${id}"]`), firstSnapshot);
@@ -114,7 +114,7 @@ try {
   assert.equal((await state()).server.snapshotId, revised.server.snapshotId, 'cancelled restore leaves current revision intact');
   await native(1);
   await page.locator(`#snapshot-list button[data-snapshot="${firstSnapshot}"]`).click(); await settled();
-  await wait(dir => document.querySelector('#server-directory').textContent !== dir, revised.server.serverDir);
+  await wait(async dir => (await window.seedhost.call('getState')).server?.serverDir !== dir, revised.server.serverDir);
   const restored = await state();
   assert.notEqual(restored.server.serverDir, revised.server.serverDir);
   assert.equal(await readFile(path.join(restored.server.serverDir, 'world-marker.txt'), 'utf8'), 'original\n');
