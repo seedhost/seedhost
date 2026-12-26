@@ -38,7 +38,6 @@
 .setup-bedrock { margin: 14px 0; }
 .setup-bedrock:empty { display: none; }
 .bedrock-address-row .bedrock-address, .bedrock-address-row .bedrock-port { color: var(--accent-text); font-weight: 600; overflow-wrap: anywhere; user-select: all; }
-.home-library .server-row-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .home-library .server-empty { border: 0; padding: 18px 0; }
 #home-concurrency { margin-top: 14px; }
 

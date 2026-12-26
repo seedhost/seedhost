@@ -15,7 +15,6 @@ test('UX library whole card opens via click Enter Space without Open button; nes
    await name.focus();await name.press(key);await page.waitForFunction(()=>!document.querySelector('#operate-panel').hidden);
    await page.locator('#home-tab').click();
  }
- await row.locator('button[data-action="delete"]').click();await settled(page);
  assert.equal(await page.locator('#home-panel').isVisible(),true);
  await row.locator('.server-row-name').click();assert.equal(await page.locator('#operate-panel').isVisible(),true);
 });
@@ -39,6 +38,7 @@ test('UX Mods expanded discovery has visible compatibility sort placement chips 
  assert.equal(await page.locator('#mods-details').evaluate(n=>n.tagName),'SECTION');
  assert.equal(await page.locator('#mod-query').isVisible(),true);
  assert.equal(await page.locator('#mods-details select:visible').count(),0);
+ assert.equal(await page.locator('#server-mods').isVisible(),false,'closed at first');await page.locator('#installed-mods-toggle').click();
  assert.equal(await page.locator('#server-mods').isVisible(),true);assert.equal(await page.locator('#client-mods').isVisible(),true);
  // Sort, category, "works on" and the game version sit in one Filters dropdown; placement is chosen per mod at install.
  await page.locator('#mod-filters-button').click();
@@ -130,7 +130,7 @@ test('UX passive dashboard sampling is five-second data-page-only and manual ref
    return {before,early,due,mods:count()};
  });
  assert.equal(counts.early,counts.before);assert.equal(counts.due,counts.before+1);assert.equal(counts.mods,counts.due);
- await page.locator('#dashboard-refresh').click();await page.waitForFunction(n=>window.fixture.calls.filter(c=>c.method==='getServerDashboard').length===n,counts.due+1);
+ await page.evaluate(() => { void window.seedDashboard.refresh(); });await page.waitForFunction(n=>window.fixture.calls.filter(c=>c.method==='getServerDashboard').length===n,counts.due+1);
 });
 test('UX library retains focused cards through unchanged and busy polling while real labels update',async t=>{
  const page=await renderer(t,appState(server()));await page.locator('.server-row').focus();

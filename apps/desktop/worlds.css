@@ -62,12 +62,8 @@
 .home-library .server-card-address .field-help { margin: 0; color: var(--c-text-3); font: var(--t-small); }
 .home-library .server-card-address:has(.server-address-missing) { padding: 0; border: 0; background: none; }
 .home-library .server-card-address .server-address-missing { color: var(--c-text-3); font: var(--t-small); }
-.home-library .server-row-actions { justify-content: flex-end; padding-top: 0; border-top: 0; margin-top: auto; }
-.home-library .server-row-actions .button-danger { min-height: var(--h-sm); border-color: transparent; background: none; box-shadow: none; color: var(--c-text-3); }
-.home-library .server-row-actions .button-danger:hover:not(:disabled) { color: var(--c-danger-text); background: var(--c-danger-soft); }
-.home-library .server-row-actions .button-danger[aria-expanded="true"] { color: var(--c-danger-text); }
 
-/* Delete… asks right in the card: what goes, what stays, Cancel first. */
+/* Delete world asks under the tab row: what goes, what stays, Cancel first. */
 .delete-confirm { display: grid; gap: var(--s-3); padding: var(--s-5); border: 1px solid color-mix(in srgb, var(--c-danger) 35%, var(--c-border)); border-radius: var(--r-md);
   background: var(--c-danger-soft); animation: seed-rise var(--d-base) var(--ease-out); cursor: default; }
 .delete-confirm[hidden] { display: none; }
@@ -187,8 +183,11 @@ dialog#server-photo-dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
 /* A friend hosts this group world: no disabled Start floats on its own; the hint says why. */
 .power-switch[data-mode="elsewhere"] { display: none; }
 .server-workspace-header .action-hint { margin-top: var(--s-4); color: var(--c-text-2); font: var(--t-small); }
-.server-workspace-header .dashboard-bar #dashboard-refresh { background: transparent; border-color: transparent; box-shadow: none; color: var(--c-text-2); }
-.server-workspace-header .dashboard-bar #dashboard-refresh:hover:not(:disabled) { background: var(--c-surface-2); color: var(--c-text); }
+.server-workspace-header .dashboard-bar #delete-world { background: transparent; border-color: transparent; box-shadow: none; color: var(--c-text-2); }
+.server-workspace-header .dashboard-bar #delete-world:not(:disabled):is(:hover, [aria-expanded="true"]) { background: var(--c-danger-soft); color: var(--c-danger-text); }
+.server-workspace-header .dashboard-bar #delete-world:disabled { opacity: .5; }
+.delete-world-slot { margin: var(--s-5) 0; }
+.delete-world-slot[hidden] { display: none; }
 .server-workspace-header .dashboard-bar #dashboard-status { color: var(--c-text-3); font: var(--t-small); }
 
 /* Starting / stopping steps: done = green, now = amber, next = muted. */

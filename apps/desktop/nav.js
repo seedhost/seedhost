@@ -234,7 +234,8 @@
   }
   function focusFilter() {
     const page = nav()?.current();
-    const target = { console: 'console-filter', mods: 'installed-mod-query', friends: 'friend-add-username' }[page];
+    const mods = visible($('installed-mod-query')) ? 'installed-mod-query' : 'mod-query';
+    const target = { console: 'console-filter', mods, friends: 'friend-add-username' }[page];
     const node = target && $(target);
     if (visible(node)) { node.focus(); node.select?.(); return true; }
     return false;

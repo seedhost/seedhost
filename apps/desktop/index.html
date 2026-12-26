@@ -570,17 +570,17 @@
 
             <section id="mods-details" class="card mods-workspace" aria-label="Mods discovery and installed files">
               <div class="installed-mods-bar">
-                <h2 class="installed-mods-heading"><span id="mods-heading-title">Installed mods</span> <span id="mods-summary" class="summary-meta">Server &amp; client</span><span id="mod-updates-pill" class="mod-updates-pill" hidden></span></h2>
+                <h2 class="installed-mods-heading"><button id="installed-mods-toggle" type="button" class="installed-mods-toggle" aria-expanded="false" aria-controls="installed-mods-body"><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span id="mods-heading-title">Installed mods</span> <span id="mods-summary" class="summary-meta">Server &amp; client</span><span id="mod-updates-pill" class="mod-updates-pill" hidden></span></button></h2>
                 <button id="update-all-mods" type="button" class="button button-small mod-update-all" data-hint="Backs up the world, then updates every mod with an update." hidden><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg><span>Update all</span></button>
                 <label for="installed-mod-query" class="sr-only">Find installed mods</label>
-                <div class="installed-mods-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="installed-mod-query" type="search" maxlength="200" placeholder="Filter installed mods" autocomplete="off"></div>
+                <div id="installed-mods-search" class="installed-mods-search" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="installed-mod-query" type="search" maxlength="200" placeholder="Filter installed mods" autocomplete="off"></div>
               </div>
               <p id="group-edit-hint" class="field-help" role="status" hidden></p>
               <div id="mod-safety" class="mod-safety" role="status" aria-live="polite" hidden>
                 <div class="mod-safety-copy"><h3 id="mod-safety-title">Seed Hosting fixed this by itself</h3><p id="mod-safety-text" class="field-help"></p><ul id="mod-safety-fixes" class="mod-safety-fixes"></ul></div>
                 <button id="mod-undo" type="button" class="button button-small" hidden>Undo the last mod change</button>
               </div>
-              <div class="mods-panel">
+              <div id="installed-mods-body" class="mods-panel" hidden>
                 <div class="mods-column" data-kind="server">
                   <div class="compact-heading mods-section-head">
                     <span class="mods-section-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span>

@@ -592,7 +592,7 @@
     $('property-difficulty-lock').hidden = !hardcore;
     const unknown = Array.isArray(dashboard?.settings?.unknownKeys) ? ` (${dashboard.settings.unknownKeys.length} extra kept)` : '';
     const propHelp = $('properties-help');
-    propHelp.textContent = !dashboard ? 'Refresh data to read properties.'
+    propHelp.textContent = !dashboard ? 'Loading properties…'
       : dashboard.settingsError ? `Properties unavailable: ${dashboard.settingsError}.`
       : isRunning ? `Server is running — stop to edit properties. Applies next start.${unknown}`
       : stopped ? `Saves automatically. Applies next start.${unknown}`
@@ -1520,7 +1520,7 @@
         for (const [action, text] of [['edit', 'Edit'], ['run', 'Run now'], ['delete', 'Delete']]) { const b = button(text); b.dataset.jobAction = action; b.dataset.jobId = job.id; actions.append(b); }
         item.append(copy, actions); return item;
       },
-    })), dashboard ? 'No schedules yet. Add one below.' : 'Refresh data to load schedules.', 'field-help empty-line');
+    })), dashboard ? 'No schedules yet. Add one below.' : 'Loading schedules…', 'field-help empty-line');
     const owned = locallyOwned() || stoppedShared(), stopped = stoppedOwned(), canManage = canManagePlayers();
     $('login-world-row').hidden=!!state?.server?.group || !/Win/i.test(globalThis.navigator?.platform ?? '');
     $('login-world').checked=!!(state?.settings?.startAtLogin && dashboard?.hostingPrefs?.autoStart);
@@ -1597,7 +1597,11 @@
   serverHeader.append(document.querySelector('.server-identity'), $('header-address-bubble'), lifecycleStepper, $('server-recovery-reminder'), $('group-recovery-status'), $('group-recovery-actions'), $('server-action-hint'));
   const dashboardBar = el('div', 'dashboard-bar');
   const dashboardStatus = el('p', 'field-help'); dashboardStatus.id = 'dashboard-status'; dashboardStatus.setAttribute('role', 'status');
-  const dashboardRefresh = button('Refresh data'); dashboardRefresh.id = 'dashboard-refresh'; dashboardBar.append(dashboardStatus, dashboardRefresh); serverHeader.append(dashboardBar);
+  // Delete world sits at the end of the tab row and asks right under it (deleteConfirm). Data refreshes by itself.
+  const deleteWorld = button('Delete world…', 'button button-small button-danger'); deleteWorld.id = 'delete-world'; deleteWorld.setAttribute('aria-controls', 'delete-world-confirm'); deleteWorld.setAttribute('aria-expanded', 'false');
+  const deleteSlot = el('div', 'delete-world-slot'); deleteSlot.id = 'delete-world-confirm'; deleteSlot.hidden = true;
+  let pendingDelete = null;
+  dashboardBar.append(dashboardStatus, deleteWorld); serverHeader.append(dashboardBar);
  const backupsBody = addPage('backups', 'Backups', 'Local world revisions', 'i-backup');
  const backupActions = el('div', 'page-actions'); backupActions.append($('create-snapshot'), $('clean-up')); backupsBody.append(backupActions, $('snapshot-history'));
  $('operate-tab').querySelector('.nav-text').textContent = 'Overview'; $('operate-tab').querySelector('.nav-sub').textContent = 'Status & performance';
@@ -2224,7 +2228,7 @@
   async function refreshDashboard(force = false) {
     const id = selectedId(); if (!id || !hooks || blocked || (dashboardInFlight && !force)) return false;
     const finishLoading = force ? window.seedLoading?.begin('Refreshing performance and server details…') : null;
-    const token = ++dashboardRequest; dashboardInFlight = true; requestedAt = Date.now(); dashboardStatus.textContent = 'Loading server data…';
+    const token = ++dashboardRequest; dashboardInFlight = true; requestedAt = Date.now(); dashboardStatus.textContent = 'Loading server data…'; dashboardStatus.classList.remove('is-error');
     const stateLogs = JSON.stringify(state?.logs || []);
     try {
       const next = await window.seedhost.call('getServerDashboard', { id });
@@ -2232,11 +2236,10 @@
       if (!next || next.serverId !== id) throw new Error('The response belongs to a different server. Refresh to try again.');
       dashboard = next; dashboardId = id; dashboardStateLogs = stateLogs; renderDashboard(); dashboardStatus.textContent = 'Updated from this server'; return true;
     } catch (error) {
-      if (token === dashboardRequest && selectedId() === id) { dashboard = null; renderDashboard(); dashboardStatus.textContent = `Couldn’t load server data: ${reason(error)}. Use Refresh data to retry.`; }
+      if (token === dashboardRequest && selectedId() === id) { dashboard = null; renderDashboard(); dashboardStatus.textContent = `Couldn’t load server data: ${reason(error)}. Trying again…`; dashboardStatus.classList.add('is-error'); }
       return false;
     } finally { finishLoading?.(); if (token === dashboardRequest) dashboardInFlight = false; }
   }
-  dashboardRefresh.addEventListener('click', () => void refreshDashboard(true));
   const dashboardPages = new Set(['operate', 'players', 'scheduler', 'server-settings']);
   const DASHBOARD_SAMPLE_INTERVAL = 5000;
   const railList = $('rail-servers');
@@ -2339,7 +2342,6 @@
     serverHeader.hidden = !workspaceOpen;
     document.body?.classList.toggle('in-workspace', workspaceOpen);
     renderRail();
-    dashboardRefresh.disabled = blocked || !selectedId();
     renderPlayers(); renderSchedules(); renderProperties(); renderBedrock(); renderMemoryCard(); renderFiles(); renderResetWorld(); renderLifecycleStepper();
 
     if (dashboardPages.has(currentPage) && !dashboard && !dashboardInFlight) void refreshDashboard();
@@ -2370,6 +2372,7 @@
     // Seeing the place a notification is about clears its badge.
     window.seedNotifications?.seen?.(['home', 'friends', 'premium', 'settings'].includes(name) ? { page: name } : { serverId: state?.server?.id });
     // Ordinary page changes are observable so the guide closes instead of floating over another workspace.
+    if (pageChanged && GLOBAL_PAGES.includes(name)) closeDeleteConfirm(false);
     if (pageChanged) window.dispatchEvent(new Event('seedhost-page-changed'));
   }
   const groupOf = name => Object.keys(TAB_GROUPS).find(group => TAB_GROUPS[group].includes(name)) || null;
@@ -2383,7 +2386,7 @@
   const groupMemory = {}, groupTabs = {};
   // Two navigation levels: where you are in the app (sidebar) and which part of THIS world (header tabs).
   const serverTabs = el('div', 'server-tabs'); serverTabs.id = 'server-tabs'; serverTabs.setAttribute('role', 'tablist'); serverTabs.setAttribute('aria-label', 'World sections');
-  const tabsRow = el('div', 'server-tabs-row'); tabsRow.append(serverTabs, dashboardBar); serverHeader.append(tabsRow);
+  const tabsRow = el('div', 'server-tabs-row'); tabsRow.append(serverTabs, dashboardBar); serverHeader.append(tabsRow, deleteSlot);
   document.querySelector('.nav-tabs').append(...GLOBAL_PAGES.filter(name => name !== 'settings' && name !== 'premium').map(name => $(name + '-tab')));
   for (const [group, title, subtitle, icon] of [['sharing', 'Sharing', 'Group & how friends join', 'i-share'], ['world-settings', 'Settings', 'Server, automation & storage', 'i-sliders']]) {
     const tab = button('', 'nav-tab'); tab.id = group + '-tab'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', 'false'); tab.tabIndex = -1; tab.title = subtitle;
@@ -2436,7 +2439,7 @@
       $(group + '-tab').addEventListener('keydown', event => tabKeydown(group, event));
     }
     $('server-list').addEventListener('click', async event => {
-      if (!(event.target instanceof Element) || event.target.closest('button:not(.server-row-name),a,input,select,textarea,.delete-confirm')) return;
+      if (!(event.target instanceof Element) || event.target.closest('button:not(.server-row-name),a,input,select,textarea')) return;
       const b = event.target.closest('.server-row'); if (!b || b.getAttribute('aria-disabled') === 'true' || !hooks) return;
       if (!state.servers.some(s => s.id === b.dataset.serverId && s.active)) {
         if (!await hooks.runAction('selectServer', { id: b.dataset.serverId })) return;
@@ -2520,7 +2523,7 @@
       // reports this exact address as the verified join address of this exact server.
       const record = joinAddressFor((await window.seedhost.call('getState').catch(() => null))?.servers?.find(s => s.id === id));
       if (token !== addressCopyToken) return;
-      if (!record) { label('This address is no longer available. Refresh data.'); return; }
+      if (!record) { label('This address is no longer available.'); return; }
       await navigator.clipboard.writeText(record.address);
       // The completion claim is based on this live verdict again: a reading that changed during the write never claims success.
       const current = joinAddressFor((await window.seedhost.call('getState').catch(() => null))?.servers?.find(s => s.id === id));
@@ -2569,7 +2572,7 @@
     // The list heading and the one-at-a-time rule only mean something once there are worlds (two, for the rule).
     if ($('server-library-title')) $('server-library-title').hidden = servers.length === 0;
     limit.hidden = servers.length < 2;
-    if (pendingDelete && !servers.some(s => s.id === pendingDelete)) pendingDelete = null;
+    renderDeleteWorld();
     selectionHint.textContent = active ? `Stop ${state.server.name} before switching to another server. Home stays available while it runs.` : '';
     stopFirst.hidden = !active; stopFirst.disabled = busy || !['running', 'starting'].includes(state?.server?.state);
     running.hidden = !active; openRunning.disabled = busy;
@@ -2580,15 +2583,13 @@
     for (const name of ['operate', 'console', 'players', 'backups', 'scheduler', 'mods', 'tunnels', 'server-settings', 'server-files']) { const tab = $(name + '-tab'); if (tab) tab.disabled = !state?.server; }
     // The signature follows the display record: every visible address/reachability change must redraw the row.
     const listEl = $('server-list');
-    const cardSigs = servers.map(entry => JSON.stringify([entry.id, entry.name, entry.active, entry.state, entry.ownerName, entry.playerPort ?? null, entry.configured, Boolean(entry.group), entry.group?.fingerprint ?? null, Boolean(entry.autoStart), entry.icon ?? null, entry.ownership?.state ?? null, entry.ownership?.owner ?? null, entry.publicReservedAddress ?? null, deletePlayitLine(entry), joinAddressRecord(entry), hostingFor(entry), entry.active ? state?.server?.bedrock?.public ?? null : null]));
+    const cardSigs = servers.map(entry => JSON.stringify([entry.id, entry.name, entry.active, entry.state, entry.ownerName, entry.playerPort ?? null, entry.configured, Boolean(entry.group), entry.group?.fingerprint ?? null, Boolean(entry.autoStart), entry.icon ?? null, entry.ownership?.state ?? null, entry.ownership?.owner ?? null, entry.publicReservedAddress ?? null, joinAddressRecord(entry), hostingFor(entry), entry.active ? state?.server?.bedrock?.public ?? null : null]));
     const signature = JSON.stringify(cardSigs);
     const syncRowInteractive = (row, entry) => {
       const disabled = String(busy || (active && !entry?.active));
       row.setAttribute('aria-disabled', disabled);
       row.querySelector('.server-row-name').setAttribute('aria-disabled', disabled);
       row.title = active && !entry?.active ? `Stop ${state.server.name} before switching` : `Open ${entry?.name}`;
-      const remove = row.querySelector('button[data-action="delete"]'); if (remove) remove.disabled = busy || active;
-      const go = row.querySelector('.delete-confirm-go'); if (go) go.disabled = busy || active;
     };
     if (listEl.dataset.signature === signature) {
       for (const row of listEl.querySelectorAll('.server-row')) syncRowInteractive(row, servers.find(s => s.id === row.dataset.serverId));
@@ -2608,7 +2609,6 @@
         return prev;
       }
       const hadFocus = prev && (document.activeElement === prev || document.activeElement === prev.querySelector('.server-row-name'));
-      const hadDeleteFocus = prev && pendingDelete === entry.id && Boolean(document.activeElement && prev.contains(document.activeElement));
       const prevImg = prev?.querySelector('img.server-photo-img');
       const row = el('li', entry.active ? 'server-row is-current' : 'server-row'); row.dataset.serverId = entry.id; row.dataset.action = 'open'; row.dataset.id = entry.id; row.dataset.cardSignature = cardSig;
       // The same landscape follows a world through renames, reordering and live updates.
@@ -2636,15 +2636,11 @@
       // Bedrock needs the address and the port: shown separately, for the selected world that has them.
       const bedrockRow = entry.active && state?.server?.id === entry.id ? seedBedrock?.addressRow(state.server) ?? null : null;
       if (bedrockRow) copy.append(bedrockRow);
-      const a = el('div', 'server-row-actions');
-      // The list item remains a pointer target, but Open, Copy and Delete are sibling actions.
+      // The list item remains a pointer target, but Open and Copy are sibling actions.
       row.tabIndex = -1;
-      const remove = button('Delete…', 'button button-small button-danger'); remove.dataset.action = 'delete'; remove.dataset.id = entry.id; remove.disabled = busy || active;
-      remove.setAttribute('aria-expanded', String(pendingDelete === entry.id)); remove.setAttribute('aria-controls', 'delete-confirm-' + entry.id);
-      a.append(remove); row.append(top, copy, a, deleteConfirm(entry, busy || active));
+      row.append(top, copy);
       syncRowInteractive(row, entry);
       if (hadFocus) row.__restoreFocus = true;
-      else if (hadDeleteFocus) row.__restoreDeleteFocus = true;
       keep.add(row);
       return row;
     });
@@ -2652,24 +2648,23 @@
     rows.forEach((node, index) => {
       if (listEl.children[index] !== node) listEl.insertBefore(node, listEl.children[index] ?? null);
       if (node.__restoreFocus) { delete node.__restoreFocus; node.querySelector('.server-row-name').focus({ preventScroll: true }); }
-      else if (node.__restoreDeleteFocus) { delete node.__restoreDeleteFocus; node.querySelector('.delete-confirm-cancel')?.focus({ preventScroll: true }); }
     });
   }
-  // Delete is confirmed in the card itself: what goes, what stays, Cancel first. The main process still asks the
+  // Delete is confirmed under the tab row: what goes, what stays, Cancel first. The main process still asks the
   // operating system for the final consent, so a compromised page can never delete a world on its own.
-  let pendingDelete = null;
   const handedBack = entry => Boolean(entry.group) && entry.ownership?.state === 'transferred' && entry.ownership?.owner && entry.ownership.owner !== state?.deviceId;
   function deleteConfirm(entry, disabled) {
-    const box = el('div', 'delete-confirm'); box.id = 'delete-confirm-' + entry.id; box.hidden = pendingDelete !== entry.id;
-    box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', 'delete-confirm-title-' + entry.id);
+    const box = el('div', 'delete-confirm');
+    box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', 'delete-confirm-title');
     const name = entry.name || 'this world';
-    const title = el('strong', 'delete-confirm-title', `Delete ${name} from this PC?`); title.id = 'delete-confirm-title-' + entry.id;
+    const title = el('strong', 'delete-confirm-title', `Delete ${name} from this PC?`); title.id = 'delete-confirm-title';
     const detail = el('p', 'delete-confirm-detail', handedBack(entry)
       ? 'This PC leaves the hosting group and deletes its copy of the world and its backups. The group keeps the world. Other worlds are not touched. This cannot be undone.'
       : 'This deletes the world and its backups from this PC. Other worlds and the folder you imported from are not touched. This cannot be undone.');
     const playit = el('p', 'delete-confirm-playit', deletePlayitLine(entry));
-    const cancel = button('Cancel', 'button button-small delete-confirm-cancel'); cancel.dataset.deleteCancel = entry.id;
-    const go = button('Delete world', 'button button-small button-danger-solid delete-confirm-go'); go.dataset.action = 'delete-confirmed'; go.dataset.id = entry.id; go.disabled = disabled;
+    const cancel = button('Cancel', 'button button-small delete-confirm-cancel'); 
+    const go = button('Delete world', 'button button-small button-danger-solid delete-confirm-go'); go.disabled = disabled;
+    cancel.addEventListener('click', () => closeDeleteConfirm()); go.addEventListener('click', () => void deleteSelectedWorld(entry.id));
     const actions = el('div', 'delete-confirm-actions'); actions.append(cancel, go);
     box.append(title, detail, playit, actions); return box;
   }
@@ -2683,30 +2678,40 @@
     const owner = entry.active && $('group-address')?.dataset?.groupOwner === 'true';
     return (owner ? 'Also removed from playit.gg: its address and the group’s address.' : 'Also removed from playit.gg: its address, and the group’s address if you own the group.') + agent;
   }
-  function openDeleteConfirm(id) {
-    if (pendingDelete && pendingDelete !== id) closeDeleteConfirm(false);
-    pendingDelete = id;
-    const row = [...$('server-list').querySelectorAll('.server-row')].find(r => r.dataset.serverId === id); if (!row) return;
-    row.querySelector('.delete-confirm').hidden = false; row.classList.add('is-confirming');
-    row.querySelector('button[data-action="delete"]')?.setAttribute('aria-expanded', 'true');
-    row.querySelector('.delete-confirm-cancel')?.focus();
+  const deleteEntry = () => (state?.servers ?? []).find(entry => entry.id === selectedId()) ?? null;
+  function renderDeleteWorld() {
+    const entry = deleteEntry(), active = Boolean(state?.server && (!['offline', 'failed'].includes(state.server.state) || state.server.ownership?.state === 'hosting'));
+    deleteWorld.hidden = !entry; deleteWorld.disabled = blocked || active;
+    deleteWorld.dataset.hint = active ? 'Stop the server before deleting this world.' : 'Asks first. Deletes this world and its backups from this PC.';
+    if (pendingDelete && (pendingDelete !== entry?.id || active)) pendingDelete = null;
+    deleteWorld.setAttribute('aria-expanded', String(Boolean(pendingDelete))); deleteSlot.hidden = !pendingDelete;
+    if (!pendingDelete) { deleteSlot.replaceChildren(); delete deleteSlot.dataset.signature; return; }
+    const signature = JSON.stringify([entry.id, entry.name, handedBack(entry), deletePlayitLine(entry)]);
+    if (deleteSlot.dataset.signature !== signature) {
+      const focused = document.activeElement?.closest?.('.delete-confirm-go') ? '.delete-confirm-go' : deleteSlot.contains(document.activeElement) ? '.delete-confirm-cancel' : null;
+      deleteSlot.dataset.signature = signature; deleteSlot.replaceChildren(deleteConfirm(entry, blocked));
+      if (focused) deleteSlot.querySelector(focused)?.focus();
+    }
+    deleteSlot.querySelector('.delete-confirm-go').disabled = blocked;
   }
   function closeDeleteConfirm(focus = true) {
-    const id = pendingDelete; pendingDelete = null; if (!id) return;
-    const row = [...$('server-list').querySelectorAll('.server-row')].find(r => r.dataset.serverId === id); if (!row) return;
-    row.querySelector('.delete-confirm').hidden = true; row.classList.remove('is-confirming');
-    const remove = row.querySelector('button[data-action="delete"]'); remove?.setAttribute('aria-expanded', 'false');
-    if (focus) remove?.focus();
+    if (!pendingDelete) return;
+    pendingDelete = null; renderDeleteWorld();
+    if (focus) deleteWorld.focus();
   }
-  $('server-list').addEventListener('click', event => {
-    const target = event.target instanceof Element ? event.target : null; if (!target) return;
-    const remove = target.closest('button[data-action="delete"]');
-    if (remove && !remove.disabled) { if (pendingDelete === remove.dataset.id) closeDeleteConfirm(); else openDeleteConfirm(remove.dataset.id); return; }
-    if (target.closest('.delete-confirm-cancel')) { closeDeleteConfirm(); return; }
-    // renderer.js runs the delete for this button; the card closes its question either way.
-    if (target.closest('.delete-confirm-go') && !target.closest('.delete-confirm-go').disabled) closeDeleteConfirm(false);
+  async function deleteSelectedWorld(id) {
+    if (!hooks || blocked || pendingDelete !== id) return;
+    closeDeleteConfirm(false);
+    // The world's own page is gone with it.
+    await hooks.runAction('deleteServer', { id }, () => { $('server-list').dataset.signature = ''; selectPage('home', true); });
+  }
+  deleteWorld.addEventListener('click', () => {
+    if (deleteWorld.disabled) return;
+    if (pendingDelete) { closeDeleteConfirm(); return; }
+    pendingDelete = selectedId(); renderDeleteWorld();
+    deleteSlot.querySelector('.delete-confirm-cancel')?.focus();
   });
-  $('server-list').addEventListener('keydown', event => { if (event.key === 'Escape' && pendingDelete) { event.preventDefault(); event.stopPropagation(); closeDeleteConfirm(); } });
+  deleteSlot.addEventListener('keydown', event => { if (event.key === 'Escape' && pendingDelete) { event.preventDefault(); event.stopPropagation(); closeDeleteConfirm(); } });
   /** The card meta says where the latest copy of the world is kept, in plain words (never "unknown" or "the relay"). */
   function whereStored(ownerName) {
     const name = typeof ownerName === 'string' ? ownerName.trim() : '';
@@ -2755,5 +2760,5 @@
   }
   document.addEventListener?.('visibilitychange', () => syncRemoteConsole(document.visibilityState === 'visible'));
   window.addEventListener?.('seedhost-hosting-changed', () => syncRemoteConsole(true));
-  window.seedDashboard = Object.freeze({ bind, update, renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
+  window.seedDashboard = Object.freeze({ bind, update, refresh: () => refreshDashboard(true), renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
 })();

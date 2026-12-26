@@ -77,12 +77,12 @@ test('overlapping metadata loads keep progress visible until every load settles'
   await page.waitForFunction(()=>document.querySelector('#action-loading').hidden);
 });
 
-test('manual performance refresh shows loading while automatic sampling stays quiet', async () => {
+test('a refresh after a change shows loading while automatic sampling stays quiet', async () => {
   await reset();await click('#server-list [data-action="open"][data-id="alpha"]');await click('#operate-tab');
   await page.waitForFunction(()=>document.querySelector('#dashboard-status').textContent==='Updated from this server');
   await page.evaluate(()=>window.dashboardFixture.set({holdCalls:['getServerDashboard']}));
   try {
-    await click('#dashboard-refresh');await page.waitForFunction(()=>window.dashboardFixture.read().heldCalls?.getServerDashboard);
+    await page.evaluate(() => { void window.seedDashboard.refresh(); });await page.waitForFunction(()=>window.dashboardFixture.read().heldCalls?.getServerDashboard);
     await page.locator('#action-loading').waitFor({state:'visible',timeout:2000});
     assert.equal(await page.locator('#action-loading').isVisible(),true);
   } finally {await page.evaluate(()=>window.dashboardFixture.releaseCall('getServerDashboard'));}
@@ -198,7 +198,7 @@ test('performance rounds measured floats to at most two decimals and rejects non
   await set({dashboard:f.dashboard}); await click('#server-list [data-action="open"][data-id="alpha"]'); await click('#operate-tab');
   await page.waitForFunction(()=>document.querySelector('#performance-cpu').textContent!=='Unavailable');
   assert.equal(await page.locator('#performance-cpu').textContent(),'12.35%'); assert.equal(await page.locator('#performance-memory').textContent(),'512.99 MiB');
-  f.dashboard.alpha.performance={pid:null,cpuPercent:null,memoryMiB:null,uptimeSeconds:null}; await set({dashboard:f.dashboard});await click('#dashboard-refresh');
+  f.dashboard.alpha.performance={pid:null,cpuPercent:null,memoryMiB:null,uptimeSeconds:null}; await set({dashboard:f.dashboard});await page.evaluate(() => { void window.seedDashboard.refresh(); });
   await page.waitForFunction(()=>document.querySelector('#performance-cpu').textContent==='Unavailable');
   assert.equal(await page.locator('#performance-memory').textContent(),'Unavailable');
 });
@@ -207,7 +207,7 @@ test('performance scales large measured memory to GiB without changing unavailab
   await reset(); await click('#server-list [data-action="open"][data-id="alpha"]'); await click('#operate-tab');
   for (const [memoryMiB, expected] of [[1200, '1.2 GiB'], [1024, '1 GiB'], [16384, '16 GiB'], [1023, '1023 MiB'], [0, '0 MiB'], [null, 'Unavailable'], [-1, 'Unavailable']]) {
     const f=await fixture(); f.dashboard.alpha.performance={pid:123,cpuPercent:0,memoryMiB,uptimeSeconds:10};
-    await set({dashboard:f.dashboard}); await click('#dashboard-refresh');
+    await set({dashboard:f.dashboard}); await page.evaluate(() => { void window.seedDashboard.refresh(); });
     await page.waitForFunction(expected=>document.querySelector('#performance-memory').textContent===expected, expected);
     assert.equal(await page.locator('#performance-memory').textContent(), expected);
   }
@@ -481,7 +481,7 @@ test('Performance renders authoritative samples, never invented zeros, with sele
   await page.waitForFunction(() => document.querySelector('#dashboard-status')?.textContent.includes('Updated'));
   assert.equal(await page.locator('#performance-cpu').textContent(), 'Unavailable');
   const f = await fixture(); f.dashboard.alpha.performance = { pid: 123, cpuPercent: 12.5, memoryMiB: 512, uptimeSeconds: 61, sampledAt: 1720000000000, error: null };
-  await set({ dashboard: f.dashboard }); await click('#dashboard-refresh');
+  await set({ dashboard: f.dashboard }); await page.evaluate(() => { void window.seedDashboard.refresh(); });
   await page.waitForFunction(() => document.querySelector('#performance-cpu').textContent === '12.5%');
   assert.equal(await page.locator('#performance-memory').textContent(), '512 MiB');
   assert.equal(await page.locator('#performance-uptime').textContent(), '1m 1s');
@@ -492,7 +492,7 @@ test('Performance renders authoritative samples, never invented zeros, with sele
   g.dashboard.bravo.performance = { pid: 222, cpuPercent: 77, memoryMiB: 200, uptimeSeconds: 9, sampledAt: 1720000000001, error: null };
   await set({ dashboard: g.dashboard, holdDashboard: null });
   await page.evaluate(() => window.dashboardFixture.set({ holdDashboard: 'alpha' }));
-  await click('#dashboard-refresh');
+  await page.evaluate(() => { void window.seedDashboard.refresh(); });
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
   await click('#home-tab'); await click('#server-list [data-action="open"][data-id="bravo"]');
   await page.evaluate(() => window.dashboardFixture.release()); await settle();
@@ -557,7 +557,7 @@ test('Players shows sampled names and sends guarded kick/whitelist actions to th
   assert.equal(await page.locator('#players-list').textContent(), 'Start the server to see who’s online.');
   assert.equal(await page.locator('#player-submit').isDisabled(), false, 'stopped owned server allows offline whitelist management');
   const f = await fixture(); f.state.server.state = 'running'; f.state.server.ownership.state = 'hosting'; f.dashboard.alpha.players = { online: 1, max: 20, sample: [{ name: 'Alex' }], error: null };
-  await set({ state: f.state, dashboard: f.dashboard }); await click('#dashboard-refresh');
+  await set({ state: f.state, dashboard: f.dashboard }); await page.evaluate(() => { void window.seedDashboard.refresh(); });
   await page.waitForFunction(() => document.querySelector('#players-list').textContent.includes('Alex'));
   assert.match(await page.locator('#players-count').textContent(), /1.*20/);
   await click('#players-list button[data-player="Alex"]');
@@ -573,7 +573,7 @@ test('Granting or removing OP asks inside the app first: Cancel/Escape send noth
   await reset(); await click('#server-list [data-action="open"][data-id="alpha"]'); await click('#players-tab');
   const f = await fixture(); f.state.server.state = 'running'; f.state.server.ownership.state = 'hosting';
   f.dashboard.alpha.playerLists = { whitelist: [], ops: [{ name: 'OldAdmin', level: 4 }], banned: [], known: [{ name: 'OldAdmin', uuid: '' }] };
-  await set({ state: f.state, dashboard: f.dashboard }); await click('#dashboard-refresh');
+  await set({ state: f.state, dashboard: f.dashboard }); await page.evaluate(() => { void window.seedDashboard.refresh(); });
   await page.waitForFunction(() => document.querySelector('#players-previous-list').textContent.includes('OldAdmin'));
   const opCalls = async () => (await fixture()).calls.filter(c => c.method === 'manageOperator').map(c => c.payload);
   assert.equal(await page.locator('#operator-confirm').isVisible(), false);
@@ -675,6 +675,7 @@ test('Mods retains Modrinth search and local JAR actions inside its per-server s
   assert.equal(await page.locator('#mods-tab').count(), 1, 'Mods navigation exists'); await click('#mods-tab');
   assert.equal(await page.locator('#mods-details').evaluate(n => n.tagName), 'SECTION');
   assert.equal(await page.locator('#mods-panel #mod-browser').isVisible(), true);
+  await click('#installed-mods-toggle');
   assert.equal(await page.locator('#mods-panel #add-server-mods').isEnabled(), true);
   await click('#add-server-mods'); await settle();
   assert.ok((await fixture()).calls.some(c => c.method === 'addMods' && c.payload.kind === 'server'));
@@ -730,7 +731,7 @@ test('Server settings handles actual properties text values and preserves unsave
   assert.equal(await page.locator('#property-pvp').isChecked(), true, 'actual server.properties stores booleans as strings');
   await page.bringToFront(); await page.locator('#property-pvp').uncheck();
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await settle();
-  await click('#dashboard-refresh');
+  await page.evaluate(() => { void window.seedDashboard.refresh(); });
   assert.equal(await page.locator('#property-pvp').isChecked(), false, 'polling cannot discard an unsaved checkbox edit');
   await page.bringToFront(); await page.locator('#property-max-players').fill('12');
   await page.waitForFunction(() => {

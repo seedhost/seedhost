@@ -79,28 +79,42 @@ test('world cards: plain labels, a muted missing address, no "unknown" owner, an
   assert.match(await page.locator('#server-list .server-row[data-server-id="alpha"] .server-card-meta').textContent(), /Stored on this PC/);
 });
 
-test('Delete… asks in the app first, says what is removed and what is kept, and Cancel changes nothing', async () => {
+test('Delete world sits in the world’s tab row, asks first, says what is removed and what is kept, and Cancel changes nothing', async () => {
   await reset();
-  const row = '#server-list .server-row[data-server-id="bravo"]';
-  await click(`${row} button[data-action="delete"]`);
-  const confirm = page.locator(`${row} .delete-confirm`);
+  assert.equal(await page.locator('#server-list .button-danger').count(), 0, 'Home cards have no delete button');
+  await openWorld('bravo');
+  assert.equal(await page.locator('#dashboard-refresh').count(), 0);
+  const remove = page.locator('#delete-world'), confirm = page.locator('#delete-world-confirm');
+  assert.equal(await page.evaluate(() => { const b = document.querySelector('#delete-world').getBoundingClientRect(), t = document.querySelector('#world-settings-tab').getBoundingClientRect(); return b.left > t.right && b.top < t.bottom && b.bottom > t.top; }), true, 'on the tab row, right of the tabs');
+  await click('#delete-world');
   await confirm.waitFor({ state: 'visible' });
   const text = await confirm.textContent();
   assert.match(text, /Delete Sky Islands/);
   assert.match(text, /backups/i); assert.match(text, /cannot be undone/i); assert.match(text, /other worlds/i);
   assert.equal((await calls('deleteServer')).length, 0, 'nothing is deleted by the first click');
-  assert.equal(await page.locator(`${row} .delete-confirm-cancel`).evaluate(n => n === document.activeElement), true, 'Cancel is focused first');
-  await click(`${row} .delete-confirm-cancel`);
+  assert.equal(await page.locator('.delete-confirm-cancel').evaluate(n => n === document.activeElement), true, 'Cancel is focused first');
+  await click('.delete-confirm-cancel');
   await confirm.waitFor({ state: 'hidden' });
-  assert.equal(await page.locator(`${row} button[data-action="delete"]`).evaluate(n => n === document.activeElement), true, 'focus returns to Delete…');
-  // Esc also cancels.
-  await click(`${row} button[data-action="delete"]`); await confirm.waitFor({ state: 'visible' });
+  assert.equal(await remove.evaluate(n => n === document.activeElement), true, 'focus returns to Delete world…');
+  // Esc cancels, and so does leaving the world.
+  await click('#delete-world'); await confirm.waitFor({ state: 'visible' });
   await page.keyboard.press('Escape'); await confirm.waitFor({ state: 'hidden' });
-  // The confirm button deletes this world only.
-  await click(`${row} button[data-action="delete"]`);
-  await click(`${row} .delete-confirm-go`);
+  await click('#delete-world'); await confirm.waitFor({ state: 'visible' });
+  await click('#home-tab'); await openWorld('bravo');
+  assert.equal(await confirm.isVisible(), false);
+  // The confirm button deletes this world only, and its page closes with it.
+  await click('#delete-world');
+  await click('.delete-confirm-go');
   await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'deleteServer'));
   assert.deepEqual((await calls('deleteServer')).map(c => c.payload), [{ id: 'bravo' }]);
+  await page.waitForFunction(() => !document.querySelector('#home-panel').hidden);
+});
+
+test('a running world cannot be deleted, and the button says why', async () => {
+  await reset(f => { f.state.server.state = 'running'; f.state.server.ownership.state = 'hosting'; f.state.servers[0].state = 'running'; });
+  await openWorld('alpha');
+  assert.equal(await page.locator('#delete-world').isDisabled(), true);
+  assert.match(await page.locator('#delete-world').getAttribute('data-hint'), /Stop the server/);
 });
 
 test('world header: kind line in sentence case, a status dot per state, and the trust notice lives with the launch settings', async () => {
@@ -233,8 +247,9 @@ test('journey: create a world → start → stop → open its page → delete (f
   assert.equal(await page.locator('#server-name').textContent(), 'Pine Valley');
   await click('#home-tab');
   const row = '#server-list .server-row[data-server-id="charlie"]';
-  await click(`${row} button[data-action="delete"]`);
-  await click(`${row} .delete-confirm-go`);
+  await openWorld('charlie');
+  await click('#delete-world');
+  await click('.delete-confirm-go');
   await page.locator(row).waitFor({ state: 'detached', timeout: 8000 });
   assert.equal(await page.locator('#server-empty').isVisible(), true, 'back to the welcome once the only world is gone');
   assert.deepEqual(errors, []);

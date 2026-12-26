@@ -85,6 +85,7 @@ test('a PC that holds the world without hosting it (a stuck Start) never disable
   for (const id of ['#add-server-mods', '#add-client-mods', '#mod-loader']) assert.equal(await page.locator(id).isEnabled(), true, id);
   assert.equal(await page.locator('#server-mods button.mod-remove').first().isEnabled(), true, 'Remove stays usable');
   await page.evaluate(() => { const f = window.dashboardFixture.read(); window.dashboardFixture.set({ responses: { ...(f.responses ?? {}), removeMod: { error: 'pugsy’s PC has the world but isn’t hosting it, and it hasn’t handed it back. Nothing was changed.' } } }); });
+  await click('#installed-mods-toggle');
   await click('#server-mods button.mod-remove');
   await page.waitForFunction(() => !document.querySelector('#error-banner').hidden);
   assert.match(await page.locator('#error-banner').textContent(), /Couldn’t remove the mod: pugsy’s PC has the world but isn’t hosting it/);

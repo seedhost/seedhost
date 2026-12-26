@@ -71,7 +71,7 @@ try{
  console.log('STEP 3 folder opens exact managed path; visible Mods options and optional guide');
  await pa.locator('#world-settings-tab').click(); await pa.locator('#server-files-tab').click();await pa.locator('#file-open-folder').click();await pa.waitForFunction(()=>document.querySelector('#file-feedback').textContent.startsWith('Opened'));assert.deepEqual(await a.app.evaluate(()=>globalThis.__folderPaths),[imported.serverDir]);
  await assert.rejects(pa.evaluate(id=>window.seedhost.call('openServerFolder',{id,path:'C:/arbitrary'}),imported.id),/Invalid server id/);
- await pa.locator('#mods-tab').click();assert.equal(await pa.locator('#mods-details').evaluate(e=>e.tagName),'SECTION');assert.equal(await pa.locator('#mods-details select:visible').count(),0);
+ await pa.locator('#mods-tab').click();await pa.locator('#installed-mods-toggle').click();assert.equal(await pa.locator('#mods-details').evaluate(e=>e.tagName),'SECTION');assert.equal(await pa.locator('#mods-details select:visible').count(),0);
  for(const id of ['mod-query','server-mods','client-mods'])assert.equal(await pa.locator('#'+id).isVisible(),true);
  await pa.locator('#nav-setup').click();assert.equal(await pa.locator('[data-setup-step="gateway"]').count(),0);await pa.locator('#setup-later').click();await idle(pa);await pa.screenshot({path:path.join(root,'expanded-mods.png')});await profile(pa);
  console.log('STEP 4 pinned loopback listeners/trust; replication grants no ownership');
@@ -92,7 +92,7 @@ try{
  assert.equal((await state(pa)).server.ownership.generation,2);assert.equal(await readFile(path.join(source,'world.bin'),'utf8'),'original');
  await action(pa,'#clean-up');await idle(pa);assert.equal(await readFile(path.join((await state(pa)).server.serverDir,'world.bin'),'utf8'),'original');
  console.log('STEP 8 cancelled Delete is the only native confirmation; local/source data retained');
- await pa.locator('#home-tab').click();await pa.locator('.is-current button[data-action="delete"]').click();await pa.locator('.is-current .delete-confirm-go').click();await idle(pa);assert.equal((await state(pa)).servers.length,1);assert.equal(await pa.locator('#home-panel').isVisible(),true);
+ await pa.locator('#delete-world').click();await pa.locator('.delete-confirm-go').click();await idle(pa);assert.equal((await state(pa)).servers.length,1);await pa.locator('#home-tab').click();assert.equal(await pa.locator('#home-panel').isVisible(),true);
  const messages=await a.app.evaluate(()=>globalThis.__messages);assert.equal(messages.length,1);assert.equal(messages[0].defaultId,0);assert.equal(messages[0].cancelId,0);assert.deepEqual(messages[0].buttons,['Cancel','Delete server']);assert.deepEqual(await b.app.evaluate(()=>globalThis.__messages),[]);
  assert.deepEqual(errors,[]);await pa.locator('.server-row').focus();await pa.evaluate(()=>{window.__heldCard=document.activeElement;});await pa.screenshot({path:path.join(root,'handoff-complete-home.png')});
  console.log('PASS real isolated desktop UX and pinned TLS A to B to A; no Minecraft/WAN/provider allocation claim');

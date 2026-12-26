@@ -212,7 +212,7 @@ Items marked *(gap)* were planned in `docs/redesign/plan.md` but not built or no
 - *(gap)* **Success moments** (`plan.md` §7): a small leaf flourish on the status dot the first time a world goes live, an address becomes ready, or a world is created. None exist yet.
 - *(gap)* **Skeleton loading states.** The `.skeleton` component exists in `components.css` but no screen uses it yet. Many panels still go from blank or "Measuring…" straight to values.
 - *(gap)* **Refresh buttons.** Manual refresh buttons are still visible: Backups "Refresh" and Sharing → Group "Refresh members" (P-18). The plan wanted data that feels live, with an "Updated 2 s ago" line and refresh only in a `⋯` menu or the command palette.
-- *(gap)* **Header `⋯` menu** (`plan.md` §4.1: Open server folder, Refresh data, Delete…) was never built.
+- *(gap)* **Header `⋯` menu** (`plan.md` §4.1) was never built. Delete world… sits at the end of the tab row instead, and there is no manual refresh. Installed mods is a closed row by default so the Modrinth search stays in view.
 - *(idea)* More motion polish: list insert and remove animations (requests, mods, schedules) and the Start → running state morph, within the motion tokens and reduced-motion rules.
 - *(idea)* Errors with a next step everywhere (P-17): Retry, "Open Console", "Choose another folder".
 

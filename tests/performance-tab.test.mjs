@@ -166,7 +166,7 @@ test('this PC: about one reading a second while Overview is open; same numbers a
   // The chart keeps its line across re-renders (a fresh dashboard read does not reset it).
   const before = await page.evaluate(() => document.querySelector('#performance-cpu-spark .metric-spark-line').getAttribute('points').split(' ').length);
   assert.ok(before >= 3, `${before} points`);
-  await page.locator('#dashboard-refresh').click();
+  await page.evaluate(() => { void window.seedDashboard.refresh(); });
   await page.waitForTimeout(300);
   assert.ok(await page.evaluate(() => document.querySelector('#performance-cpu-spark .metric-spark-line').getAttribute('points').split(' ').length) >= before);
   // Another tab: no sampling.

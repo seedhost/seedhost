@@ -842,8 +842,6 @@
     if (!button || button.disabled) return;
     const id = button.dataset.id;
     if (button.dataset.action === 'select') return runAction('selectServer', { id }, () => { $('server-list').dataset.signature = ''; });
-    // Delete… opens the card's own confirmation (dashboard.js); only its "Delete world" button deletes.
-    if (button.dataset.action === 'delete-confirmed') return runAction('deleteServer', { id }, () => { $('server-list').dataset.signature = ''; });
   });
   $('import-server-empty').addEventListener('click', () => { if (!$('import-server-empty').disabled) openImport(); });
   $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; if (!setupReleases.length && !setupVersionError) void loadSetupMetadata(); renderSetup(); $('setup-name').focus(); });
@@ -2231,6 +2229,14 @@
 
   let renderedMods = null, renderedModsServerId = null;
   $('installed-mod-query').addEventListener('input', renderMods);
+  // Installed mods start closed, so the Modrinth search below is always in view. Open stays open until the app closes.
+  $('installed-mods-toggle').addEventListener('click', () => {
+    const open = $('installed-mods-body').hidden;
+    $('installed-mods-toggle').setAttribute('aria-expanded', String(open));
+    $('installed-mods-body').hidden = $('installed-mods-search').hidden = !open;
+    // A forgotten filter would make the closed list look complete when it is opened again.
+    if (!open && $('installed-mod-query').value) { $('installed-mod-query').value = ''; renderMods(); }
+  });
 
   // Installed-mod details (icon, summary, newer compatible version) come from a read-only Modrinth lookup.
   // It runs only while the Mods page is on screen, once per installed set; polls never refetch it.
