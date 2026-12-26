@@ -87,6 +87,12 @@ test('voice reaches the hosting PC through the group, each player at an address 
   assert.equal(mod.seen.size, 2);
   assert.ok(states.filter(Boolean).length >= 2, 'it reconnected');
 
+  // A stranger who knows the address can't fill every place: players who keep talking stay connected.
+  const talking = setInterval(() => ann.socket.send('keep', port, '127.0.0.1'), 20);
+  for (let i = 0; i < 150; i++) { const stranger = createSocket('udp4'); await new Promise((resolve) => stranger.send('x', port, '127.0.0.1', resolve)); stranger.close(); if (i % 20 === 0) await delay(30); }
+  clearInterval(talking);
+  assert.equal(await say(ann, port, 'still here'), a.replace('hi', 'still here'));
+
   // This PC no longer holds the world: the always-on PC cuts it off without being asked.
   await rm(path.join(root, 'ownership.sqlite'), { force: true });
   await delay(1500);

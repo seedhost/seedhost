@@ -106,7 +106,11 @@ export class RelayVoiceGateway {
     const key = `${address}:${port}`;
     let session = this.sessions.get(key);
     if (!session) {
-      if (this.sessions.size >= MAX_VOICE_SESSIONS) return;
+      // Full: the quietest address goes. Players send every second, so strangers' packets can't push them out.
+      if (this.sessions.size >= MAX_VOICE_SESSIONS) {
+        const [quiet, old] = [...this.sessions].reduce((a, b) => b[1].at < a[1].at ? b : a);
+        this.sessions.delete(quiet); this.byId.delete(old.id);
+      }
       while (this.byId.has(this.nextId)) this.nextId = this.nextId % 65535 + 1;
       session = { id: this.nextId, port, address, at: 0 };
       this.nextId = this.nextId % 65535 + 1;
@@ -182,7 +186,7 @@ export function startHostVoiceGateway(identity: PeerIdentity, relay: RelayEndpoi
   const deliver = (id: number, payload: Buffer) => {
     let player = players.get(id);
     if (!player) {
-      if (players.size >= MAX_VOICE_SESSIONS) return;
+      if (players.size >= MAX_VOICE_SESSIONS) drop([...players].reduce((a, b) => b[1].at < a[1].at ? b : a)[0]);
       const socket = createSocket('udp4');
       player = { socket, at: 0 };
       players.set(id, player);

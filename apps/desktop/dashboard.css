@@ -23,6 +23,7 @@
 .bedrock-switch[hidden], .bedrock-switch .field-help:empty { display: none; }
 .bedrock-switch .field-help { margin: 0; }
 .bedrock-switch .bedrock-address-row { margin-top: 0; }
+.extra-card .field-help { margin: 8px 0 0; }
 .setup-bedrock { margin: 14px 0; }
 .setup-bedrock:empty { display: none; }
 .bedrock-address-row .bedrock-address, .bedrock-address-row .bedrock-port { color: var(--accent-text); font-weight: 600; overflow-wrap: anywhere; user-select: all; }

@@ -5423,7 +5423,7 @@ export class SeedHostApplication {
           launchArgs = await withLaunchGuards(approval.serverDir, withBedrockPort(aot.args, bedrockPort, approval.profile.executable));
           if (bedrockPort !== null) this.log(`Bedrock players can join on UDP port ${bedrockPort}${bedrockPort === wantedBedrockPort ? '' : ` (${wantedBedrockPort} is in use on this PC)`}.`, server.id);
           // Voice chat is an extra: whatever goes wrong with it, the world still starts.
-          voice = await this.timed('voice chat', () => this.prepareVoice(server)).catch((error) => { this.log('Voice chat could not be set up: ' + String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300), server.id); return null; });
+          voice = await this.prepareVoice(server).catch((error) => { this.log('Voice chat could not be set up: ' + String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300), server.id); return null; });
         }
         revalidate();
         this.tickHealth.reset();
