@@ -280,3 +280,22 @@ body:has(#operate-panel:not([hidden])) .hosted-elsewhere-stats { display: none; 
 #operate-panel .metric dt, #operate-panel .tick-health-copy .subtle-label { color: var(--c-text-3); font: var(--t-small); letter-spacing: 0; text-transform: none; }
 #operate-panel .metric dd { color: var(--c-text); }
 #operate-panel .metric dd.is-missing { color: var(--c-text-3); }
+
+/* Overview is one fixed screen: fitOverview (dashboard.js) picks the tighter layout when the normal one is too tall.
+   It scrolls only if even that can't fit (Rust worlds' long page, rare notices), so nothing is ever cut off. */
+#operate-panel.is-fitted { overflow-y: hidden; }
+#operate-panel.is-compact { padding-top: 10px; padding-bottom: 10px; }
+#operate-panel.is-compact .page-inner { gap: 8px; }
+#operate-panel.is-compact .overview-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, .7fr) minmax(0, .9fr); }
+#operate-panel.is-compact .overview-fact { grid-column: auto; padding: 8px 12px; }
+#operate-panel.is-compact #overview-extras { gap: 4px 10px; padding: 10px 12px; }
+#operate-panel.is-compact .overview-extra > :first-child { min-height: 0; padding-top: 8px; padding-bottom: 8px; }
+#operate-panel.is-compact .overview-extra .field-help { margin-top: 4px; }
+#operate-panel.is-compact .overview-extra .extra-pack { margin-top: 4px; }
+#operate-panel.is-compact .performance-card { padding: 10px 12px; }
+#operate-panel.is-compact .performance-help { display: none; }
+#operate-panel.is-compact .performance-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+#operate-panel.is-compact .performance-grid .metric { gap: 4px; min-height: 0; padding: 7px 10px; }
+#operate-panel.is-compact .metric-spark { height: 16px; }
+#operate-panel.is-compact .tick-health-bar { margin: 0; padding: 5px 10px; }
+#operate-panel.is-compact .tick-health-copy { flex-direction: row; align-items: center; gap: 12px; }

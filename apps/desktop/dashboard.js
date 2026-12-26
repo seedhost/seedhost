@@ -1631,6 +1631,19 @@
     const item = el('div', 'overview-fact'); const dt = el('dt', '', label); dt.id = 'overview-' + id + '-label'; const value = el('dd', '', '—'); value.id = 'overview-' + id; item.append(dt, value); facts.append(item);
   }
   performance.before(facts, overviewExtras);
+  // Overview never scrolls: normal layout if it fits, else the compact one (worlds.css).
+  function fitOverview() {
+    const panel = $('operate-panel'); if (!panel.clientHeight) return;
+    const fits = () => panel.scrollHeight <= panel.clientHeight + 1;
+    panel.classList.remove('is-compact');
+    if (!fits()) panel.classList.add('is-compact');
+    panel.classList.toggle('is-fitted', fits());
+  }
+  if (typeof ResizeObserver === 'function') {
+    let queued = 0;
+    const observer = new ResizeObserver(() => { cancelAnimationFrame(queued); queued = requestAnimationFrame(fitOverview); });
+    observer.observe($('operate-panel')); observer.observe($('operate-panel').querySelector('.page-inner'));
+  }
   const crashCard = el('section', 'card dashboard-card crash-diagnosis-card'); crashCard.id = 'crash-diagnosis-card'; crashCard.hidden = true; crashCard.setAttribute('role', 'alert');
   crashCard.innerHTML = '<div class="compact-heading"><div><span id="crash-category-badge" class="badge is-failed">Crash</span><h2 id="crash-headline">Server crashed unexpectedly</h2></div><div class="page-actions"><button id="crash-start-again" type="button" class="button button-small" hidden>Start again</button><button id="crash-open-reports" type="button" class="button button-small">Inspect crash reports</button><button id="crash-dismiss" type="button" class="text-button">Dismiss</button></div></div><p id="crash-suggestion" class="crash-suggestion"></p><p id="crash-meta" class="field-help"></p>';
   facts.before(crashCard);
