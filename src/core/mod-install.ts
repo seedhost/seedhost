@@ -4,10 +4,12 @@ import path from 'node:path';
 import { ModrinthClient, assertModTarget, isPluginLoader, isProjectKey, versionCompatible, type ModProject, type ModSide, type ModVersion } from './modrinth.js';
 import { addModBatch, isModKind, isModName, modsDirectory, ordinaryDirectory } from './mods.js';
 import { adoptInstalledMods, modTarget, readModIndex, sourceMatches, writeModIndex, type IndexedMod, type ModSource } from './mod-index.js';
+import { readModJar, readServerMods, type ModPlatform, type PlatformModMeta } from './mod-preflight.js';
 import { MOD_INSTALL_FENCE_FILE, assertModInstallComplete, syncModDirectory } from './mod-transaction.js';
 export { assertModInstallComplete } from './mod-transaction.js';
 
-export interface InstallModInput { projectId: string; targets?: ModSide[]; /** Install exactly this version of the project (an update the person was offered). */ versionId?: string }
+export interface InstallModInput { projectId: string; targets?: ModSide[]; /** Install exactly this version of the project (an update the person was offered). */ versionId?: string;
+  /** `targets` are the sides that already have this mod (an update), so Modrinth's side labels don't matter. */ keepSides?: boolean }
 export interface InstalledMod { projectId: string; title: string; versionId: string; versionNumber: string; filename: string; targets: ModSide[] }
 
 /**
@@ -135,11 +137,10 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       let wanted: ModSide[];
       if (depth === 0) {
         wanted = inherited ?? project.placement;
-        if (wanted.some((side) => !project.supportedSides.includes(side))) throw new Error(`${project.title} does not support the required mod target`);
+        if (!input.keepSides && wanted.some((side) => !project.supportedSides.includes(side))) throw new Error(`${project.title} does not support the required mod target`);
       } else {
-        const base = inherited ?? project.placement;
-        wanted = base.filter((side) => project.supportedSides.includes(side));
-        if (!wanted.length) throw new Error(`${project.title} does not support the required mod target`);
+        // May leave no side at all: what the jars themselves need (below) then decides, or the install is refused.
+        wanted = (inherited ?? project.placement).filter((side) => project.supportedSides.includes(side));
       }
       const merged = (['server', 'client'] as const).filter((side) => wanted.includes(side) || previous?.targets.includes(side));
       if (previous && merged.length === previous.targets.length) return; // Cycles are bounded and side propagation reaches a fixed point.
@@ -148,7 +149,7 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       // Visit pinned dependencies before unpinned ones to avoid unnecessary re-resolution passes.
       const ordered = [...version.requiredProjects].sort((a, b) => Number(Boolean(b.versionId)) - Number(Boolean(a.versionId)));
       for (const dependency of ordered) {
-        await visit(dependency.projectId, dependency.versionId, merged, depth + 1, project.title);
+        await visit(dependency.projectId, dependency.versionId, merged.length ? merged : inherited, depth + 1, project.title);
         if (repinNeeded) return;
       }
     };
@@ -175,6 +176,8 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
     existing.set(side, new Set(await ordinaryDirectory(directory, false) ? (await readdir(directory)).map((name) => name.toLowerCase()) : []));
   }
   const pending: Array<{ project: ModProject; version: ModVersion; targets: ModSide[] }> = [];
+  /** A verified copy that is already installed, per project. */
+  const present = new Map<string, string>();
   for (const mod of selected.values()) {
     const records = index.mods.filter((record) => record.source.projectId === mod.project.id);
     for (const record of records) {
@@ -185,6 +188,7 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
         throw new Error(`${mod.project.title} has a conflicting installed version; remove it first`);
       }
     }
+    for (const record of records) if (!present.has(mod.project.id) && await sourceMatches(serverDir, record)) present.set(mod.project.id, path.join(modsDirectory(serverDir, record.kind, target.loader), record.name));
     const targets: ModSide[] = [];
     for (const side of mod.targets) {
       const installed = records.find((record) => record.kind === side && record.name === mod.version.file.filename && record.source.versionId === mod.version.id && record.source.sha512 === mod.version.file.sha512);
@@ -194,9 +198,8 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       existing.get(side)!.add(key);
       targets.push(side);
     }
-    if (targets.length) pending.push({ ...mod, targets });
+    if (targets.length || (!mod.targets.length && !present.has(mod.project.id))) pending.push({ ...mod, targets });
   }
-  if (!pending.length) return { installed: [] };
   const bytes = pending.reduce((sum, mod) => sum + mod.version.file.size, 0);
   if (bytes > 1024 * 1024 ** 2) throw new Error('Mod downloads exceed the 1 GiB batch limit');
   await mkdir(stagingRoot, { recursive: true });
@@ -204,8 +207,19 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
   try {
     const items: Array<{ kind: ModSide; source: string }> = [];
     const records: IndexedMod[] = [];
-    for (const [i, mod] of pending.entries()) {
-      const sourceFile = await client.download(mod.version.file, path.join(stage, String(i)));
+    const files = new Map(present);
+    for (const [i, mod] of pending.entries()) files.set(mod.project.id, await client.download(mod.version.file, path.join(stage, String(i))));
+    if (!isPluginLoader(target.loader)) {
+      for (const { projectId, side } of await sidesNeededByJars(serverDir, target.loader as ModPlatform, [...selected.values()], files)) {
+        const mod = selected.get(projectId)!, waiting = pending.find((entry) => entry.project.id === projectId);
+        mod.targets = [...mod.targets, side];
+        if (waiting) waiting.targets = [...waiting.targets, side]; else pending.push({ ...mod, targets: [side] });
+      }
+    }
+    for (const mod of selected.values()) if (!mod.targets.length) throw new Error(`${mod.project.title} does not support the required mod target`);
+    if (!pending.length) return { installed: [] };
+    for (const mod of pending) {
+      const sourceFile = files.get(mod.project.id)!;
       const source: ModSource = { provider: 'modrinth', projectId: mod.project.id, versionId: mod.version.id, slug: mod.project.slug, title: mod.project.title,
         versionNumber: mod.version.versionNumber, sha512: mod.version.file.sha512, loader: target.loader, gameVersion: target.gameVersion };
       for (const kind of mod.targets) {
@@ -217,4 +231,36 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
     await addModBatch(serverDir, items, () => writeModIndex(serverDir, { ...index, mods: [...index.mods.filter((record) => !replaced.has(`${record.kind}:${record.name.toLowerCase()}`)), ...records] }), target.loader);
     return { installed: pending.map((mod) => ({ projectId: mod.project.id, title: mod.project.title, versionId: mod.version.id, versionNumber: mod.version.versionNumber, filename: mod.version.file.filename, targets: mod.targets })) };
   } finally { await rm(stage, { recursive: true, force: true }); }
+}
+
+/**
+ * Modrinth's "client" and "server" labels are typed in by authors, and libraries are often marked for one side only
+ * (Lithostitched says server, yet Tectonic won't start a player's game without it). The jars say what the loader will
+ * really insist on: a required mod that is missing on a side goes there too, unless its own jar rules that side out.
+ */
+async function sidesNeededByJars(serverDir: string, platform: ModPlatform, mods: ReadonlyArray<{ project: ModProject; targets: ModSide[] }>, files: ReadonlyMap<string, string>): Promise<Array<{ projectId: string; side: ModSide }>> {
+  const jars = new Map<string, PlatformModMeta>();
+  for (const mod of mods) {
+    const meta = files.has(mod.project.id) ? await readModJar(files.get(mod.project.id)!, platform) : null;
+    if (meta) jars.set(mod.project.id, meta);
+  }
+  const added: Array<{ projectId: string; side: ModSide }> = [];
+  for (const side of ['server', 'client'] as const) {
+    const here = new Set(mods.filter((mod) => mod.targets.includes(side)).map((mod) => mod.project.id));
+    let folder: Set<string> | undefined;
+    // A Set visits what is added while it is walked, so a library's own libraries follow it.
+    for (const projectId of here) {
+      for (const need of jars.get(projectId)?.depends ?? []) {
+        const provides = (id: string) => jars.get(id)?.provides.some((entry) => entry.id === need.id) ?? false;
+        if ([...here].some(provides)) continue;
+        const library = mods.find((mod) => !here.has(mod.project.id) && provides(mod.project.id));
+        if (!library || jars.get(library.project.id)!.environment === (side === 'client' ? 'server' : 'client')) continue;
+        folder ??= new Set((await readServerMods(modsDirectory(serverDir, side, platform))).flatMap((jar) => [...(jar.perPlatform?.[platform] ?? jar).provides.map((entry) => entry.id), ...((jar.perPlatform?.[platform] ?? jar).clientModules ?? [])]));
+        if (folder.has(need.id)) continue;
+        here.add(library.project.id);
+        added.push({ projectId: library.project.id, side });
+      }
+    }
+  }
+  return added;
 }

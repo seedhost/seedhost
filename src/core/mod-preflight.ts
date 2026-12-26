@@ -300,6 +300,12 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
   return { platforms, perPlatform, ...primary };
 }
 
+/** What one jar declares for a loader, or null when it can't be read or isn't made for that loader. */
+export async function readModJar(file: string, platform: ModPlatform): Promise<PlatformModMeta | null> {
+  const info = await withFileSource(file, (source) => readJar(source, 0, { nested: 512 })).catch(() => null);
+  return info?.perPlatform[platform] ?? (platform === 'quilt' ? info?.perPlatform.fabric : undefined) ?? null;
+}
+
 /** Every jar in the server's mods folder that carries mod metadata. */
 export async function readServerMods(modsDir: string): Promise<ModInfo[]> {
   const dir = await lstat(modsDir).catch(() => null);

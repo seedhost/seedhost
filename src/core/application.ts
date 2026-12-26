@@ -4336,7 +4336,7 @@ export class SeedHostApplication {
                   }
                   await writeModIndex(server.serverDir, { ...freshIdx, mods: freshIdx.mods.filter(m => m.source.projectId !== projectId) });
                   return installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, {
-                    projectId, targets: [...new Set(items.map(i => i.kind))],
+                    projectId, targets: [...new Set(items.map(i => i.kind))], keepSides: true,
                   });
                 }, value => value.installed.find(m => m.projectId === projectId)?.title ?? fallbackTitle,
                 { restoreOnRefusal: true, restoreOnError: true, excludeFromKnownFiles: itemNames });
@@ -7127,7 +7127,7 @@ export class SeedHostApplication {
           for (const mod of affected) await removeMod(server.serverDir, mod.kind, mod.name, target.loader);
           await writeModIndex(server.serverDir, { ...index, mods: index.mods.filter(mod => mod.source.projectId !== projectId) });
           // Exactly the version the banner named, not whatever the installer would pick on its own.
-          return installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId: projectId!, versionId: latest.id, targets: [...new Set(affected.map(mod => mod.kind))] });
+          return installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId: projectId!, versionId: latest.id, targets: [...new Set(affected.map(mod => mod.kind))], keepSides: true });
         }, value => value.installed.find(mod => mod.projectId === projectId)?.title ?? record?.source.title ?? input.name,
         { restoreOnRefusal: true, restoreOnError: true, excludeFromKnownFiles: affectedNames, onRestored: () => { restoredByGuard = true; } });
         const title = result.installed.find(mod => mod.projectId === projectId)?.title ?? record?.source.title ?? input.name;
