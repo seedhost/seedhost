@@ -1,7 +1,7 @@
 import { readFile, rm, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { AccountClient, AccountOperationError, accountUsername, accountPassword, accountSignInPassword, type AccountEndpoint } from './accounts.js';
+import { AccountClient, AccountOperationError, accountUsername, accountPassword, accountRecoveryCode, accountSignInPassword, type AccountEndpoint } from './accounts.js';
 import { decodeInvite, inviteRoutes, USERNAME_INVITE_HOURS } from './invites.js';
 import { isPrivateEndpointHost } from './endpoints.js';
 import { fingerprintOK } from './relay-friends-store.js';
@@ -33,6 +33,7 @@ const CLOCK_SKEW_MS=24*60*60*1000;
 // few at a time so a long friends list never crowds out other people's sign-ins and invitations.
 const MAX_PHOTO_FETCHES=4;
 const OLD_DIRECTORY='Your account directory has not been updated for profiles yet, so photos and colours can’t be saved. Everything else works as before.';
+const NO_RECOVERY='Recovery codes are not available yet on your account directory. Your password still works as before.';
 const REFUSED_INVITATION='The always-on PC refused this invitation (it may have expired or been replaced). Ask your friend for a new one, then accept it.';
 export class AccountIntegration {
   private client?:AccountClient;
@@ -104,10 +105,40 @@ export class AccountIntegration {
     return this.exclusive(async()=>{
       if(!this.client)throw new Error('Online accounts are not connected in this build yet');
       const reply=await this.client.call(op,input);
-      if(reply.username!==accountUsername(input.username)||!fingerprintOK(reply.token)||!Number.isSafeInteger(reply.expiresAt)||reply.expiresAt<=Date.now())throw new Error('Invalid account service reply');
+      const status=await this.startSession(reply,input.username);
+      // A new account gets its recovery code right away: later, a forgotten password can't be proven any more.
+      return op==='register'?{...status,...await this.recoveryCode(input.password).catch(()=>({}))}:status;
+    });
+  }
+  /** Signs in with a recovery code and a new password. The code is used up, so a new one comes back with it. */
+  async recover(input:{username:string;code:string;password:string}){
+    return this.exclusive(async()=>{
+      if(!this.client)throw new Error('Online accounts are not connected in this build yet');
+      let reply:any;
+      try{reply=await this.client.call('recover',{username:accountUsername(input.username),code:accountRecoveryCode(input.code),password:accountPassword(input.password)});}
+      // A directory from before recovery codes asks for a sign-in instead.
+      catch(e){if(['Unsupported account operation','Sign in again'].includes((e as Error).message))throw new Error(NO_RECOVERY);throw e;}
+      const status=await this.startSession(reply,input.username);
+      return {...status,...await this.recoveryCode(input.password).catch(()=>({}))};
+    });
+  }
+  /** A new recovery code for the signed-in account; it replaces the last one. */
+  async newRecoveryCode(password:string):Promise<{recoveryCode:string}>{
+    return this.exclusive(()=>this.recoveryCode(accountSignInPassword(password)));
+  }
+  private async recoveryCode(password:string):Promise<{recoveryCode:string}>{
+    let reply:any;
+    try{reply=await this.call('recovery-code',{password});}
+    catch(e){if((e as Error).message==='Unsupported account operation')throw new Error(NO_RECOVERY);throw e;}
+    if(!reply||Object.keys(reply).join(',')!=='code'||typeof reply.code!=='string')throw new Error('Invalid account service reply');
+    accountRecoveryCode(reply.code);
+    return {recoveryCode:reply.code};
+  }
+  private async startSession(reply:any,username:string){
+      if(!this.client)throw new Error('Online accounts are not connected in this build yet');
+      if(reply.username!==accountUsername(username)||!fingerprintOK(reply.token)||!Number.isSafeInteger(reply.expiresAt)||reply.expiresAt<=Date.now())throw new Error('Invalid account service reply');
       const session={...reply,service:this.client.endpoint};
       await this.store(session);await this.reportVersion(session);return this.status();
-    });
   }
   async updateProfile(input:{username:string;currentPassword:string;newPassword?:string}) {
     return this.exclusive(async()=>{

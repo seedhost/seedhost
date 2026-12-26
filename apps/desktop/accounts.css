@@ -49,3 +49,5 @@
 @keyframes account-enter { from {opacity:0;transform:translateY(10px);} to {opacity:1;transform:translateY(0);} }
 /* Copy details next to a failed invitation acceptance. */
 #hosting-request-feedback .accept-failure-copy{margin-left:6px;vertical-align:baseline}
+.recovery-code { margin:var(--s-6) 0; padding:var(--s-5); border-radius:var(--r-md); background:var(--c-inset); font-family:var(--font-mono, monospace); font-size:18px; letter-spacing:.04em; text-align:center; user-select:all; }
+.recovery-actions { display:flex; gap:var(--s-4); justify-content:flex-end; }

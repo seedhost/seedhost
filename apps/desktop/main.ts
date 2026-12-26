@@ -940,6 +940,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'accountProfilePhoto':return accounts.setProfilePhoto(p.data);
         case 'accountRegister':{const r=await accounts.authenticate('register',p as any);void linkPremium();return r;}
         case 'accountLogin':{const r=await accounts.authenticate('login',p as any);void linkPremium();return r;}
+        case 'accountRecover':{const r=await accounts.recover(p as any);void linkPremium();return r;}
+        case 'accountRecoveryCode':return accounts.newRecoveryCode(p.password);
         case 'accountLogout':{const r=await accounts.logout();await linkPremium();return r;}
         case 'accountSend':return accounts.send(p.username,{fingerprint:p.fingerprint,serverId:p.serverId});
         // A failed acceptance comes back as data (one plain reason plus details to copy), not as a bare error string.

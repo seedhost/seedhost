@@ -30,6 +30,15 @@ export function accountSignInPassword(value: unknown): string {
   if (typeof value !== 'string' || value.length < 4 || value.length > 128 || /\p{Cc}/u.test(value)) throw new Error('Use a password of 4–128 characters with no control characters');
   return value;
 }
+/** 100 random bits as four groups of five characters without look-alikes (Crockford base 32). */
+const RECOVERY_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const newRecoveryCode = () => [...randomBytes(20)].map((byte, i) => (i && i % 5 === 0 ? '-' : '') + RECOVERY_ALPHABET[byte & 31]).join('');
+/** A typed recovery code, without the dashes, spaces and look-alike letters people add. */
+export function accountRecoveryCode(value: unknown): string {
+  const code = typeof value === 'string' && value.length <= 64 ? value.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1') : '';
+  if (!/^[0-9A-HJKMNP-TV-Z]{20}$/.test(code)) throw new Error('A recovery code has 20 letters and numbers, like 1A2B3-C4D5E-F6G7H-J8K9M');
+  return code;
+}
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 const hashPassword = (s: string, salt: string) => new Promise<Buffer>((resolve,reject) => derive(s,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(e,key)=>e?reject(e):resolve(key)));
 const DAY = 86400000;
@@ -193,6 +202,7 @@ export class AccountService {
       -- An account's permanent ID, and the names it used before: nobody else can take those (Premium plans, backups and
       -- friends would follow the name). Separate tables, because older directory code inserts accounts by position.
       CREATE TABLE IF NOT EXISTS account_ids(username TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE);
+      CREATE TABLE IF NOT EXISTS recovery_codes(account TEXT PRIMARY KEY, digest TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS retired_names(username TEXT PRIMARY KEY, id TEXT NOT NULL, retired INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS retired_names_id ON retired_names(id);
       INSERT OR IGNORE INTO account_ids(username,id) SELECT username,lower(hex(randomblob(16))) FROM accounts;`);
@@ -361,6 +371,15 @@ export class AccountService {
     this.stmt('INSERT INTO profiles(username,color,bio,photo,photo_data,updated) VALUES(?,?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET color=excluded.color,bio=excluded.bio,photo=excluded.photo,photo_data=excluded.photo_data,updated=excluded.updated')
       .run(username,next.color,next.bio,next.photo,next.data,Date.now());
   }
+  /** A session for this PC. Up to 8 PCs stay signed in; one more signs out the PC that signed in longest ago (which may be gone for good). */
+  private signIn(username:string,fp:string):{username:string;token:string;expiresAt:number} {
+    this.stmt('DELETE FROM sessions WHERE expires<=?').run(Date.now());
+    this.stmt('DELETE FROM sessions WHERE username=? AND fingerprint=?').run(username,fp);
+    this.stmt('DELETE FROM sessions WHERE username=? AND digest NOT IN (SELECT digest FROM sessions WHERE username=? ORDER BY expires DESC,rowid DESC LIMIT 7)').run(username,username);
+    const token=randomBytes(32).toString('hex'), expiresAt=Date.now()+30*DAY;
+    this.stmt('INSERT INTO sessions(digest,username,fingerprint,expires) VALUES(?,?,?,?)').run(digest(token),username,fp,expiresAt);
+    return {username,token,expiresAt};
+  }
   private session(token:unknown,fp:string):string {
     if(typeof token!=='string'||!fingerprintOK(token))throw new Error('Sign in again');
     const now=Date.now();
@@ -406,12 +425,27 @@ export class AccountService {
         this.stmt('INSERT INTO accounts VALUES(?,?,?)').run(username,salt,hashed.toString('hex'));
         this.stmt('INSERT OR REPLACE INTO account_ids(username,id) VALUES(?,?)').run(username,randomBytes(16).toString('hex'));
       }
-      this.stmt('DELETE FROM sessions WHERE expires<=?').run(Date.now());
-      this.stmt('DELETE FROM sessions WHERE username=? AND fingerprint=?').run(username,fp);
-      if(Number(this.stmt('SELECT COUNT(*) AS n FROM sessions WHERE username=?').get(username)!.n)>=8)throw new Error('Device limit reached; sign out on another PC first');
-      const token=randomBytes(32).toString('hex'), expiresAt=Date.now()+30*DAY;
-      this.stmt('INSERT INTO sessions(digest,username,fingerprint,expires) VALUES(?,?,?,?)').run(digest(token),username,fp,expiresAt);
-      return {username,token,expiresAt};
+      return this.signIn(username,fp);
+    }
+    if(op==='recover') {
+      if(Object.keys(p).sort().join(',')!=='code,password,username')throw new Error('Invalid account request');
+      this.limit('ip','auth:'+ip,10);
+      const username=accountUsername(p.username),code=digest(accountRecoveryCode(p.code)),secret=accountPassword(p.password);
+      this.limit('account','auth-account:'+username,10);
+      const salt=randomBytes(32).toString('hex'),hashed=await this.withHashSlot(ip,()=>hashPassword(secret,salt));
+      if (!this.db) throw new Error('Service is busy; try again shortly');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row=this.stmt('SELECT r.account,r.digest FROM recovery_codes r JOIN account_ids i ON i.id=r.account JOIN accounts a ON a.username=i.username WHERE a.username=?').get(username);
+        // The same answer for a wrong name, a wrong code and an account without a code.
+        if(!row||!timingSafeEqual(Buffer.from(row.digest as string,'hex'),Buffer.from(code,'hex')))throw new Error('Username or recovery code is incorrect');
+        this.stmt('DELETE FROM recovery_codes WHERE account=?').run(row.account as string);
+        this.stmt('UPDATE accounts SET salt=?,hash=? WHERE username=?').run(salt,hashed.toString('hex'),username);
+        this.stmt('DELETE FROM sessions WHERE username=?').run(username);
+        const session=this.signIn(username,fp);
+        db.exec('COMMIT');
+        return session;
+      } catch(e) {db.exec('ROLLBACK');throw e;}
     }
     if(op==='redeem-service-ticket') {
       // Called by a SeedHost service (Premium), not by the app: proves which account a ticket was minted for. Single use.
@@ -425,6 +459,22 @@ export class AccountService {
       return {username:ticket.username,account,previous};
     }
     const username=this.session(p.token,fp);
+    if(op==='recovery-code') {
+      // A new code replaces the last one. Only its digest is kept, so nobody can read it back later.
+      if(Object.keys(p).sort().join(',')!=='password,token')throw new Error('Invalid account request');
+      this.limit('ip','auth:'+ip,10);
+      this.limit('account','auth-account:'+username,10);
+      const secret=accountSignInPassword(p.password);
+      const row=this.stmt('SELECT salt,hash FROM accounts WHERE username=?').get(username)!;
+      const hashed=await this.withHashSlot(ip,()=>hashPassword(secret,row.salt as string));
+      if (!this.db) throw new Error('Service is busy; try again shortly');
+      if(!timingSafeEqual(hashed,Buffer.from(row.hash as string,'hex')))throw new Error('Current password is incorrect');
+      const current=this.session(p.token,fp),now=this.stmt('SELECT hash FROM accounts WHERE username=?').get(current);
+      if(now?.hash!==row.hash)throw new Error('Account changed; sign in again');
+      const code=newRecoveryCode();
+      this.stmt('INSERT OR REPLACE INTO recovery_codes(account,digest,created) VALUES(?,?,?)').run(this.accountId(current),digest(accountRecoveryCode(code)),Date.now());
+      return {code};
+    }
     if(op==='service-ticket') {
       // Lets the signed-in app open a SeedHost service as this account without sending the password anywhere else.
       if(Object.keys(p).sort().join(',')!=='audience,token'||typeof p.audience!=='string'||!TICKET_AUDIENCES.has(p.audience))throw new Error('Invalid account request');
