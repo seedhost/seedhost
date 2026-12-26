@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>Run a Minecraft server on your PC. Share it with friends.</strong><br>
-  Same world, same address, no subscriptions. Free and open source.
+  Same world, same address. Free and open source.
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.5-57606a?style=flat-square" alt="Node.js"></a>
 </p>
 
-> **Current release: 1.1.5** — unsigned portable builds for Windows x64 and Linux x64. Backs up worlds while you play and lets friends host without setting up Java. Keep independent backups of worlds you care about.
+> **Current release: 1.1.7** — unsigned portable builds for Windows x64 and Linux x64. Backs up worlds while you play and lets friends host without setting up Java. Keep independent backups of worlds you care about.
 >
 > The app is called **Seed Hosting**. The repository, package, CLI, IPC channel and profile directory use the `seedhost` name.
 
@@ -42,16 +42,21 @@
 
 ### Run and manage
 
-- **Setup without guesswork.** Create checked Vanilla or Fabric servers with automatic SHA-1-verified Mojang Java downloads, or import stopped server folders, `.zip` archives and `.mrpack` modpacks. Original folders are never modified.
-- **Snapshots that restore safely.** Automatic content-addressed SHA-256 snapshots when a world stops, with pinning, restore into a separate managed folder, and byte-exact rollback.
+- **Setup without guesswork.** Create a Vanilla, Fabric, Paper, Purpur, Forge or NeoForge server with Java set up for you, install a Modrinth modpack or a local `.mrpack`, or import a stopped server folder or `.zip`. Original folders are never modified.
+- **Rust servers.** Create a Rust server from the same guide, with Oxide plugins if you want them, and wipe the map with a backup saved first.
+- **Backups while you play.** Running Minecraft servers are backed up every 2 hours without stopping, and every server is backed up when it stops. The last 5 backups are kept, or up to 20. Backups are content-addressed SHA-256 snapshots with pinning and restore into a separate managed folder.
 - **Mods and optimization.** Browse Modrinth with dependency resolution and SHA-512 checks, split server and client mods, export a client pack, and run hardware-aware **Optimize server** with a one-click Undo.
 - **Public address and Bedrock players.** Optional playit.gg tunnels work without port forwarding. An optional **Let Bedrock players join** toggle installs checksum-verified Geyser and Floodgate with isolated per-world ports.
 
 ### A desktop app worth opening
 
-- **Seed Hosting 1.0** brings twelve original pixel-art landscapes, the sprout icon and wordmark, a rebuilt Setup guide, light/dark/system themes, six accent colours and four backgrounds.
+- **Make it yours.** Twelve original pixel-art landscapes, light, dark and system themes, six accent colours and four backgrounds.
 - **Storage on your terms.** A quick **Review space** action, Cache-only **Clear cache**, and **Change location…** to move worlds, backups and settings to another drive with every file verified before switching over.
 - **Updates without fuss.** **Update & restart** downloads, verifies and reopens the app for you. While a world is running, it switches to **Download only**. Optional **Minimize when I start a server** and synced **UI hints** live in Settings.
+
+### Optional paid add-ons
+
+Hosting is free and needs neither of these. [SeedHost Premium](https://seedhost.org/premium) adds **Cloud Sync** (encrypted off-site backups, and a group world that friends can start while your PC is off) and the **Agentic Helper** (a chat that reads your server's logs and settings and helps fix problems). Minecraft always runs on a player's own PC.
 
 ## Download
 
