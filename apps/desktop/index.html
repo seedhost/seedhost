@@ -672,13 +672,12 @@
         <div class="page-inner premium-page">
           <header class="premium-header">
             <div class="premium-header-copy">
-              <p class="eyebrow">SeedHost Premium</p>
-              <h1>Build your own plan</h1>
-              <p class="page-lead">Hosting Minecraft &amp; Rust with friends is always free. Add only the optional upgrades you want — change or cancel anytime.</p>
+              <h1>Premium</h1>
+              <p class="page-lead">Hosting is always free. Add only what you want.</p>
             </div>
             <div class="premium-header-actions">
               <span id="premium-account-pill" class="badge">Free plan</span>
-              <button id="premium-open-agent-btn" type="button" class="button button-small"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Agentic Server Engineer</button>
+              <button id="premium-cloud-backups-btn" type="button" class="button button-small" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="#i-backup"/></svg>Cloud backups</button>
               <button id="premium-account-toggle-btn" type="button" class="button button-small" disabled>Connecting…</button>
             </div>
           </header>
@@ -710,17 +709,11 @@
             </div>
           </div>
 
-          <div class="premium-subtabs" role="tablist" aria-label="Premium sections">
-            <button id="premium-subtab-builder" type="button" class="button button-small is-active" role="tab" aria-selected="true">Plans &amp; Pricing</button>
-            <button id="premium-subtab-sync" type="button" class="button button-small" role="tab" aria-selected="false">Cloud Backups</button>
-          </div>
-
-          <!-- View 1: Modular Plan Builder -->
-          <div id="premium-view-builder">
+          <div id="premium-view-builder" class="premium-view">
             <div class="premium-presets" aria-label="Quick plan presets">
               <span class="premium-presets-label">Quick picks:</span>
-              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none">Agentic Server Engineer Only <strong>$2.50</strong></button>
-              <button type="button" class="premium-preset-pill" data-preset-agent="none" data-preset-sync="sync_15gb">Cloud Sync Only <strong>$2.50</strong></button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none">Server Engineer <strong>$2.50</strong></button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="none" data-preset-sync="sync_15gb">Cloud Sync <strong>$2.50</strong></button>
               <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="sync_15gb">Starter Bundle <strong>$5.00</strong> <span class="premium-pill-tag">Popular</span></button>
               <button type="button" class="premium-preset-pill" data-preset-agent="agent_pro" data-preset-sync="sync_50gb">Power Host <strong>$10.00</strong></button>
             </div>
@@ -735,14 +728,14 @@
                         <h2 id="mod-agent-title">Agentic Server Engineer</h2>
                         <span class="agent-model-chip">DeepSeek V4.1 Flash</span>
                       </div>
-                      <p class="field-help">Your personal server mechanic. Finds why a server crashed or lagged and proposes 1-click fixes with an automatic backup first.</p>
+                      <p class="field-help">Finds why your server crashed or lagged, then fixes it with your OK.</p>
                     </div>
                   </div>
                   <div id="modular-agent-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-agent-title"></div>
                   <ul class="premium-perks-list" aria-label="Agentic Server Engineer features">
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Inspects live logs, configs, mods &amp; Rust plugins automatically</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Shows an exact preview and backs up your world before applying fixes</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Destructive changes always wait for your confirmation</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Reads logs, configs, mods &amp; Rust plugins</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Shows each change and backs up first</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Always asks before anything destructive</span></li>
                   </ul>
                 </section>
 
@@ -754,14 +747,14 @@
                         <h2 id="mod-sync-title">Cloud Sync &amp; Storage</h2>
                         <span class="badge">Encrypted</span>
                       </div>
-                      <p class="field-help">Automatic off-site backups of your Minecraft and Rust worlds so you never lose progress and can restore on any PC.</p>
+                      <p class="field-help">Off-site backups of your worlds that you can restore on any PC.</p>
                     </div>
                   </div>
                   <div id="modular-sync-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-sync-title"></div>
                   <ul class="premium-perks-list" aria-label="Cloud Sync features">
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Auto-backs up cleanly every time you stop your server</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Encrypted on your PC (AES-256) before leaving your computer</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Restore any Minecraft world or Rust save onto another PC in 1 click</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Can back up every time you stop your server</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Backups are encrypted on your PC (AES-256)</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Restore a Minecraft or Rust world on another PC</span></li>
                   </ul>
                 </section>
               </div>
@@ -778,7 +771,6 @@
                     <span>Monthly total</span>
                     <div id="modular-total-price" class="modular-total">$0.00/mo</div>
                   </div>
-                  <p id="modular-selected-summary" class="field-help modular-selected-summary">Pick any add-on on the left — starting at $2.50/mo.</p>
                   <div id="premium-billing-alert" class="premium-billing-alert" hidden>
                     <p id="premium-billing-alert-text" class="field-help"></p>
                     <button id="premium-billing-alert-btn" type="button" class="button button-small button-primary"></button>
@@ -791,42 +783,13 @@
                     </div>
                   </div>
                   <button id="premium-checkout-btn" type="button" class="button button-primary button-large premium-cta" disabled>Select an add-on</button>
-                  <p class="premium-receipt-fine">Monthly prices before tax. Applicable tax added at checkout. Plan changes are prorated. Cancel anytime and keep access through the paid period.</p>
+                  <p class="premium-receipt-fine">Before tax; applicable tax added at checkout. Changes are prorated. Cancel anytime and keep access through the paid period.</p>
                   <div class="premium-free-box">
                     <strong>Always free in SeedHost</strong>
-                    <p class="field-help">Local Minecraft &amp; Rust hosting, Hosting Groups with friends, playit.gg public addresses, and local backups are free forever.</p>
+                    <p class="field-help">Minecraft &amp; Rust hosting, hosting groups, public addresses and local backups.</p>
                   </div>
                 </div>
               </aside>
-            </div>
-          </div>
-
-          <!-- View 2: Cloud Backups -->
-          <div id="premium-view-sync" hidden>
-            <div class="card rust-card">
-              <div class="rust-card-head">
-                <div>
-                  <h3>Encrypted Cloud Backups</h3>
-                  <p class="field-help">Your worlds are encrypted on this PC before being uploaded.</p>
-                </div>
-                <label class="inline-check"><input id="cloud-sync-auto-toggle" type="checkbox"> Auto-sync after server stop</label>
-              </div>
-              <p id="cloud-sync-quota-label" class="field-help"></p>
-              <div class="premium-meter"><progress id="cloud-sync-meter-bar" class="premium-meter-bar" max="100" value="0"></progress></div>
-              <div class="rust-form-grid">
-                <div class="rust-field"><label for="cloud-sync-note">Backup label (optional)</label><input id="cloud-sync-note" type="text" maxlength="200" placeholder="e.g. Before Ender Dragon or Monthly Wipe"></div>
-              </div>
-              <details class="rust-sub-details">
-                <summary>Cross-PC passphrase (needed to restore on another PC, or after reinstalling Windows)</summary>
-                <div class="rust-details-body">
-                  <div class="rust-field"><label for="cloud-sync-passphrase">Encryption passphrase</label><input id="cloud-sync-passphrase" type="password" maxlength="256" placeholder="Leave blank to use this PC’s automatic vault key"></div>
-                </div>
-              </details>
-              <div class="playit-actions">
-                <button id="cloud-sync-upload-btn" type="button" class="button button-primary button-small">Back up active server now</button>
-              </div>
-              <p id="cloud-sync-feedback" class="field-help" role="status"></p>
-              <ul id="cloud-sync-list" class="cloud-sync-list" aria-label="Cloud Sync snapshots"></ul>
             </div>
           </div>
         </div>
@@ -1612,6 +1575,29 @@
       <button id="rust-plugin-config-cancel" type="button" class="button">Cancel</button>
       <button id="rust-plugin-config-save" type="button" class="button button-primary">Save JSON</button>
     </footer>
+  </dialog>
+
+  <dialog id="cloud-backups-dialog" class="sheet cloud-backups-dialog" aria-labelledby="cloud-backups-title">
+    <div class="sheet-head"><div><h2 id="cloud-backups-title">Cloud backups</h2><p class="field-help">Encrypted on this PC before they are uploaded.</p></div><button id="cloud-backups-close" type="button" class="icon-button" aria-label="Close Cloud backups" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div class="cloud-backups-body">
+    <label class="inline-check"><input id="cloud-sync-auto-toggle" type="checkbox"> Back up each time a server stops</label>
+    <p id="cloud-sync-quota-label" class="field-help"></p>
+    <div class="premium-meter"><progress id="cloud-sync-meter-bar" class="premium-meter-bar" max="100" value="0"></progress></div>
+    <div class="rust-form-grid">
+      <div class="rust-field"><label for="cloud-sync-note">Backup label (optional)</label><input id="cloud-sync-note" type="text" maxlength="200" placeholder="e.g. Before Ender Dragon or Monthly Wipe"></div>
+    </div>
+    <details class="rust-sub-details">
+      <summary>Cross-PC passphrase (needed to restore on another PC, or after reinstalling Windows)</summary>
+      <div class="rust-details-body">
+        <div class="rust-field"><label for="cloud-sync-passphrase">Encryption passphrase</label><input id="cloud-sync-passphrase" type="password" maxlength="256" placeholder="Leave blank to use this PC’s automatic vault key"></div>
+      </div>
+    </details>
+    <div class="playit-actions">
+      <button id="cloud-sync-upload-btn" type="button" class="button button-primary button-small">Back up active server now</button>
+    </div>
+    <p id="cloud-sync-feedback" class="field-help" role="status"></p>
+    <ul id="cloud-sync-list" class="cloud-sync-list" aria-label="Cloud Sync snapshots"></ul>
+    </div>
   </dialog>
 
   <dialog id="agent-helper-drawer" class="agent-drawer" aria-labelledby="agent-drawer-title">

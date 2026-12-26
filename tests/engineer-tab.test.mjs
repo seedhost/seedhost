@@ -57,3 +57,22 @@ test('buying it adds the tab under Home and Friends, an outage keeps it, and los
   assert.deepEqual(await tabs(), ['home-tab', 'friends-tab']);
   assert.equal(await page.locator('#premium-panel').isVisible(), true, 'its page closes with it');
 });
+
+test('Premium is one screen at every window size, and Cloud backups shows only with Cloud Sync', async () => {
+  const both = status('agent_starter'); both.subscription.selection.cloudSync = 'sync_15gb'; both.subscription.entitlements.cloudSyncTier = 'sync_15gb';
+  const canceling = structuredClone(both); Object.assign(canceling.subscription, { cancelAtPeriodEnd: true, currentPeriodEnd: Date.now() + 864e5 });
+  for (const [name, value] of [['free', status('none')], ['both', both], ['canceling', canceling]]) {
+    await premium(value); await page.locator('#premium-tab').click();
+    assert.equal(await page.locator('#premium-cloud-backups-btn').isVisible(), name !== 'free', name);
+    for (const [w, h] of [[1280, 820], [960, 660], [1600, 900]]) {
+      await app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0].setSize(...s), [w, h]); await page.waitForTimeout(400);
+      const box = await page.evaluate(() => { const p = document.querySelector('#premium-panel'); return { cls: p.className, need: p.scrollHeight, have: p.clientHeight, wide: p.scrollWidth - p.clientWidth, cut: [...p.querySelectorAll('.modular-tier *, .premium-receipt *, .premium-header *')].filter(n => n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).display !== 'inline').map(n => n.className || n.id) }; });
+      if (process.env.SHOTS) { console.log(name, w, h, JSON.stringify(box)); await page.screenshot({ path: path.join(process.env.SHOTS, `premium-${name}-${w}.png`) }); }
+      else { assert.ok(box.need <= box.have + 1, `${name} ${w}x${h}: ${box.need} > ${box.have}`); assert.deepEqual([box.wide, box.cut], [0, []], `${name} ${w}x${h}`); }
+    }
+  }
+  await page.locator('#premium-cloud-backups-btn').click();
+  assert.equal(await page.locator('#cloud-sync-upload-btn').isVisible(), true);
+  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'premium-cloud-backups.png') });
+  await page.locator('#cloud-backups-close').click();
+});
