@@ -20,12 +20,11 @@ before(async () => {
 after(async () => { if (app) { app.process().kill(); await app.close().catch(() => {}); } assert.deepEqual(errors, []); });
 
 const PIN = 'c'.repeat(64);
+const row = (id) => `#server-list .server-row[data-server-id="${id}"]`;
 async function openConfirm(qa, id) {
-  await page.locator(`#server-list [data-action="open"][data-id="${id}"]`).click();
-  await page.waitForFunction((id) => window.dashboardFixture.read().state.server?.id === id && !document.querySelector('#delete-world').disabled, id);
-  await page.locator('#delete-world').click();
-  await page.locator('#delete-world-confirm').waitFor({ state: 'visible' });
-  return qa.text('#delete-world-confirm .delete-confirm-playit');
+  await page.locator(`${row(id)} button[data-action="delete"]`).click();
+  await page.locator(`${row(id)} .delete-confirm`).waitFor({ state: 'visible' });
+  return qa.text(`${row(id)} .delete-confirm-playit`);
 }
 const inGroup = (entry, ownership) => { entry.group = { fingerprint: PIN, parkOnStop: true }; entry.ownership = ownership; };
 

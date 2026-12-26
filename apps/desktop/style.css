@@ -247,6 +247,7 @@ body.is-splashing .activity { visibility: hidden; }
 .server-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--well); box-shadow: var(--sh-well); }
 .server-row.is-current { border-color: var(--a-ink); }
 .server-row-name { font-weight: 600; overflow-wrap: anywhere; }
+.server-row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .inline-confirm { display: grid; gap: 6px; margin: 10px 0 4px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line)); border-radius: var(--r-lg); background: color-mix(in srgb, var(--danger) 7%, var(--well)); animation: inline-confirm-in 160ms ease-out; }
 .inline-confirm[hidden] { display: none; }
 .inline-confirm-title { font-size: var(--fs-body); }

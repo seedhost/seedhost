@@ -143,7 +143,7 @@ Sidebar                                   World workspace
 4. **Faster public address.** playit starts at the same time as Minecraft, not after it.
 5. **Keep this group online, member view.** Members who aren't the keeping PC see information only: who keeps it online, the address, the mode, and whether that PC is online (with a last-seen time). The owner also gets **Turn off** and **Move to another PC**. Short network blips no longer show a "disconnected" error: it needs about 35 s of real outage.
 6. **Group edits.** Any member can rename the world or change its photo.
-   - **Reset world** (a row on Overview): backup first, then a seed choice (new random / same / my own). Owner-only unless the owner allows it in Group settings.
+   - **Reset world** (at the end of the tab row): backup first, then a seed choice (new random / same / my own). Owner-only unless the owner allows it in Group settings.
    - **Server properties autosave** (no Save button; a "Saved" pill and inline validation).
 7. **Shared live console.** Every group member sees the host's console live and can type commands. Each command is shown with who sent it (for example `@alex: /time set day`).
 
@@ -212,7 +212,7 @@ Items marked *(gap)* were planned in `docs/redesign/plan.md` but not built or no
 - *(gap)* **Success moments** (`plan.md` §7): a small leaf flourish on the status dot the first time a world goes live, an address becomes ready, or a world is created. None exist yet.
 - *(gap)* **Skeleton loading states.** The `.skeleton` component exists in `components.css` but no screen uses it yet. Many panels still go from blank or "Measuring…" straight to values.
 - *(gap)* **Refresh buttons.** Manual refresh buttons are still visible: Backups "Refresh" and Sharing → Group "Refresh members" (P-18). The plan wanted data that feels live, with an "Updated 2 s ago" line and refresh only in a `⋯` menu or the command palette.
-- *(gap)* **Header `⋯` menu** (`plan.md` §4.1) was never built. Delete world… sits at the end of the tab row instead, and there is no manual refresh. Installed mods is a closed row by default so the Modrinth search stays in view.
+- *(gap)* **Header `⋯` menu** (`plan.md` §4.1) was never built. Reset world… sits at the end of the tab row, Delete… is on the Home card, and there is no manual refresh. Installed mods is a closed row by default so the Modrinth search stays in view.
 - *(idea)* More motion polish: list insert and remove animations (requests, mods, schedules) and the Start → running state morph, within the motion tokens and reduced-motion rules.
 - *(idea)* Errors with a next step everywhere (P-17): Retry, "Open Console", "Choose another folder".
 

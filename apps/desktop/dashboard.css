@@ -38,6 +38,7 @@
 .setup-bedrock { margin: 14px 0; }
 .setup-bedrock:empty { display: none; }
 .bedrock-address-row .bedrock-address, .bedrock-address-row .bedrock-port { color: var(--accent-text); font-weight: 600; overflow-wrap: anywhere; user-select: all; }
+.home-library .server-row-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .home-library .server-empty { border: 0; padding: 18px 0; }
 #home-concurrency { margin-top: 14px; }
 
@@ -246,12 +247,6 @@
 
 /* Reset world card & dialog */
 #profile-details:not([open]) > :not(summary) { display: none; }
-.reset-world-card { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; }
-.reset-world-copy { display: grid; gap: 3px; min-width: 0; }
-.reset-world-card > .button { flex: none; }
-.reset-world-card h2 { margin: 0; justify-self: start; font: var(--t-label); font-weight: 600; }
-.reset-world-card .field-help { margin: 0; color: var(--c-text-2); }
-.reset-world-card #reset-world-feedback:empty { display: none; }
 .reset-world-dialog { width: min(460px, calc(100vw - 48px)); }
 .reset-world-seeds { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; border: 0; }
 .reset-world-seeds legend { margin-bottom: 6px; padding: 0; color: var(--c-text-2); font: var(--t-label); }

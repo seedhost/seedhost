@@ -15,6 +15,7 @@ test('UX library whole card opens via click Enter Space without Open button; nes
    await name.focus();await name.press(key);await page.waitForFunction(()=>!document.querySelector('#operate-panel').hidden);
    await page.locator('#home-tab').click();
  }
+ await row.locator('button[data-action="delete"]').click();await settled(page);
  assert.equal(await page.locator('#home-panel').isVisible(),true);
  await row.locator('.server-row-name').click();assert.equal(await page.locator('#operate-panel').isVisible(),true);
 });

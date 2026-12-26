@@ -16,7 +16,7 @@ The renderer is the UI of the one app window. It is an **Operate** surface, not 
   - **Backups:** create, pin, restore, delete one, mirror to another drive, and free up space.
   - **Sharing → Group:** hosting group members and invitations, **Keep this group online**, group settings (a sheet), and Disband / Leave with in-place confirmation.
   - **Sharing → Addresses:** the public address card, the Bedrock players row, the group address, and the advanced "use your own playit.gg agent" panel.
-  - **Settings → Server:** server properties (auto-saved), Bedrock players, memory allocation, automation and crash recovery, the Minecraft version switch, and advanced launch settings. Reset world is on Overview. **Delete world…** ends the tab row and asks right under it.
+  - **Settings → Server:** server properties (auto-saved), Bedrock players, memory allocation, automation and crash recovery, the Minecraft version switch, and advanced launch settings. **Reset world…** ends the tab row, on every tab.
   - **Settings → Automation:** schedules that run while the app is open.
   - **Settings → Storage:** where the world's files and backups live, moving them, and opening the folder.
 - **Friends** (`#friends-panel`): the account strip, **Requests & invites**, **Your hosting groups** (with New group and how groups work), and the **Friends** list.

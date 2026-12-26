@@ -1009,18 +1009,11 @@
     }
   });
   settingsBody.append($('profile-details'));
-  // Reset world: one quiet row on Overview (removes world folders only, backs up first, respects owner/group permission).
-  const RESET_WORLD_HELP = 'Start fresh with a new map. Keeps settings and mods.';
-  const resetWorldCard = el('section', 'card reset-world-card'); resetWorldCard.id = 'reset-world-card'; resetWorldCard.setAttribute('aria-labelledby', 'reset-world-heading');
-  resetWorldCard.innerHTML = '<div class="reset-world-copy"><h2 id="reset-world-heading" data-hint="Saves a backup first, then replaces only the world map folders. Server properties, mods, ops, bans and whitelist stay intact.">Reset world</h2>' +
-      '<p id="reset-world-help" class="field-help">' + RESET_WORLD_HELP + '</p>' +
-      '<p id="reset-world-feedback" class="field-help" role="status" aria-live="polite"></p></div>' +
-      '<button id="reset-world-btn" type="button" class="button button-danger" aria-describedby="reset-world-help">Reset world…</button>';
-  $('operate-panel').querySelector('.page-inner').append(resetWorldCard);
+  // Reset world ends the world's tab row (removes world folders only, backs up first, respects owner/group permission).
+  const resetWorldBtn = button('Reset world…', 'button button-small button-danger'); resetWorldBtn.id = 'reset-world-btn';
   let resetWorldBusy = false;
   function renderResetWorld() {
-    const btn = $('reset-world-btn');
-    if (!btn) return;
+    const btn = resetWorldBtn;
     const server = state?.server;
     const inGroup = Boolean(server?.group);
     const matched = groupMembership?.id === selectedId() && groupMembership?.fingerprint === state?.relay?.fingerprint;
@@ -1035,11 +1028,9 @@
     else if (!stopped) disableReason = 'Stop the server before resetting the world.';
     const disabled = Boolean(blocked || resetWorldBusy || disableReason);
     btn.disabled = disabled;
-    const hint = disableReason || 'Always saves a backup first, then generates a fresh map.';
+    const hint = disableReason || 'Start fresh with a new map. Saves a backup first and keeps settings and mods.';
     btn.dataset.hint = hint;
     btn.title = hint;
-    const help = $('reset-world-help'), text = disableReason || RESET_WORLD_HELP;
-    if (help && help.textContent !== text) help.textContent = text;
   }
   function selectedResetSeedMode() {
     const checked = document.querySelector?.('#reset-world-dialog input[name="reset-world-seed-mode"]:checked');
@@ -1060,8 +1051,8 @@
     err.textContent = msg || '';
     err.hidden = !msg;
   }
-  $('reset-world-btn')?.addEventListener('click', () => {
-    if ($('reset-world-btn').disabled || !selectedId()) return;
+  resetWorldBtn.addEventListener('click', () => {
+    if (resetWorldBtn.disabled || !selectedId()) return;
     $('reset-world-seed-random').checked = true;
     $('reset-world-custom-seed').value = '';
     setResetDialogError('');
@@ -1095,17 +1086,15 @@
     setResetDialogError('');
     syncResetDialogUi();
     renderResetWorld();
-    let result = null, failure = null;
+    let failure = null;
     const payload = seedMode === 'custom' ? { id, seedMode, customSeed } : { id, seedMode };
-    const ok = await hooks.runAction('resetWorld', payload, value => { result = value; }, why => { failure = why; });
+    const ok = await hooks.runAction('resetWorld', payload, () => {}, why => { failure = why; });
     resetWorldBusy = false;
     syncResetDialogUi();
     if (generation !== selectionGeneration || selectedId() !== id) { $('reset-world-dialog')?.close(); return; }
     renderResetWorld();
     if (ok) {
       $('reset-world-dialog')?.close();
-      $('reset-world-feedback').textContent = `World reset. Backup “${result?.backupName || 'Before resetting world'}” saved in Backups.`;
-      $('reset-world-feedback').classList.remove('is-error');
       window.seedToast?.('World reset — backup saved in Backups', 'success');
     } else {
       setResetDialogError(failure || 'Could not reset the world. Nothing was lost.');
@@ -1597,11 +1586,7 @@
   serverHeader.append(document.querySelector('.server-identity'), $('header-address-bubble'), lifecycleStepper, $('server-recovery-reminder'), $('group-recovery-status'), $('group-recovery-actions'), $('server-action-hint'));
   const dashboardBar = el('div', 'dashboard-bar');
   const dashboardStatus = el('p', 'field-help'); dashboardStatus.id = 'dashboard-status'; dashboardStatus.setAttribute('role', 'status');
-  // Delete world sits at the end of the tab row and asks right under it (deleteConfirm). Data refreshes by itself.
-  const deleteWorld = button('Delete world…', 'button button-small button-danger'); deleteWorld.id = 'delete-world'; deleteWorld.setAttribute('aria-controls', 'delete-world-confirm'); deleteWorld.setAttribute('aria-expanded', 'false');
-  const deleteSlot = el('div', 'delete-world-slot'); deleteSlot.id = 'delete-world-confirm'; deleteSlot.hidden = true;
-  let pendingDelete = null;
-  dashboardBar.append(dashboardStatus, deleteWorld); serverHeader.append(dashboardBar);
+  dashboardBar.append(dashboardStatus, resetWorldBtn); serverHeader.append(dashboardBar);
  const backupsBody = addPage('backups', 'Backups', 'Local world revisions', 'i-backup');
  const backupActions = el('div', 'page-actions'); backupActions.append($('create-snapshot'), $('clean-up')); backupsBody.append(backupActions, $('snapshot-history'));
  $('operate-tab').querySelector('.nav-text').textContent = 'Overview'; $('operate-tab').querySelector('.nav-sub').textContent = 'Status & performance';
@@ -1645,7 +1630,7 @@
   for (const [id, label] of [['players', 'Players online'], ['version', 'Version'], ['backup', 'Last backup'], ['port', 'Port'], ['mods', 'Server mods']]) {
     const item = el('div', 'overview-fact'); const dt = el('dt', '', label); dt.id = 'overview-' + id + '-label'; const value = el('dd', '', '—'); value.id = 'overview-' + id; item.append(dt, value); facts.append(item);
   }
-  performance.before(facts, overviewExtras, resetWorldCard);
+  performance.before(facts, overviewExtras);
   const crashCard = el('section', 'card dashboard-card crash-diagnosis-card'); crashCard.id = 'crash-diagnosis-card'; crashCard.hidden = true; crashCard.setAttribute('role', 'alert');
   crashCard.innerHTML = '<div class="compact-heading"><div><span id="crash-category-badge" class="badge is-failed">Crash</span><h2 id="crash-headline">Server crashed unexpectedly</h2></div><div class="page-actions"><button id="crash-start-again" type="button" class="button button-small" hidden>Start again</button><button id="crash-open-reports" type="button" class="button button-small">Inspect crash reports</button><button id="crash-dismiss" type="button" class="text-button">Dismiss</button></div></div><p id="crash-suggestion" class="crash-suggestion"></p><p id="crash-meta" class="field-help"></p>';
   facts.before(crashCard);
@@ -2372,7 +2357,6 @@
     // Seeing the place a notification is about clears its badge.
     window.seedNotifications?.seen?.(['home', 'friends', 'premium', 'settings'].includes(name) ? { page: name } : { serverId: state?.server?.id });
     // Ordinary page changes are observable so the guide closes instead of floating over another workspace.
-    if (pageChanged && GLOBAL_PAGES.includes(name)) closeDeleteConfirm(false);
     if (pageChanged) window.dispatchEvent(new Event('seedhost-page-changed'));
   }
   const groupOf = name => Object.keys(TAB_GROUPS).find(group => TAB_GROUPS[group].includes(name)) || null;
@@ -2386,7 +2370,7 @@
   const groupMemory = {}, groupTabs = {};
   // Two navigation levels: where you are in the app (sidebar) and which part of THIS world (header tabs).
   const serverTabs = el('div', 'server-tabs'); serverTabs.id = 'server-tabs'; serverTabs.setAttribute('role', 'tablist'); serverTabs.setAttribute('aria-label', 'World sections');
-  const tabsRow = el('div', 'server-tabs-row'); tabsRow.append(serverTabs, dashboardBar); serverHeader.append(tabsRow, deleteSlot);
+  const tabsRow = el('div', 'server-tabs-row'); tabsRow.append(serverTabs, dashboardBar); serverHeader.append(tabsRow);
   document.querySelector('.nav-tabs').append(...GLOBAL_PAGES.filter(name => name !== 'settings' && name !== 'premium').map(name => $(name + '-tab')));
   for (const [group, title, subtitle, icon] of [['sharing', 'Sharing', 'Group & how friends join', 'i-share'], ['world-settings', 'Settings', 'Server, automation & storage', 'i-sliders']]) {
     const tab = button('', 'nav-tab'); tab.id = group + '-tab'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', 'false'); tab.tabIndex = -1; tab.title = subtitle;
@@ -2439,7 +2423,7 @@
       $(group + '-tab').addEventListener('keydown', event => tabKeydown(group, event));
     }
     $('server-list').addEventListener('click', async event => {
-      if (!(event.target instanceof Element) || event.target.closest('button:not(.server-row-name),a,input,select,textarea')) return;
+      if (!(event.target instanceof Element) || event.target.closest('button:not(.server-row-name),a,input,select,textarea,.delete-confirm')) return;
       const b = event.target.closest('.server-row'); if (!b || b.getAttribute('aria-disabled') === 'true' || !hooks) return;
       if (!state.servers.some(s => s.id === b.dataset.serverId && s.active)) {
         if (!await hooks.runAction('selectServer', { id: b.dataset.serverId })) return;
@@ -2572,7 +2556,7 @@
     // The list heading and the one-at-a-time rule only mean something once there are worlds (two, for the rule).
     if ($('server-library-title')) $('server-library-title').hidden = servers.length === 0;
     limit.hidden = servers.length < 2;
-    renderDeleteWorld();
+    if (pendingDelete && !servers.some(s => s.id === pendingDelete)) pendingDelete = null;
     selectionHint.textContent = active ? `Stop ${state.server.name} before switching to another server. Home stays available while it runs.` : '';
     stopFirst.hidden = !active; stopFirst.disabled = busy || !['running', 'starting'].includes(state?.server?.state);
     running.hidden = !active; openRunning.disabled = busy;
@@ -2583,13 +2567,15 @@
     for (const name of ['operate', 'console', 'players', 'backups', 'scheduler', 'mods', 'tunnels', 'server-settings', 'server-files']) { const tab = $(name + '-tab'); if (tab) tab.disabled = !state?.server; }
     // The signature follows the display record: every visible address/reachability change must redraw the row.
     const listEl = $('server-list');
-    const cardSigs = servers.map(entry => JSON.stringify([entry.id, entry.name, entry.active, entry.state, entry.ownerName, entry.playerPort ?? null, entry.configured, Boolean(entry.group), entry.group?.fingerprint ?? null, Boolean(entry.autoStart), entry.icon ?? null, entry.ownership?.state ?? null, entry.ownership?.owner ?? null, entry.publicReservedAddress ?? null, joinAddressRecord(entry), hostingFor(entry), entry.active ? state?.server?.bedrock?.public ?? null : null]));
+    const cardSigs = servers.map(entry => JSON.stringify([entry.id, entry.name, entry.active, entry.state, entry.ownerName, entry.playerPort ?? null, entry.configured, Boolean(entry.group), entry.group?.fingerprint ?? null, Boolean(entry.autoStart), entry.icon ?? null, entry.ownership?.state ?? null, entry.ownership?.owner ?? null, entry.publicReservedAddress ?? null, deletePlayitLine(entry), joinAddressRecord(entry), hostingFor(entry), entry.active ? state?.server?.bedrock?.public ?? null : null]));
     const signature = JSON.stringify(cardSigs);
     const syncRowInteractive = (row, entry) => {
       const disabled = String(busy || (active && !entry?.active));
       row.setAttribute('aria-disabled', disabled);
       row.querySelector('.server-row-name').setAttribute('aria-disabled', disabled);
       row.title = active && !entry?.active ? `Stop ${state.server.name} before switching` : `Open ${entry?.name}`;
+      const remove = row.querySelector('button[data-action="delete"]'); if (remove) remove.disabled = busy || active;
+      const go = row.querySelector('.delete-confirm-go'); if (go) go.disabled = busy || active;
     };
     if (listEl.dataset.signature === signature) {
       for (const row of listEl.querySelectorAll('.server-row')) syncRowInteractive(row, servers.find(s => s.id === row.dataset.serverId));
@@ -2609,6 +2595,7 @@
         return prev;
       }
       const hadFocus = prev && (document.activeElement === prev || document.activeElement === prev.querySelector('.server-row-name'));
+      const hadDeleteFocus = prev && pendingDelete === entry.id && Boolean(document.activeElement && prev.contains(document.activeElement));
       const prevImg = prev?.querySelector('img.server-photo-img');
       const row = el('li', entry.active ? 'server-row is-current' : 'server-row'); row.dataset.serverId = entry.id; row.dataset.action = 'open'; row.dataset.id = entry.id; row.dataset.cardSignature = cardSig;
       // The same landscape follows a world through renames, reordering and live updates.
@@ -2636,11 +2623,15 @@
       // Bedrock needs the address and the port: shown separately, for the selected world that has them.
       const bedrockRow = entry.active && state?.server?.id === entry.id ? seedBedrock?.addressRow(state.server) ?? null : null;
       if (bedrockRow) copy.append(bedrockRow);
-      // The list item remains a pointer target, but Open and Copy are sibling actions.
+      const a = el('div', 'server-row-actions');
+      // The list item remains a pointer target, but Open, Copy and Delete are sibling actions.
       row.tabIndex = -1;
-      row.append(top, copy);
+      const remove = button('Delete…', 'button button-small button-danger'); remove.dataset.action = 'delete'; remove.dataset.id = entry.id; remove.disabled = busy || active;
+      remove.setAttribute('aria-expanded', String(pendingDelete === entry.id)); remove.setAttribute('aria-controls', 'delete-confirm-' + entry.id);
+      a.append(remove); row.append(top, copy, a, deleteConfirm(entry, busy || active));
       syncRowInteractive(row, entry);
       if (hadFocus) row.__restoreFocus = true;
+      else if (hadDeleteFocus) row.__restoreDeleteFocus = true;
       keep.add(row);
       return row;
     });
@@ -2648,23 +2639,24 @@
     rows.forEach((node, index) => {
       if (listEl.children[index] !== node) listEl.insertBefore(node, listEl.children[index] ?? null);
       if (node.__restoreFocus) { delete node.__restoreFocus; node.querySelector('.server-row-name').focus({ preventScroll: true }); }
+      else if (node.__restoreDeleteFocus) { delete node.__restoreDeleteFocus; node.querySelector('.delete-confirm-cancel')?.focus({ preventScroll: true }); }
     });
   }
-  // Delete is confirmed under the tab row: what goes, what stays, Cancel first. The main process still asks the
+  // Delete is confirmed in the card itself: what goes, what stays, Cancel first. The main process still asks the
   // operating system for the final consent, so a compromised page can never delete a world on its own.
+  let pendingDelete = null;
   const handedBack = entry => Boolean(entry.group) && entry.ownership?.state === 'transferred' && entry.ownership?.owner && entry.ownership.owner !== state?.deviceId;
   function deleteConfirm(entry, disabled) {
-    const box = el('div', 'delete-confirm');
-    box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', 'delete-confirm-title');
+    const box = el('div', 'delete-confirm'); box.id = 'delete-confirm-' + entry.id; box.hidden = pendingDelete !== entry.id;
+    box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', 'delete-confirm-title-' + entry.id);
     const name = entry.name || 'this world';
-    const title = el('strong', 'delete-confirm-title', `Delete ${name} from this PC?`); title.id = 'delete-confirm-title';
+    const title = el('strong', 'delete-confirm-title', `Delete ${name} from this PC?`); title.id = 'delete-confirm-title-' + entry.id;
     const detail = el('p', 'delete-confirm-detail', handedBack(entry)
       ? 'This PC leaves the hosting group and deletes its copy of the world and its backups. The group keeps the world. Other worlds are not touched. This cannot be undone.'
       : 'This deletes the world and its backups from this PC. Other worlds and the folder you imported from are not touched. This cannot be undone.');
     const playit = el('p', 'delete-confirm-playit', deletePlayitLine(entry));
-    const cancel = button('Cancel', 'button button-small delete-confirm-cancel'); 
-    const go = button('Delete world', 'button button-small button-danger-solid delete-confirm-go'); go.disabled = disabled;
-    cancel.addEventListener('click', () => closeDeleteConfirm()); go.addEventListener('click', () => void deleteSelectedWorld(entry.id));
+    const cancel = button('Cancel', 'button button-small delete-confirm-cancel'); cancel.dataset.deleteCancel = entry.id;
+    const go = button('Delete world', 'button button-small button-danger-solid delete-confirm-go'); go.dataset.action = 'delete-confirmed'; go.dataset.id = entry.id; go.disabled = disabled;
     const actions = el('div', 'delete-confirm-actions'); actions.append(cancel, go);
     box.append(title, detail, playit, actions); return box;
   }
@@ -2678,40 +2670,30 @@
     const owner = entry.active && $('group-address')?.dataset?.groupOwner === 'true';
     return (owner ? 'Also removed from playit.gg: its address and the group’s address.' : 'Also removed from playit.gg: its address, and the group’s address if you own the group.') + agent;
   }
-  const deleteEntry = () => (state?.servers ?? []).find(entry => entry.id === selectedId()) ?? null;
-  function renderDeleteWorld() {
-    const entry = deleteEntry(), active = Boolean(state?.server && (!['offline', 'failed'].includes(state.server.state) || state.server.ownership?.state === 'hosting'));
-    deleteWorld.hidden = !entry; deleteWorld.disabled = blocked || active;
-    deleteWorld.dataset.hint = active ? 'Stop the server before deleting this world.' : 'Asks first. Deletes this world and its backups from this PC.';
-    if (pendingDelete && (pendingDelete !== entry?.id || active)) pendingDelete = null;
-    deleteWorld.setAttribute('aria-expanded', String(Boolean(pendingDelete))); deleteSlot.hidden = !pendingDelete;
-    if (!pendingDelete) { deleteSlot.replaceChildren(); delete deleteSlot.dataset.signature; return; }
-    const signature = JSON.stringify([entry.id, entry.name, handedBack(entry), deletePlayitLine(entry)]);
-    if (deleteSlot.dataset.signature !== signature) {
-      const focused = document.activeElement?.closest?.('.delete-confirm-go') ? '.delete-confirm-go' : deleteSlot.contains(document.activeElement) ? '.delete-confirm-cancel' : null;
-      deleteSlot.dataset.signature = signature; deleteSlot.replaceChildren(deleteConfirm(entry, blocked));
-      if (focused) deleteSlot.querySelector(focused)?.focus();
-    }
-    deleteSlot.querySelector('.delete-confirm-go').disabled = blocked;
+  function openDeleteConfirm(id) {
+    if (pendingDelete && pendingDelete !== id) closeDeleteConfirm(false);
+    pendingDelete = id;
+    const row = [...$('server-list').querySelectorAll('.server-row')].find(r => r.dataset.serverId === id); if (!row) return;
+    row.querySelector('.delete-confirm').hidden = false; row.classList.add('is-confirming');
+    row.querySelector('button[data-action="delete"]')?.setAttribute('aria-expanded', 'true');
+    row.querySelector('.delete-confirm-cancel')?.focus();
   }
   function closeDeleteConfirm(focus = true) {
-    if (!pendingDelete) return;
-    pendingDelete = null; renderDeleteWorld();
-    if (focus) deleteWorld.focus();
+    const id = pendingDelete; pendingDelete = null; if (!id) return;
+    const row = [...$('server-list').querySelectorAll('.server-row')].find(r => r.dataset.serverId === id); if (!row) return;
+    row.querySelector('.delete-confirm').hidden = true; row.classList.remove('is-confirming');
+    const remove = row.querySelector('button[data-action="delete"]'); remove?.setAttribute('aria-expanded', 'false');
+    if (focus) remove?.focus();
   }
-  async function deleteSelectedWorld(id) {
-    if (!hooks || blocked || pendingDelete !== id) return;
-    closeDeleteConfirm(false);
-    // The world's own page is gone with it.
-    await hooks.runAction('deleteServer', { id }, () => { $('server-list').dataset.signature = ''; selectPage('home', true); });
-  }
-  deleteWorld.addEventListener('click', () => {
-    if (deleteWorld.disabled) return;
-    if (pendingDelete) { closeDeleteConfirm(); return; }
-    pendingDelete = selectedId(); renderDeleteWorld();
-    deleteSlot.querySelector('.delete-confirm-cancel')?.focus();
+  $('server-list').addEventListener('click', event => {
+    const target = event.target instanceof Element ? event.target : null; if (!target) return;
+    const remove = target.closest('button[data-action="delete"]');
+    if (remove && !remove.disabled) { if (pendingDelete === remove.dataset.id) closeDeleteConfirm(); else openDeleteConfirm(remove.dataset.id); return; }
+    if (target.closest('.delete-confirm-cancel')) { closeDeleteConfirm(); return; }
+    // renderer.js runs the delete for this button; the card closes its question either way.
+    if (target.closest('.delete-confirm-go') && !target.closest('.delete-confirm-go').disabled) closeDeleteConfirm(false);
   });
-  deleteSlot.addEventListener('keydown', event => { if (event.key === 'Escape' && pendingDelete) { event.preventDefault(); event.stopPropagation(); closeDeleteConfirm(); } });
+  $('server-list').addEventListener('keydown', event => { if (event.key === 'Escape' && pendingDelete) { event.preventDefault(); event.stopPropagation(); closeDeleteConfirm(); } });
   /** The card meta says where the latest copy of the world is kept, in plain words (never "unknown" or "the relay"). */
   function whereStored(ownerName) {
     const name = typeof ownerName === 'string' ? ownerName.trim() : '';
@@ -2748,7 +2730,7 @@
       selectionGeneration++;
       memoryDirty = false; renderedConsoleKey = null; renderedLines = []; resetRemoteConsole();
       dismissedCrashAt = null; liveCrashOverride = null;
-      dashboardRequest++; dashboardInFlight = false; dashboard = null; dashboardId = selectedId(); requestedAt = 0; resetPropertiesAutosave(); resetFiles(); resetSchedule(); resetUpgrade(); resetCrashReports(); clearOperatorConfirm(); clearPlayerConfirm(); clearLeaveConfirm(); clearDisbandConfirm(); $('operator-feedback').textContent = ''; $('schedule-feedback').textContent = ''; $('player-feedback').textContent = ''; $('disband-feedback').textContent = ''; $('hosting-prefs-feedback').textContent = ''; if ($('reset-world-feedback')) $('reset-world-feedback').textContent = ''; renderDashboard();
+      dashboardRequest++; dashboardInFlight = false; dashboard = null; dashboardId = selectedId(); requestedAt = 0; resetPropertiesAutosave(); resetFiles(); resetSchedule(); resetUpgrade(); resetCrashReports(); clearOperatorConfirm(); clearPlayerConfirm(); clearLeaveConfirm(); clearDisbandConfirm(); $('operator-feedback').textContent = ''; $('schedule-feedback').textContent = ''; $('player-feedback').textContent = ''; $('disband-feedback').textContent = ''; $('hosting-prefs-feedback').textContent = ''; renderDashboard();
     }
     syncRoute();
     renderFacts();

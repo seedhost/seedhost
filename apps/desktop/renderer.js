@@ -842,6 +842,8 @@
     if (!button || button.disabled) return;
     const id = button.dataset.id;
     if (button.dataset.action === 'select') return runAction('selectServer', { id }, () => { $('server-list').dataset.signature = ''; });
+    // Delete… opens the card's own confirmation (dashboard.js); only its "Delete world" button deletes.
+    if (button.dataset.action === 'delete-confirmed') return runAction('deleteServer', { id }, () => { $('server-list').dataset.signature = ''; });
   });
   $('import-server-empty').addEventListener('click', () => { if (!$('import-server-empty').disabled) openImport(); });
   $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; if (!setupReleases.length && !setupVersionError) void loadSetupMetadata(); renderSetup(); $('setup-name').focus(); });

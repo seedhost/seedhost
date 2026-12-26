@@ -132,7 +132,7 @@
 .server-tabs-row .dashboard-bar { flex: none; margin: 0 0 8px; padding: 0; border: 0; flex-wrap: nowrap; gap: 10px; }
 .server-tabs-row #dashboard-status { max-width: 240px; overflow: hidden; color: var(--dim); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
 .server-tabs-row #dashboard-status:not(.is-error) { display: none; }
-.server-tabs-row #delete-world { height: 28px; padding: 0 10px; }
+.server-tabs-row #reset-world-btn { height: 28px; padding: 0 10px; }
 @media (max-width: 1100px) { .server-tabs-row #dashboard-status { display: none; } }
 
 /* ---------- Pages ---------- */
@@ -165,6 +165,9 @@ body.in-workspace .page-header .page-lead { margin-top: 4px; font-size: var(--fs
 .home-library .server-card-meta { color: var(--muted); font-size: var(--fs-small); }
 .home-library .server-card-warning { color: var(--warning); }
 .home-library .server-card-address { margin-top: 2px; }
+.home-library .server-row-actions { padding-top: 0; border-top: 0; }
+.home-library .server-row-actions .button-danger { height: 28px; border-color: transparent; background: none; color: var(--dim); box-shadow: none; }
+.home-library .server-row-actions .button-danger:hover:not(:disabled) { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
 #home-concurrency { margin-top: 14px; color: var(--dim); font-size: var(--fs-small); }
 
 /* ---------- Overview ---------- */

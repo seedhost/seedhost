@@ -91,7 +91,7 @@ test('a Rust server shows no Minecraft settings, and its guide talks about Rust'
   await page.evaluate(() => window.seedNav.select('server-settings')); const minecraft = ['#optimize-card', '.properties-card', '#server-bedrock-card', '#server-memory-card', '#server-upgrade-card'];
   for (const card of minecraft) assert.equal(await page.locator(card).isVisible(), false, card);
   assert.equal(await page.locator('#hosting-prefs-card').isVisible(), true);
-  await page.evaluate(() => window.seedNav.select('operate')); assert.equal(await page.locator('#reset-world-card').isVisible(), true, 'Reset world is on Overview');
+  await page.evaluate(() => window.seedNav.select('operate')); assert.equal(await page.locator('#reset-world-btn').isVisible(), true, 'Rust worlds can be reset too');
   assert.equal(await page.locator('#mods-tab').isVisible(), false);
   await page.locator('#nav-setup').click(); assert.deepEqual(await page.locator('[data-setup-step]:visible .step-name').allTextContents(), ['Your server', 'Multi-host group', 'Done']);
   await page.locator('[data-setup-step="ready"]').click(); const text = await page.locator('#setup-ready').innerText();
