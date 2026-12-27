@@ -58,7 +58,7 @@ test('setup guide: Hardcore sets difficulty to Hard and locks it; turning it off
   assert.equal(await page.locator('#setup-difficulty').inputValue(), 'hard');
   assert.equal(await page.locator('#setup-difficulty').isDisabled(), true);
   assert.equal(await page.locator('#setup-difficulty-lock').isVisible(), true);
-  assert.equal((await page.locator('#setup-difficulty-lock').textContent()).trim(), 'Hardcore worlds always use Hard difficulty');
+  assert.equal((await page.locator('#setup-difficulty-lock').textContent()).trim(), 'Hardcore worlds are always Survival on Hard difficulty');
   await page.locator('#setup-hardcore').uncheck();
   assert.equal(await page.locator('#setup-difficulty').isDisabled(), false);
   assert.equal(await page.locator('#setup-difficulty').inputValue(), 'hard', 'still Hard until the user changes it');
@@ -111,21 +111,29 @@ test('Players turns the whitelist on through the running server when it is runni
   assert.equal((await fixture()).calls.some(c => c.method === 'saveServerSettings'), false);
 });
 
-test('Settings: Hardcore sets difficulty to Hard and locks it with the reason; off unlocks and keeps Hard', async () => {
+test('Settings: Hardcore sets Hard and Survival and locks both with the reason; off unlocks and keeps them', async () => {
   await reset(); await click('#server-list [data-action="open"][data-id="alpha"]'); await click('#world-settings-tab'); await click('#server-settings-tab');
   await page.waitForFunction(() => document.querySelector('#property-difficulty').value === 'normal');
   assert.equal(await page.locator('#property-difficulty-lock').isVisible(), false);
+  const saves = async () => (await fixture()).calls.filter(c => c.method === 'saveServerSettings').map(c => c.payload.settings);
+  await page.locator('#property-gamemode').selectOption('creative');
+  await page.waitForFunction(() => document.querySelector('#properties-feedback').textContent.includes('Verified'));
+  assert.deepEqual(await saves(), [{ gamemode: 'creative' }]);
   await page.locator('#property-hardcore').check();
   assert.equal(await page.locator('#property-difficulty').inputValue(), 'hard');
   assert.equal(await page.locator('#property-difficulty').isDisabled(), true);
   assert.equal((await page.locator('#property-difficulty-lock').textContent()).trim(), 'Hardcore worlds always use Hard difficulty');
-  await page.waitForFunction(() => document.querySelector('#properties-feedback').textContent.includes('Verified'));
-  const saved = (await fixture()).calls.find(c => c.method === 'saveServerSettings');
-  assert.deepEqual(saved.payload.settings, { difficulty: 'hard', hardcore: true });
+  await page.waitForFunction(() => window.dashboardFixture.read().calls.filter(c => c.method === 'saveServerSettings').length === 2);
+  await ready();
+  assert.deepEqual((await saves())[1], { difficulty: 'hard', gamemode: 'survival', hardcore: true });
+  assert.equal(await page.locator('#property-gamemode').inputValue(), 'survival');
+  assert.equal(await page.locator('#property-gamemode').isDisabled(), true);
+  assert.equal((await page.locator('#property-gamemode-lock').textContent()).trim(), 'Hardcore worlds are always Survival');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await ready();
   assert.equal(await page.locator('#property-difficulty').isDisabled(), true, 'stays locked after the read-back');
   await page.locator('#property-hardcore').uncheck();
   assert.equal(await page.locator('#property-difficulty').isDisabled(), false);
+  assert.equal(await page.locator('#property-gamemode').isDisabled(), false);
   assert.equal(await page.locator('#property-difficulty').inputValue(), 'hard');
   assert.equal(await page.locator('#property-difficulty-lock').isVisible(), false);
   assert.deepEqual(errors, []);

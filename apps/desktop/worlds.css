@@ -288,7 +288,7 @@ body:has(#operate-panel:not([hidden])) .hosted-elsewhere-stats { display: none; 
 #operate-panel.is-compact .page-inner { gap: 8px; }
 #operate-panel.is-compact .overview-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, .7fr) minmax(0, .9fr); }
 #operate-panel.is-compact .overview-fact { grid-column: auto; padding: 8px 12px; }
-#operate-panel.is-compact #overview-extras { gap: 4px 10px; padding: 10px 12px; }
+#operate-panel.is-compact #overview-extras { gap: 4px 10px; margin-top: 8px; padding-top: 8px; }
 #operate-panel.is-compact .overview-extra > :first-child { min-height: 0; padding-top: 8px; padding-bottom: 8px; }
 #operate-panel.is-compact .overview-extra .field-help { margin-top: 4px; }
 #operate-panel.is-compact .overview-extra .extra-pack { margin-top: 4px; }

@@ -747,6 +747,7 @@
       setupDraftEdited = false;
       $('setup-name').value = setupDraft.draft.name;
       $('setup-loader').value = setupDraft.draft.loader;
+      if (!$('setup-loader').value) $('setup-loader').value = 'vanilla'; // A draft saved with a type the guide no longer offers (Purpur).
       fillMemory('setup-runtime-memory', profileMemoryMiB(setupServer()) ?? setupDraft.draft.memoryMiB);
       setupCustomJavaDirty = false;
       $('setup-custom-java-args').value = JSON.stringify(profileCustomJavaArgs(setupServer()), null, 2);
@@ -848,7 +849,9 @@
   $('import-server-empty').addEventListener('click', () => { if (!$('import-server-empty').disabled) openImport(); });
   $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; if (!setupReleases.length && !setupVersionError) void loadSetupMetadata(); renderSetup(); $('setup-name').focus(); });
   $('setup-choose-rust')?.addEventListener('click', () => { if ($('setup-choose-rust').disabled) return; setupMode = 'rust'; renderSetup(); $('setup-rust-name')?.focus(); });
-  $('setup-rust-back')?.addEventListener('click', () => { setupMode = 'choose'; renderSetup(); });
+  // Rust is one of the game types, so going back lands on them with the earlier Minecraft choices kept.
+  function backToGameTypes() { setupMode = 'create'; renderSetup(); $('setup-choose-rust')?.focus(); }
+  $('setup-rust-back')?.addEventListener('click', backToGameTypes);
   $('setup-choose-modpack')?.addEventListener('click', () => { if ($('setup-choose-modpack').disabled) return; setupMode = 'modpack'; renderSetup(); if (setupModpackQuery === null && !setupModpackLoading) void searchSetupModpacks(0, ''); $('setup-modpack-query')?.focus(); });
   $('setup-modpack-back')?.addEventListener('click', () => { setupMode = 'choose'; renderSetup(); });
   $('setup-choose-join').addEventListener('click', async () => {
@@ -889,7 +892,8 @@
     renderFriends();
   });
   $('setup-back').addEventListener('click', () => {
-    if (setupDraft.step === 'server' && (setupMode === 'create' || setupMode === 'modpack' || setupMode === 'rust')) { setupMode = setupMode === 'modpack' ? setupModpackReturn : 'choose'; return renderSetup(); }
+    if (setupDraft.step === 'server' && setupMode === 'rust') return backToGameTypes();
+    if (setupDraft.step === 'server' && (setupMode === 'create' || setupMode === 'modpack')) { setupMode = setupMode === 'modpack' ? setupModpackReturn : 'choose'; return renderSetup(); }
     return saveSetup(guideSteps()[Math.max(0, guideSteps().indexOf(setupDraft.step) - 1)]);
   });
   // “Join a friend’s world” lands on the Friends page: the guide closes first, then sign-in or the add-by-username form is focused.

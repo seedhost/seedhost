@@ -33,7 +33,7 @@ export const SCENARIOS = [
     await qa.page.locator('#setup-hardcore').check();
     assert.equal(await qa.page.locator('#setup-difficulty').inputValue(), 'hard');
     assert.equal(await qa.page.locator('#setup-difficulty').isDisabled(), true);
-    assert.equal(await qa.text('#setup-difficulty-lock'), 'Hardcore worlds always use Hard difficulty');
+    assert.equal(await qa.text('#setup-difficulty-lock'), 'Hardcore worlds are always Survival on Hard difficulty');
     assert.ok(await visibleFits(qa, '#setup-world-rules'));
     await qa.shot('setup-hardcore-on');
   } },

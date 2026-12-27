@@ -114,6 +114,9 @@ test('the new-world defaults never override what a file already says, and Hardco
   assert.equal(newServerProperties('white-list=true\n'), 'white-list=true\nenforce-whitelist=false\n', 'a modpack’s own choice is kept');
   assert.equal(readServerProperties(newServerProperties('', { difficulty: 'easy', hardcore: 'true' })).difficulty, 'hard');
   assert.equal(readServerProperties(patchServerProperties('hardcore=true\ndifficulty=hard\n', { difficulty: 'easy' })).difficulty, 'hard');
+  assert.equal(readServerProperties(newServerProperties('', { hardcore: 'true' })).gamemode, 'survival');
+  assert.equal(readServerProperties(patchServerProperties('hardcore=true\ngamemode=survival\n', { gamemode: 'creative' })).gamemode, 'survival', 'Hardcore keeps Survival');
+  assert.equal(readServerProperties(patchServerProperties('hardcore=false\n', { gamemode: 'creative' })).gamemode, 'creative');
   assert.deepEqual(validateServerProperties({ 'enforce-whitelist': true }), { 'enforce-whitelist': 'true' });
 });
 

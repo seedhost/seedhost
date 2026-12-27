@@ -189,7 +189,7 @@ test('Hardcore and safe additional controls save only edited fields and verify r
     return merged.hardcore === true && merged['allow-flight'] === true && merged['spawn-protection'] === 0;
   });
   const saved = Object.assign({}, ...(await fixture()).calls.filter(c => c.method === 'saveServerSettings').map(c => c.payload.settings));
-  // Deliberate update: Hardcore always uses Hard difficulty, so turning it on saves difficulty=hard with it.
+  // Deliberate update: Hardcore is always Survival on Hard, so turning it on saves whichever of the two changed (already Survival here).
   assert.deepEqual(saved,{difficulty:'hard',hardcore:true,'spawn-protection':0,'allow-flight':true});
 });
 

@@ -80,7 +80,7 @@ test('Game type keeps the scroll position and a steady gutter while changing loa
   const { height: vanilla, ...position } = await measure();
   assert.equal(position.gutter, 'stable');
   let modHeight;
-  for (const loader of ['fabric', 'paper', 'neoforge', 'purpur', 'forge', 'vanilla']) {
+  for (const loader of ['fabric', 'paper', 'neoforge', 'forge', 'vanilla']) {
     await tiles.locator(`[value="${loader}"]`).click();
     await page.waitForFunction(() => document.querySelector('#setup-mod-list').getAttribute('aria-busy') !== 'true');
     const { height, ...after } = await measure();

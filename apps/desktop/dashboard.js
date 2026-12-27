@@ -480,6 +480,8 @@
     ['Performance', [['view-distance', 'View distance', 'number', null, 'Chunks each player can see. Lower is lighter on this PC.'], ['simulation-distance', 'Simulation distance', 'number', null, 'Chunks where mobs, crops and farms keep running.']]],
     ['Connection', [['server-port', 'Server port', 'number', null, 'Players on your network join on this port. Each world needs its own.']]],
   ];
+  // What Hardcore sets and locks while it is on.
+  const HARDCORE_LOCKS = { difficulty: { value: 'hard', reason: 'Hardcore worlds always use Hard difficulty' }, gamemode: { value: 'survival', reason: 'Hardcore worlds are always Survival' } };
   const PROPERTY_FIELDS = PROPERTY_GROUPS.flatMap(([, fields]) => fields);
   settingsBody.insertAdjacentHTML('beforeend', '<section class="card dashboard-card properties-card"><h2>Server properties</h2><p id="properties-help" class="field-help"></p><form id="properties-form" class="properties-form"></form><p id="properties-feedback" class="field-help" role="status"></p></section>');
   const propertyInput = field => $('property-' + field);
@@ -503,8 +505,8 @@
       const text = el('label', 'setting-label'); text.htmlFor = input.id; text.append(el('span', 'setting-name', label), el('small', 'setting-key', field));
       if (help) { text.dataset.hint = help; input.dataset.hint = help; }
       const copy = el('div', 'property-copy'); copy.append(text);
-      if (field === 'difficulty') {
-        const lock = el('p', 'field-help setting-lock', 'Hardcore worlds always use Hard difficulty'); lock.id = 'property-difficulty-lock'; lock.hidden = true;
+      if (HARDCORE_LOCKS[field]) {
+        const lock = el('p', 'field-help setting-lock', HARDCORE_LOCKS[field].reason); lock.id = `property-${field}-lock`; lock.hidden = true;
         input.setAttribute('aria-describedby', lock.id); copy.append(lock);
       }
       const fieldErr = el('p', 'field-help property-error'); fieldErr.id = 'property-error-' + field; fieldErr.setAttribute('role', 'alert'); fieldErr.hidden = true;
@@ -585,11 +587,13 @@
       if (errMsg) input.setAttribute('aria-invalid', 'true');
       else input.removeAttribute('aria-invalid');
     }
-    // Hardcore worlds always use Hard difficulty: while Hardcore is on, difficulty shows Hard and is locked.
+    // While Hardcore is on, difficulty shows Hard, game mode shows Survival, and both are locked.
     const hardcore = propertyInput('hardcore').checked;
-    if (hardcore && propertyInput('difficulty').value !== 'hard') { propertyInput('difficulty').value = 'hard'; propertiesDirty.add('difficulty'); }
-    if (hardcore) propertyInput('difficulty').disabled = true;
-    $('property-difficulty-lock').hidden = !hardcore;
+    for (const [field, { value }] of Object.entries(HARDCORE_LOCKS)) {
+      if (hardcore && propertyInput(field).value !== value) { propertyInput(field).value = value; propertiesDirty.add(field); }
+      if (hardcore) propertyInput(field).disabled = true;
+      $(`property-${field}-lock`).hidden = !hardcore;
+    }
     const unknown = Array.isArray(dashboard?.settings?.unknownKeys) ? ` (${dashboard.settings.unknownKeys.length} extra kept)` : '';
     const propHelp = $('properties-help');
     propHelp.textContent = !dashboard ? 'Loading properties…'
@@ -670,9 +674,11 @@
     propertiesDirty.add(field);
     propertyRevisions.set(field, (propertyRevisions.get(field) || 0) + 1);
     if (field === 'hardcore' && event.target.checked) {
-      propertyInput('difficulty').value = 'hard';
-      propertiesDirty.add('difficulty');
-      propertyRevisions.set('difficulty', (propertyRevisions.get('difficulty') || 0) + 1);
+      for (const [locked, { value }] of Object.entries(HARDCORE_LOCKS)) {
+        propertyInput(locked).value = value;
+        propertiesDirty.add(locked);
+        propertyRevisions.set(locked, (propertyRevisions.get(locked) || 0) + 1);
+      }
     }
     setPropertiesStatus('', '');
     renderProperties();
@@ -752,7 +758,7 @@
   }
   // Voice chat and far terrain: one switch each (extras.js, loaded before this file).
   const seedExtras = window.seedExtras ?? null;
-  const overviewExtras = el('section', 'card overview-extras'); overviewExtras.id = 'overview-extras'; overviewExtras.setAttribute('aria-label', 'Extras');
+  const overviewExtras = el('div', 'overview-extras'); overviewExtras.id = 'overview-extras'; overviewExtras.setAttribute('role', 'group'); overviewExtras.setAttribute('aria-label', 'Extras');
   const extraCards = ['overview', 'settings'].flatMap(place => (seedExtras?.kinds ?? []).map(kind => {
     const card = seedExtras.createCard(kind, place);
     (place === 'overview' ? overviewExtras : settingsBody).append(card);
@@ -1623,14 +1629,14 @@
   performanceFooter.append(performanceNotice, performancePidWrap);
   const tickRow = el('div', 'tick-health-bar'); tickRow.id = 'tick-health-bar';
   tickRow.innerHTML = '<div class="tick-health-copy"><span class="subtle-label">Tick health</span><div class="tick-health-values"><span id="tick-health-badge" class="badge">Offline</span><span id="tick-health-detail" class="field-help">Start the server to measure TPS and tick time.</span></div></div><button id="probe-tps" type="button" class="button button-small" disabled>Check TPS</button>';
-  performance.append(perfHead, performanceHelp, metrics, tickRow, performanceFooter);
+  performance.append(perfHead, performanceHelp, metrics, tickRow, performanceFooter, overviewExtras);
   $('operate-panel').querySelector('.page-inner').prepend(performance);
   // At a glance: the five facts people actually look for (address now lives in the top-right header bubble).
   const facts = el('dl', 'overview-facts'); facts.id = 'overview-facts';
   for (const [id, label] of [['players', 'Players online'], ['version', 'Version'], ['backup', 'Last backup'], ['port', 'Port'], ['mods', 'Server mods']]) {
     const item = el('div', 'overview-fact'); const dt = el('dt', '', label); dt.id = 'overview-' + id + '-label'; const value = el('dd', '', '—'); value.id = 'overview-' + id; item.append(dt, value); facts.append(item);
   }
-  performance.before(facts, overviewExtras);
+  performance.before(facts);
   // Overview never scrolls: normal layout if it fits, else the compact one (worlds.css).
   function fitOverview() {
     const panel = $('operate-panel'); if (!panel.clientHeight) return;
