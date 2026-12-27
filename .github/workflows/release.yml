@@ -19,6 +19,13 @@ permissions:
   contents: read
 
 jobs:
+  # Same checks as CI, always all of them, on this exact commit, so a release can't ship code whose tests fail
+  # (0.9.7-beta was tagged on a commit with no CI run while Windows CI was red on main). They run beside packaging;
+  # publishing waits for both.
+  tests:
+    name: Tests
+    uses: ./.github/workflows/tests.yml
+
   package:
     name: Package (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -36,14 +43,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      # Same checks as CI, on this exact commit, so a release can't ship code whose tests fail
-      # (0.9.7-beta was tagged on a commit with no CI run while Windows CI was red on main).
-      - name: Type-check
-        run: npm run typecheck
-      - name: Build and run headless core tests
-        run: npm run test:core
-        env:
-          TMPDIR: ${{ runner.temp }}
+      - run: npm run build
       - name: Package
         run: node ${{ matrix.script }}
         env:
@@ -85,7 +85,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: package
+    needs: [tests, package]
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-latest
     permissions:

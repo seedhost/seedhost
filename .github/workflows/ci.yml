@@ -15,30 +15,47 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-and-test:
-    name: Build & Core Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-
+  scope:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          node-version: 24
-          cache: npm
+          fetch-depth: 2
+      # A pull request is checked out merged into main, so its first parent is main. Started by hand: everything runs.
+      - id: scope
+        run: |
+          base=
+          case "$EVENT" in
+            pull_request) base='HEAD^1' ;;
+            push) git fetch --quiet --depth=1 origin "$BEFORE" && base=$BEFORE || true ;;
+          esac
+          scope=$(node tools/ci-scope.mjs "$base")
+          echo "$scope"
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
 
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
+  tests:
+    name: Tests
+    needs: scope
+    uses: ./.github/workflows/tests.yml
+    with:
+      scope: ${{ needs.scope.outputs.scope }}
 
-      - name: Type-check
-        run: npm run typecheck
-
-      - name: Build and run headless core tests
-        run: npm run test:core
+  # One result to wait for, however many machines the tests are split over.
+  result:
+    name: Build & Core Tests
+    needs: [scope, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$SCOPE $TESTS" = 'success success'
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          TESTS: ${{ needs.tests.result }}
