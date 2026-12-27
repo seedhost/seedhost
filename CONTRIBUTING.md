@@ -98,9 +98,9 @@ npm run build
 npm run test:core
 ```
 
-### Running a Single Test File
-
 On GitHub the suite is split over four Windows and four Linux machines; wait for the single **Build & Core Tests** result. Changes that only touch docs, packaging or tests run a short version (`tools/ci-scope.mjs` decides, and runs everything when unsure). Releases always run every test.
+
+### Running a Single Test File
 
 After `npm run build`, run any individual test with Node's built-in test runner:
 
