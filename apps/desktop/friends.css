@@ -22,7 +22,7 @@
 .friends-inbox[hidden] { display: none; }
 #friends-panel .friends-inbox {
   border: 1px solid color-mix(in srgb, var(--a1) 60%, var(--line-strong));
-  background: linear-gradient(135deg, color-mix(in srgb, var(--a1) 14%, var(--surface-fill)), var(--surface-fill) 75%);
+  background: color-mix(in srgb, var(--a1) 14%, var(--c-surface-1));
 }
 .inbox-count, .nav-alert-count {
   display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 7px; border-radius: var(--r-full);

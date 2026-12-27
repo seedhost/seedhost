@@ -287,7 +287,7 @@ const html=fileURLToPath(new URL('../../../apps/desktop/index.html',import.meta.
 const rendererUrl=pathToFileURL(html).href;
 let windowDown=false;
 function show(){if(window&&!window.isDestroyed()){if(windowDown){windowDown=false;window.reload();}if(window.isMinimized())window.restore();window.show();window.focus();}}
-const WINDOW_THEME_BG = Object.freeze({ dark: '#0B0D0C', light: '#F6F7F6' });
+const WINDOW_THEME_BG = Object.freeze({ dark: '#11181B', light: '#F6F7F6' });
 let savedWindowTheme: 'dark' | 'light' | 'system' = 'dark';
 function resolveWindowBackground(theme: 'dark' | 'light' | 'system'): string {
   const effective = theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : theme;

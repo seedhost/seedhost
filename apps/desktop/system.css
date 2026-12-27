@@ -47,9 +47,6 @@
 .addresses-bedrock-slot #addresses-bedrock-copy { margin-left: auto; }
 
 /* ------------------------------------------------------------------ setup step 2 */
-.setup-address-card[data-state="error"] { border-color: color-mix(in srgb, var(--c-attention) 40%, var(--c-border)); }
-.setup-address-card[data-state="error"]::before { opacity: 0; }
-.setup-address-card[data-state="error"] .setup-address-orb { background: var(--c-attention-soft); color: var(--c-attention); border-color: color-mix(in srgb, var(--c-attention) 40%, var(--c-border)); }
 
 /* ------------------------------------------------------------------ App settings → Advanced */
 .settings-advanced-lead { margin: 0 0 var(--s-6); max-width: 68ch; }

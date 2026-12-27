@@ -459,9 +459,9 @@ test('no layout shift when async values arrive on Overview and hosted-elsewhere 
 });
 
 test('window starts with matching theme background and applies saved theme before first paint (zero dark-to-light flash)', async () => {
-  // 1) Main process window creation must match theme backgroundColor (#0B0D0C dark / #F6F7F6 light) and wait for ready-to-show.
+  // 1) Main process window creation must match theme backgroundColor (#11181B dark / #F6F7F6 light) and wait for ready-to-show.
   const mainSrc = await readFile(new URL('../apps/desktop/main.ts', import.meta.url), 'utf8');
-  assert.match(mainSrc, /#0B0D0C/i, 'main.ts dark window background must match --c-canvas (#0B0D0C)');
+  assert.match(mainSrc, /#11181B/i, 'main.ts dark window background must match --c-canvas (#11181B)');
   assert.match(mainSrc, /#F6F7F6/i, 'main.ts must support light theme window background (#F6F7F6)');
   assert.match(mainSrc, /show\s*:\s*false[\s\S]{0,600}ready-to-show|ready-to-show[\s\S]{0,400}window\.show|show\(\)/, 'main.ts must create main BrowserWindow hidden until ready-to-show');
 

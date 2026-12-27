@@ -83,3 +83,8 @@
   .property-row, .property-row.is-wide { grid-template-columns: minmax(0, 1fr) minmax(140px, 200px); }
   .files-storage-card .location-summary-row { grid-template-columns: minmax(0, 1fr); gap: var(--s-2); }
 }
+
+/* The Mods card already has its own padding: its sections only add space between each other. */
+.mods-workspace :is(.installed-mods-bar, .mods-panel, .mod-browser) { padding-inline: 0; }
+.mods-workspace .installed-mods-bar { padding-top: 0; }
+.mods-workspace :is(.mod-safety, #group-edit-hint) { margin-inline: 0; }
