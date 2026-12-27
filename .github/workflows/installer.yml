@@ -1,0 +1,53 @@
+name: Installer for a published release
+
+# Adds the Windows installer to a release that was published without one. It wraps the exact files of that release's
+# zip, after checking them against its SHA256SUMS.txt. New releases get theirs from release.yml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, like v1.1.8'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      TMPDIR: ${{ runner.temp }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Build from the published zip
+        shell: pwsh
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Use a stable tag like v1.1.8' }
+          $version = $env:TAG.Substring(1); $zip = "SeedHost-$version-win32-x64.zip"
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir published --pattern $zip --pattern SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { throw 'download failed' }
+          $sums = Get-Content published/SHA256SUMS.txt
+          $hash = (Get-FileHash "published/$zip" -Algorithm SHA256).Hash.ToLower()
+          if ($sums -notcontains "$hash  $zip") { throw 'The zip does not match SHA256SUMS.txt' }
+          & "$env:SystemRoot\System32\tar.exe" -xf "published/$zip" -C published
+          if ($LASTEXITCODE -ne 0) { throw 'unzip failed' }
+          node tools/package-installer.mjs published/SeedHost-win32-x64 $version out
+          if ($LASTEXITCODE -ne 0) { throw 'installer failed' }
+          $setup = "SeedHost-$version-win32-x64-setup.exe"
+          $lines = @($sums | Where-Object { $_ -and $_ -notlike "*  $setup" }) + "$((Get-FileHash "out/$setup" -Algorithm SHA256).Hash.ToLower())  $setup"
+          [IO.File]::WriteAllText("$PWD/out/SHA256SUMS.txt", ($lines -join "`n") + "`n")
+          Get-Content out/SHA256SUMS.txt
+      - name: Add it to the release
+        shell: pwsh
+        run: |
+          gh release upload $env:TAG "out/SeedHost-$($env:TAG.Substring(1))-win32-x64-setup.exe" out/SHA256SUMS.txt --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'upload failed' }

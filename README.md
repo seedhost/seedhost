@@ -60,11 +60,12 @@ Hosting is free and needs neither of these. [SeedHost Premium](https://seedhost.
 
 ## Download
 
-Grab the latest portable build from **[seedhost.org/download](https://seedhost.org/download)** or **[GitHub Releases](https://github.com/seedhost/seedhost/releases/latest)**.
+Grab the latest version from **[seedhost.org/download](https://seedhost.org/download)** or **[GitHub Releases](https://github.com/seedhost/seedhost/releases/latest)**.
 
 | Platform | Package | Get started |
 | --- | --- | --- |
-| **Windows x64** | `SeedHost-<version>-win32-x64.zip` | Extract and run `SeedHost.exe` |
+| **Windows x64** | `SeedHost-<version>-win32-x64-setup.exe` | Open it. SeedHost installs without an administrator prompt and starts |
+| **Windows x64, portable** | `SeedHost-<version>-win32-x64.zip` | Extract and run `SeedHost.exe` |
 | **Linux x64** | `SeedHost-<version>-linux-x64.tar.gz` | Extract and run `./seedhost-launch.sh` (or `./install-launcher.sh` for an app-menu entry) |
 | **macOS** | Coming soon | [Follow releases](https://github.com/seedhost/seedhost/releases) |
 

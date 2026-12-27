@@ -28,7 +28,7 @@ Microsoft SmartScreen flags unsigned Windows `.exe` files ("Windows protected yo
   - `@envosloth` (Project Owner / Maintainer / Approver)
   - `@1738cordless` (Maintainer / Reviewer / Approver)
 - **Build System:** GitHub Actions (`windows-latest` runner building from tagged commits on `seedhost/seedhost`)
-- **Artifacts to Sign:** `SeedHost.exe` inside the official Windows x64 release package (`SeedHost-<version>-win32-x64.zip`).
+- **Artifacts to Sign:** `SeedHost.exe` inside the official Windows x64 release package (`SeedHost-<version>-win32-x64.zip`), and the installer built from the same files (`SeedHost-<version>-win32-x64-setup.exe`).
 - **Privacy & Commercial Statement:**
   > SeedHost is 100% free and MIT-licensed with no proprietary components, no paid tiers, no dual licensing, no ads, and no telemetry. Users run Minecraft servers strictly on their own hardware.
 
