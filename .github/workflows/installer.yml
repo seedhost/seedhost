@@ -22,7 +22,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
-      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -30,6 +29,8 @@ jobs:
           node-version: 24
       - name: Build from the published zip
         shell: pwsh
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: |
           if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Use a stable tag like v1.1.8' }
           $version = $env:TAG.Substring(1); $zip = "SeedHost-$version-win32-x64.zip"
