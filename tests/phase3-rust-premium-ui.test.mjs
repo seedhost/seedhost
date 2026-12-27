@@ -105,15 +105,15 @@ async function openUi(t, { state, rustInfo = null, rustPublic = null, premiumSta
   return page;
 }
 
-test('Setup Guide shows Rust card with rust.png scene photo and simplified preset-based setup form', async (t) => {
+test('Setup Guide offers Rust as a game type, with a simplified preset-based setup form', async (t) => {
   const page = await openUi(t, { state: makeBaseState(null) });
   await page.locator('#create-server-empty').click();
   await page.waitForFunction(() => document.querySelector('#setup-dialog').open);
-  assert.equal(await page.locator('#setup-choose-rust').isVisible(), true);
-
-  // Verify the Rust choice card has its own scene background photo (rust.png)
-  const rustSceneVar = await page.locator('#setup-choose-rust').evaluate((el) => getComputedStyle(el).getPropertyValue('--scene').trim());
-  assert.match(rustSceneVar, /rust\.png/);
+  assert.equal(await page.locator('#setup-choose-rust').isVisible(), false, 'Rust is not a first-screen choice');
+  await page.locator('#setup-choose-create').click();
+  assert.equal(await page.locator('.option-tiles-loaders #setup-choose-rust').isVisible(), true, 'Rust is a game type');
+  assert.equal(await page.locator('#setup-create-form [value="purpur"]').count(), 0, 'Purpur is no longer offered');
+  await page.locator('[name="setup-loader-choice"][value="fabric"]').check({ force: true });
 
   await page.locator('#setup-choose-rust').click();
   assert.equal(await page.locator('#setup-rust-form').isVisible(), true);
@@ -130,8 +130,12 @@ test('Setup Guide shows Rust card with rust.png scene photo and simplified prese
   assert.equal(await page.locator('#setup-rust-framework').inputValue(), 'oxide');
   assert.match(await page.locator('#setup-rust-preview-meta').textContent(), /Modded \(Oxide\)/);
 
-  await page.locator('#setup-rust-back').click();
-  assert.equal(await page.locator('#setup-choices').isVisible(), true);
+  for (const back of ['#setup-rust-back', '#setup-back']) {
+    if (back === '#setup-back') await page.locator('#setup-choose-rust').click();
+    await page.locator(back).click();
+    assert.equal(await page.locator('#setup-create-form').isVisible(), true, back);
+    assert.equal(await page.locator('[name="setup-loader-choice"][value="fabric"]').isChecked(), true, back);
+  }
   assert.equal(await page.locator('#setup-rust-form').isVisible(), false);
 });
 

@@ -42,7 +42,7 @@
 
 ### Run and manage
 
-- **Setup without guesswork.** Create a Vanilla, Fabric, Paper, Purpur, Forge or NeoForge server with Java set up for you, install a Modrinth modpack or a local `.mrpack`, or import a stopped server folder or `.zip`. Original folders are never modified.
+- **Setup without guesswork.** Create a Vanilla, Fabric, Paper, Forge, NeoForge or Rust server with Java set up for you, install a Modrinth modpack or a local `.mrpack`, or import a stopped server folder or `.zip`. Original folders are never modified.
 - **Rust servers.** Create a Rust server from the same guide, with Oxide plugins if you want them, and wipe the map with a backup saved first.
 - **Backups while you play.** Running Minecraft servers are backed up every 2 hours without stopping, and every server is backed up when it stops. The last 5 backups are kept, or up to 20. Backups are content-addressed SHA-256 snapshots with pinning and restore into a separate managed folder.
 - **Mods and optimization.** Browse Modrinth with dependency resolution and SHA-512 checks, split server and client mods, export a client pack, and run hardware-aware **Optimize server** with a one-click Undo.

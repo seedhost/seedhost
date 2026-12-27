@@ -126,9 +126,9 @@ export function newServerProperties(text: string, choices: Record<string, string
 
 export function patchServerProperties(text: string, input: unknown): string {
   const patch = validateServerProperties(input);
-  // Hardcore worlds always use Hard difficulty: turning Hardcore on sets Hard, and a Hardcore world cannot be made
-  // easier. Only a save that touches Hardcore or difficulty applies it, so unrelated edits never change a world.
-  if (('hardcore' in patch || 'difficulty' in patch) && (patch.hardcore ?? readServerProperties(text).hardcore) === 'true') patch.difficulty = 'hard';
+  // Hardcore worlds are always Survival on Hard difficulty: turning Hardcore on sets both, and neither can be changed
+  // while it is on. Only a save that touches one of the three applies it, so unrelated edits never change a world.
+  if (('hardcore' in patch || 'difficulty' in patch || 'gamemode' in patch) && (patch.hardcore ?? readServerProperties(text).hardcore) === 'true') { patch.difficulty = 'hard'; patch.gamemode = 'survival'; }
   // A file that already uses numbers belongs to an old version: answer it in numbers.
   const raw = readPropertyValues(text, NUMBERED_KEYS), written: Record<string, string> = { ...patch };
   if (NUMBERED_KEYS.some(key => /^[0-3]$/.test(raw[key] ?? ''))) {

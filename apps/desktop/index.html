@@ -1108,8 +1108,7 @@
           <p id="setup-intro" class="setup-lead">Play Minecraft or Rust with friends. Host on this PC or join their world.</p>
           <p id="setup-existing" class="setup-done-note" hidden></p>
           <div id="setup-choices" class="setup-choices" role="group" aria-label="How do you want to start?">
-            <button id="setup-choose-create" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span><span class="choice-tag">Recommended</span><strong>Create a new world</strong><span>Start with Vanilla, or add mods and plugins.</span></button>
-            <button id="setup-choose-rust" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span><span class="choice-tag">New</span><strong>Create a Rust server</strong><span>Host a Rust survival game server (Steam) — auto-installed and ready to play.</span></button>
+            <button id="setup-choose-create" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span><span class="choice-tag">Recommended</span><strong>Create a new world</strong><span>Minecraft with mods or plugins, or a Rust server.</span></button>
             <button id="setup-choose-modpack" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><strong>Install a modpack</strong><span>Browse Modrinth or open a local .mrpack file.</span></button>
             <button id="setup-import" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-folder"/></svg></span><strong>Use a server I already have</strong><span>Import a folder or .zip without changing the original.</span></button>
             <button id="setup-choose-join" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-friends"/></svg></span><strong>Join a friend’s world</strong><span>Give your friend your username, then accept their invitation.</span></button>
@@ -1135,11 +1134,11 @@
                 <label class="option-tile"><input type="radio" name="setup-loader-choice" value="vanilla"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-cube"/></svg></span><span class="tile-copy"><strong>Vanilla</strong><span>Standard Minecraft, exactly as Mojang ships it.</span></span></label>
                 <label class="option-tile"><input type="radio" name="setup-loader-choice" value="fabric"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>Fabric</strong><span>Lightweight modern mod loader on Modrinth.</span></span></label>
                 <label class="option-tile"><input type="radio" name="setup-loader-choice" value="paper"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span><span class="tile-copy"><strong>Paper</strong><span>High-performance server with plugins. Vanilla clients join.</span></span></label>
-                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="purpur"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span><span class="tile-copy"><strong>Purpur</strong><span>Paper fork with extra gameplay tweaks and plugins.</span></span></label>
                 <label class="option-tile"><input type="radio" name="setup-loader-choice" value="neoforge"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>NeoForge</strong><span>Modern Forge-ecosystem modpacks and mods.</span></span></label>
                 <label class="option-tile"><input type="radio" name="setup-loader-choice" value="forge"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>Forge</strong><span>Classic Minecraft Forge mods and modpacks.</span></span></label>
+                <button id="setup-choose-rust" type="button" class="option-tile"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span><span class="tile-copy"><strong>Rust</strong><span>A Rust survival server, with its own setup.</span></span></button>
               </div>
-              <select id="setup-loader" class="select-bridge" tabindex="-1" aria-hidden="true"><option value="vanilla">Vanilla · the normal game</option><option value="fabric">Fabric · lightweight mods</option><option value="paper">Paper · fast plugins</option><option value="purpur">Purpur · plugins + tweaks</option><option value="neoforge">NeoForge · modern Forge mods</option><option value="forge">Forge · classic mods</option></select>
+              <select id="setup-loader" class="select-bridge" tabindex="-1" aria-hidden="true"><option value="vanilla">Vanilla · the normal game</option><option value="fabric">Fabric · lightweight mods</option><option value="paper">Paper · fast plugins</option><option value="neoforge">NeoForge · modern Forge mods</option><option value="forge">Forge · classic mods</option></select>
             </fieldset>
             <div class="form-section">
               <div class="form-section-head"><span class="section-num" aria-hidden="true">3</span><div><label for="setup-version" class="section-title">Minecraft version</label><p class="field-help">Match the version in your players’ launcher. The right Java is set up for you.</p></div></div>
@@ -1157,7 +1156,7 @@
                 <label class="setup-rule-field" for="setup-difficulty"><select id="setup-difficulty" class="select-large" aria-label="Difficulty" aria-describedby="setup-difficulty-lock"><option value="peaceful">Peaceful · no monsters</option><option value="easy" selected>Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select></label>
                 <label class="inline-check setup-hardcore-check" for="setup-hardcore"><input id="setup-hardcore" type="checkbox"><span><strong>Hardcore</strong> · one life: players who die can only watch</span></label>
               </div>
-              <p id="setup-difficulty-lock" class="field-help setup-difficulty-lock" hidden>Hardcore worlds always use Hard difficulty</p>
+              <p id="setup-difficulty-lock" class="field-help setup-difficulty-lock" hidden>Hardcore worlds are always Survival on Hard difficulty</p>
             </fieldset>
             <p class="field-help">Starts with 2 GB of memory. You can adjust it on the Memory step next.</p>
             <fieldset id="setup-mods" class="form-section setup-mods" hidden>
@@ -1259,7 +1258,7 @@
             <p id="setup-rust-feedback" class="field-help" role="status"></p>
             <div class="setup-create-actions">
               <button id="setup-rust-create" type="submit" class="button button-primary button-large">Create Rust server</button>
-              <button id="setup-rust-back" type="button" class="text-button">← Back to choices</button>
+              <button id="setup-rust-back" type="button" class="text-button">← Back to game types</button>
               <span class="field-help">Sets everything up automatically. Nothing starts until you press Start server.</span>
             </div>
           </form>

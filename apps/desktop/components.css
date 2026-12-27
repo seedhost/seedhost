@@ -95,7 +95,7 @@ input.switch:checked { background: var(--accent); border-color: transparent; }
 input.switch:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; box-shadow: none; }
 .segment { transition: background-color var(--d-fast) var(--ease-standard), color var(--d-fast) var(--ease-standard); }
 .segment:has(input:checked) { background: var(--c-surface-3); border-color: var(--c-border); box-shadow: var(--e-1); color: var(--c-text); }
-.segment:has(input:focus-visible), .swatch:has(input:focus-visible), .option-tile:has(input:focus-visible), .chip-option:has(input:focus-visible) { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.segment:has(input:focus-visible), .swatch:has(input:focus-visible), .option-tile:has(input:focus-visible), button.option-tile:focus-visible, .chip-option:has(input:focus-visible) { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 
 /* ======================================================================== badges, status dot, pills, kbd */
 .badge { font: var(--t-micro); padding: var(--s-2) var(--s-4) var(--s-2) var(--s-3); border-radius: var(--r-full); }
