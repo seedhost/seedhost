@@ -76,7 +76,7 @@ async function fixture(t, { relayOptions = {}, memberOptions = {}, ownerOptions 
   await owner.parkAtRelay(); await relay.settled();
   await member.claimPendingGroup(pin); await member.parkAtRelay(); await relay.settled();
   const peer = { fingerprint: pin, ...relay.endpoint };
-  // A fresh app on an existing profile folder: what reopening Seed Hosting does.
+  // A fresh app on an existing profile folder: what reopening SeedHost does.
   const reopen = (who, rootName, identity, options = {}) => make(who, rootName, identity, options);
   return { root, relay, owner, member, pin, peer, launches, reopen, memberIdentity };
 }
@@ -165,7 +165,7 @@ test('a member edit whose hand-back fails is retried in the background until the
   await f.owner.stopServer();
 });
 
-test('reopening Seed Hosting un-sticks the exact state a 0.8.1 failed start left behind (relay: checked out, observation starting)', async (t) => {
+test('reopening SeedHost un-sticks the exact state a 0.8.1 failed start left behind (relay: checked out, observation starting)', async (t) => {
   const f = await fixture(t, { relayOptions: { idleReleaseMs: 10 * 60_000 } });
   // Reproduce the user's PCs: the member claimed (generation 6 there), admitted a start, and the launch died. v0.8.1
   // marked the local ledger uncertain and kept the acknowledged admission; nothing ever told the relay.
@@ -249,7 +249,7 @@ test('a holder that is online but never hands back (older app) gets a plain-Engl
   assert.doesNotMatch(refusal.message, /hosting status is unknown|checked out by/);
   assert.match(refusal.message, /pugsy/);
   assert.match(refusal.message, /isn’t hosting|hasn’t handed it back/);
-  assert.match(refusal.message, /update Seed Hosting|close Seed Hosting/);
+  assert.match(refusal.message, /update SeedHost|close SeedHost/);
   assert.equal((await f.relay.custody()).owner, f.member.identity.fingerprint, 'nothing was taken from a PC that is still online');
 });
 

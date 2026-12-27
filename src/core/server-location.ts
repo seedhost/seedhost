@@ -46,18 +46,18 @@ export function isStoreFolderName(name: string): boolean { return STORE_FOLDER_N
 export function defaultServerContainer(root: string): string { return path.join(path.resolve(root), 'managed', 'servers'); }
 export function sharedDefaultStore(root: string): string { return path.join(path.resolve(root), 'managed', 'store'); }
 export function defaultStoreContainer(root: string): string { return path.join(path.resolve(root), 'managed', 'stores'); }
-/** The folder that holds server working folders for a chosen location (null = Seed Hosting's own folder). */
+/** The folder that holds server working folders for a chosen location (null = SeedHost's own folder). */
 export function serverContainerFor(root: string, location: string | null): string {
   return location === null ? defaultServerContainer(root) : path.join(path.resolve(location), SERVER_LOCATION_FOLDER);
 }
-/** The folder that holds per-server backup stores for a chosen location (null = Seed Hosting's own folder). */
+/** The folder that holds per-server backup stores for a chosen location (null = SeedHost's own folder). */
 export function storeContainerFor(root: string, location: string | null): string {
   return location === null ? defaultStoreContainer(root) : path.join(serverContainerFor(root, location), SERVER_BACKUPS_FOLDER);
 }
 
 /**
- * The folder the user chose for this server folder: null for Seed Hosting's own folder, undefined when the path is
- * neither (a damaged or hand-edited entry). Only these two layouts are ever treated as Seed Hosting's own copies.
+ * The folder the user chose for this server folder: null for SeedHost's own folder, undefined when the path is
+ * neither (a damaged or hand-edited entry). Only these two layouts are ever treated as SeedHost's own copies.
  */
 export function chosenFolderOf(root: string, serverDir: string): string | null | undefined {
   const dir = path.resolve(serverDir), container = path.dirname(dir);
@@ -67,7 +67,7 @@ export function chosenFolderOf(root: string, serverDir: string): string | null |
 }
 
 /**
- * The folder the user chose for this backup store: null for Seed Hosting's own folder (`managed/store` or
+ * The folder the user chose for this backup store: null for SeedHost's own folder (`managed/store` or
  * `managed/stores/<id>`), a string for `<chosen>/Seed Hosting servers/backups/<id>`, or undefined otherwise.
  */
 export function chosenStoreFolderOf(root: string, storeDir: string): string | null | undefined {
@@ -84,7 +84,7 @@ export function chosenStoreFolderOf(root: string, storeDir: string): string | nu
   return undefined;
 }
 
-/** True when `storeDir` is a dedicated per-server store created by Seed Hosting (never the shared `managed/store`). */
+/** True when `storeDir` is a dedicated per-server store created by SeedHost (never the shared `managed/store`). */
 export function isDedicatedStoreDir(root: string, storeDir: string): boolean {
   const dir = path.resolve(storeDir);
   if (samePath(dir, sharedDefaultStore(root))) return false;
@@ -94,15 +94,15 @@ export function isDedicatedStoreDir(root: string, storeDir: string): boolean {
 export class ServerLocationError extends Error {}
 function refuse(message: string): never { throw new ServerLocationError(message); }
 
-// ------------------------------------------------------------------ which Seed Hosting profile uses a chosen folder
+// ------------------------------------------------------------------ which SeedHost profile uses a chosen folder
 
 /**
- * A chosen location's `Seed Hosting servers` folder belongs to exactly one Seed Hosting profile. Clean up removes server
+ * A chosen location's `Seed Hosting servers` folder belongs to exactly one SeedHost profile. Clean up removes server
  * folders there that its own library no longer uses, so two profiles sharing the folder could delete each other's
  * worlds. The marker names the profile (its device fingerprint); another profile is refused the folder.
  */
 export const CONTAINER_OWNER_FILE = '.seedhost-profile';
-export const FOREIGN_CONTAINER = 'That folder already holds servers kept by another copy of Seed Hosting (another profile or another PC). Choose a different folder, so neither one deletes the other’s worlds.';
+export const FOREIGN_CONTAINER = 'That folder already holds servers kept by another copy of SeedHost (another profile or another PC). Choose a different folder, so neither one deletes the other’s worlds.';
 /** The profile recorded for a `Seed Hosting servers` folder: its fingerprint, null when unmarked, 'unreadable' otherwise. */
 export async function containerOwner(container: string): Promise<string | null | 'unreadable'> {
   const file = path.join(container, CONTAINER_OWNER_FILE);
@@ -150,7 +150,7 @@ export async function checkServerLocation(
   try { info = await lstat(selected); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') refuse('That folder doesn’t exist any more. Choose another folder.');
-    refuse('Seed Hosting can’t open that folder (' + String((error as NodeJS.ErrnoException).code ?? (error as Error).message) + '). Choose another folder.');
+    refuse('SeedHost can’t open that folder (' + String((error as NodeJS.ErrnoException).code ?? (error as Error).message) + '). Choose another folder.');
   }
   if (info!.isSymbolicLink()) refuse('That folder is a shortcut (a link or junction) to somewhere else. Choose the real folder instead.');
   if (!info!.isDirectory()) refuse('Choose a folder, not a file.');
@@ -163,10 +163,10 @@ export async function checkServerLocation(
     }
     const serverChosen = chosenFolderOf(root, server.serverDir);
     if (typeof serverChosen === 'string' && within(selected, path.join(serverChosen, SERVER_LOCATION_FOLDER))) {
-      refuse(`Choose the parent folder (such as ${serverChosen}), not Seed Hosting’s own “${SERVER_LOCATION_FOLDER}” folder.`);
+      refuse(`Choose the parent folder (such as ${serverChosen}), not SeedHost’s own “${SERVER_LOCATION_FOLDER}” folder.`);
     }
   }
-  if (within(selected, root)) refuse('That folder is part of Seed Hosting’s own data. Choose a folder outside it, or use the default.');
+  if (within(selected, root)) refuse('That folder is part of SeedHost’s own data. Choose a folder outside it, or use the default.');
   const container = path.join(selected, SERVER_LOCATION_FOLDER);
   for (const mirror of mirrorDirs) {
     if (!mirror) continue;
@@ -176,7 +176,7 @@ export async function checkServerLocation(
   }
   const existing = await lstat(container).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
   if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) {
-    refuse(`Seed Hosting can’t create its “${SERVER_LOCATION_FOLDER}” folder there, because something else already has that name. Choose another folder.`);
+    refuse(`SeedHost can’t create its “${SERVER_LOCATION_FOLDER}” folder there, because something else already has that name. Choose another folder.`);
   }
   if (existing) {
     if (profile !== undefined) {
@@ -186,13 +186,13 @@ export async function checkServerLocation(
     const backupsDir = path.join(container, SERVER_BACKUPS_FOLDER);
     const existingBackups = await lstat(backupsDir).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
     if (existingBackups && (existingBackups.isSymbolicLink() || !existingBackups.isDirectory())) {
-      refuse(`Seed Hosting can’t create its “${SERVER_BACKUPS_FOLDER}” folder inside “${SERVER_LOCATION_FOLDER}”, because something else already has that name. Choose another folder.`);
+      refuse(`SeedHost can’t create its “${SERVER_BACKUPS_FOLDER}” folder inside “${SERVER_LOCATION_FOLDER}”, because something else already has that name. Choose another folder.`);
     }
   }
   if (writeProbe) {
     const probe = path.join(selected, `.seedhost-write-test-${randomUUID()}`);
     try { const handle = await open(probe, 'wx'); await handle.close(); }
-    catch (error) { refuse('Seed Hosting can’t write to that folder (' + String((error as NodeJS.ErrnoException).code ?? (error as Error).message) + '). Choose a folder you can save files in.'); }
+    catch (error) { refuse('SeedHost can’t write to that folder (' + String((error as NodeJS.ErrnoException).code ?? (error as Error).message) + '). Choose a folder you can save files in.'); }
     finally { await rm(probe, { force: true }).catch(() => undefined); }
   }
   return selected;
@@ -283,7 +283,7 @@ export async function readMoveJournal(root: string): Promise<MoveJournal | null 
   } catch { return 'invalid'; }
 }
 
-/** Remove a chosen location's `Seed Hosting servers` folder once nothing is left in it. Never Seed Hosting's own. */
+/** Remove a chosen location's `Seed Hosting servers` folder once nothing is left in it. Never SeedHost's own. */
 export async function tidyEmptyContainer(root: string, container: string): Promise<void> {
   if (samePath(container, defaultServerContainer(root)) || !sameName(path.basename(container), SERVER_LOCATION_FOLDER)) return;
   try {

@@ -149,8 +149,8 @@ const friendsPage = async q => { await tab(q, 'friends-tab'); await settle(q, 90
 const groupPage = async q => { await openServer(q); await tab(q, 'peers-tab'); await settle(q, 700); };
 /** Signed in, nobody waiting and no groups: the empty Friends page with its explanation of hosting groups. */
 const quietAccount = f => { account(f); f.accountFriendRequests = []; f.accountRequests = []; return f; };
-const acceptFailure = f => { ownerGroups(f); f.responses.accountAccept = { value: { joined: false, failure: { message: 'The owner’s PC did not answer. Ask envo_sloth to open Seed Hosting, then press Accept again.', details: 'Group: envo_sloth’s group\nFrom: envo_sloth\nStep: connecting to the owner’s PC' } } }; return f; };
-const versionWarning = f => { ownerGroups(f); f.responses.accountSend = { value: { sent: true, username: 'bob_builder', group: PIN, versionWarning: '@bob_builder has Seed Hosting 0.7.3, which can’t host this group yet. Ask them to update.' } }; return f; };
+const acceptFailure = f => { ownerGroups(f); f.responses.accountAccept = { value: { joined: false, failure: { message: 'The owner’s PC did not answer. Ask envo_sloth to open SeedHost, then press Accept again.', details: 'Group: envo_sloth’s group\nFrom: envo_sloth\nStep: connecting to the owner’s PC' } } }; return f; };
+const versionWarning = f => { ownerGroups(f); f.responses.accountSend = { value: { sent: true, username: 'bob_builder', group: PIN, versionWarning: '@bob_builder has SeedHost 0.7.3, which can’t host this group yet. Ask them to update.' } }; return f; };
 export const SOCIAL_STATES = [
   { name: 'social-friends-empty', mutate: quietAccount, go: friendsPage, scroll: true },
   { name: 'social-friends-new-group-menu', mutate: quietAccount, go: async q => { await friendsPage(q); await q.page.locator('#friends-new-group').click(); await settle(q, 300); } },

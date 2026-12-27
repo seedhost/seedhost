@@ -26,7 +26,7 @@ export function plainMessage(error: unknown): string {
   if (chain.some(cause => /CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(String(cause.code ?? '')))) {
     return `The secure connection to ${host ?? 'the download site'} was refused. Check this PC’s date and time, and any antivirus or network that inspects web traffic, then try again.`;
   }
-  return `Seed Hosting couldn’t reach ${host ?? 'the internet'}. Check this PC’s internet connection, then try again.`;
+  return `SeedHost couldn’t reach ${host ?? 'the internet'}. Check this PC’s internet connection, then try again.`;
 }
 
 /** The same error, with its message in plain words when it was a failed connection. */
@@ -40,6 +40,6 @@ export function inPlainWords(error: unknown): unknown {
 
 /** Why the app won't open without the system's own key storage, and what to install. */
 export function keyStoreMissing(platform: string): string {
-  if (platform !== 'linux') return 'Seed Hosting keeps this PC’s keys in the system’s protected storage, which isn’t available right now. Sign out of this PC, sign in again, and reopen Seed Hosting.';
-  return 'Seed Hosting keeps this PC’s keys in the system’s keyring, and this PC has none running.\n\nInstall GNOME Keyring in a terminal:\nUbuntu, Debian or Mint: sudo apt install gnome-keyring\nFedora: sudo dnf install gnome-keyring\nArch: sudo pacman -S gnome-keyring\n\nThen sign out, sign in again, and reopen Seed Hosting. KDE’s KWallet works too.';
+  if (platform !== 'linux') return 'SeedHost keeps this PC’s keys in the system’s protected storage, which isn’t available right now. Sign out of this PC, sign in again, and reopen SeedHost.';
+  return 'SeedHost keeps this PC’s keys in the system’s keyring, and this PC has none running.\n\nInstall GNOME Keyring in a terminal:\nUbuntu, Debian or Mint: sudo apt install gnome-keyring\nFedora: sudo dnf install gnome-keyring\nArch: sudo pacman -S gnome-keyring\n\nThen sign out, sign in again, and reopen SeedHost. KDE’s KWallet works too.';
 }

@@ -93,7 +93,7 @@ test('the mini PC flips the switch: it waits for the owner, then the group moves
 });
 
 // Live run, 0.9 work in progress: the switch turned "Address + server" on through the service, the always-on PC ran the
-// world, but a member's Start was refused with "Seed Hosting isn't open on the always-on PC": the service's runner
+// world, but a member's Start was refused with "SeedHost isn't open on the always-on PC": the service's runner
 // was not the one answering the member's request.
 test('Address + server through the switch: a member\'s Start moves hosting to the member', async (t) => {
   const f = await pcs(t);

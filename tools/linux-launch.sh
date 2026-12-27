@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts Seed Hosting from the extracted Linux folder (packaged as seedhost-launch.sh).
+# Starts SeedHost from the extracted Linux folder (packaged as seedhost-launch.sh).
 set -euo pipefail
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 apparmor_dir="${SEEDHOST_APPARMOR_DIR:-/etc/apparmor.d}"
@@ -29,7 +29,7 @@ if [ "${1:-}" = "--allow-sandbox" ]; then
     chown root:root "$dir/chrome-sandbox"
     chmod 4755 "$dir/chrome-sandbox"
   fi
-  echo "Done. Open Seed Hosting as usual, without sudo."
+  echo "Done. Open SeedHost as usual, without sudo."
   exit 0
 fi
 
@@ -44,14 +44,14 @@ code=0
 SECONDS=0
 "${run[@]}" || code=$?
 if [ "$SECONDS" -lt 15 ] && { [ "$code" = 133 ] || [ "$code" = 134 ]; }; then
-  message="This Linux system blocks Seed Hosting’s security sandbox, so it can’t open. To allow it, run this once in a terminal, then open Seed Hosting again:
+  message="This Linux system blocks SeedHost’s security sandbox, so it can’t open. To allow it, run this once in a terminal, then open SeedHost again:
 
 sudo '$dir/seedhost-launch.sh' --allow-sandbox"
   echo "$message" >&2
-  if command -v zenity >/dev/null; then zenity --error --no-markup --width=560 --title="Seed Hosting" --text="$message" 2>/dev/null || true
-  elif command -v kdialog >/dev/null; then kdialog --title "Seed Hosting" --error "$message" 2>/dev/null || true
+  if command -v zenity >/dev/null; then zenity --error --no-markup --width=560 --title="SeedHost" --text="$message" 2>/dev/null || true
+  elif command -v kdialog >/dev/null; then kdialog --title "SeedHost" --error "$message" 2>/dev/null || true
   elif command -v xmessage >/dev/null; then xmessage "$message" 2>/dev/null || true
-  elif command -v notify-send >/dev/null; then notify-send "Seed Hosting" "$message" 2>/dev/null || true
+  elif command -v notify-send >/dev/null; then notify-send "SeedHost" "$message" 2>/dev/null || true
   fi
 fi
 exit "$code"

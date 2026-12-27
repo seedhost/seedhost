@@ -257,7 +257,7 @@ export async function answerNobodyHosting(player: Socket, text: { motd: string; 
           state = nextState(packet.body);
           if (state !== 1 && state !== 2 && state !== 3) throw new Error('Unknown Minecraft state');
         } else if (state === 1 && packet.id === 0) {
-          player.write(mcPacket(0, mcString(JSON.stringify({ version: { name: 'Seed Hosting', protocol: -1 }, players: { max: 0, online: 0 }, description: { text: text.motd } }))));
+          player.write(mcPacket(0, mcString(JSON.stringify({ version: { name: 'SeedHost', protocol: -1 }, players: { max: 0, online: 0 }, description: { text: text.motd } }))));
         } else if (state === 1 && packet.id === 1) {
           player.write(mcPacket(1, packet.body)); player.end(); return;
         } else if (state !== 1) {

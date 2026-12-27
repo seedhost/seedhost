@@ -1,4 +1,4 @@
-# Seed Hosting design system (redesign 2/7)
+# SeedHost design system (redesign 2/7)
 
 The single reference for how the desktop app looks and moves. Direction and reasons: `plan.md` §1–3, §6–7.
 Every rule here is implemented; file names say where.

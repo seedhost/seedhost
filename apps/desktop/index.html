@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'self' data: https://cdn.modrinth.com; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Seed Hosting</title>
+  <title>SeedHost</title>
   <script src="theme-init.js"></script>
   <!-- Design tokens first; then base, feature and shell styles; shared components last. -->
   <link rel="stylesheet" href="tokens.css">
@@ -118,7 +118,7 @@
   </dialog>
   <dialog id="account-dialog" class="account-dialog" aria-labelledby="account-title">
     <form id="account-form">
-      <div class="account-brand"><img class="account-logo" src="icon.png" alt=""><svg class="seed-wordmark" role="img"><title>Seed Hosting</title><use href="#seed-wordmark"/></svg>
+      <div class="account-brand"><img class="account-logo" src="icon.png" alt=""><svg class="seed-wordmark" role="img"><title>SeedHost</title><use href="#seed-wordmark"/></svg>
         <button id="account-close" class="icon-button" type="button" aria-label="Close account window"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <h1 id="account-title">Create an account</h1>
@@ -146,20 +146,17 @@
   <!-- Shared icon sprite. -->
   <svg class="sprite" aria-hidden="true" focusable="false">
     <defs>
-      <!-- Original outlines on a half-size pixel grid. Baseline 28; the i sprouts a single leaf. -->
-      <symbol id="seed-wordmark" viewBox="0 0 244 36" fill="currentColor" fill-rule="evenodd">
+      <!-- Original outlines on a half-size pixel grid. Baseline 28. -->
+      <symbol id="seed-wordmark" viewBox="0 0 180 32" fill="currentColor" fill-rule="evenodd">
         <path d="M21 3v2q0 3-3 3H9Q6 8 6 10.3q0 1.9 2.5 2.2l6.4.8Q22 14 22 20q0 8-9 8H1v-2q0-3 3-3h9q3 0 3-2.5 0-1.9-2.6-2.2l-6.2-.8Q0 16.8 0 10.6 0 3 9 3Z"/>
         <path id="seed-e" transform="translate(25 8)" d="M6 12q.3 3.5 5 3.5h8V17q0 3-3 3h-5Q0 20 0 10 0 0 10 0q10 0 10 10 0 2-2 2ZM6 8h8q-.2-4-4-4T6 8Z"/>
         <use href="#seed-e" x="23"/>
         <path transform="translate(71 2)" d="M15 0h4q2 0 2 2v24h-3q-2 0-2.5-2.4Q13 26 9 26 0 26 0 16T9 6q4 0 6 2ZM6 16q0 5 4.5 5t4.5-5-4.5-5T6 16Z"/>
         <g fill="var(--accent-text, currentColor)">
-          <path transform="translate(104 3)" d="M0 0h4q2 0 2 2v8h10V2q0-2 2-2h4v25h-4q-2 0-2-2v-8H6v8q0 2-2 2H0Z"/>
-          <path transform="translate(129 8)" d="M0 10Q0 0 10 0t10 10-10 10T0 10Zm5.6 0q0 5.3 4.4 5.3t4.4-5.3T10 4.7 5.6 10Z"/>
-          <path transform="translate(152 8)" d="M17 0v1.5q0 3-3 3H8q-2.4 0-2.4 1.7 0 1.4 2 1.6l4.5.5Q18 9 18 14q0 6-7.6 6H0v-1.5q0-3 3-3h7q2.5 0 2.5-1.6 0-1.4-2-1.6L6 11.8Q0 11 0 6 0 0 7.6 0Z"/>
-          <path transform="translate(172 3)" d="M3 5V3q0-3 3-3h3v5h5v2q0 2.5-2.5 2.5H9V17q0 3 3 3h2v3q0 2-2 2h-1q-8 0-8-8V9.5H0V6q0-1 1-1Z"/>
-          <path transform="translate(189)" d="M0 6Q0 0 6 0h2Q8 6 2 6ZM0 9h4q2 0 2 2v17H2q-2 0-2-2Z"/>
-          <path transform="translate(199 8)" d="M0 0h3q2 0 2.5 2.5Q8 0 12 0q8 0 8 9v11h-4q-2 0-2-2V9q0-4-3.8-4Q6 5 6 10v10H2q-2 0-2-2Z"/>
-          <path transform="translate(222 8)" d="M21 0v18q0 10-11 10H5q-3 0-3-3v-1.6h8q5 0 5-4.4v-1q-2 2-6 2-9 0-9-10T9 0q4 0 6.5 2.4Q16 0 18 0ZM6 10q0 5 4.5 5t4.5-5-4.5-5T6 10Z"/>
+          <path transform="translate(97 3)" d="M0 0h4q2 0 2 2v8h10V2q0-2 2-2h4v25h-4q-2 0-2-2v-8H6v8q0 2-2 2H0Z"/>
+          <path transform="translate(122 8)" d="M0 10Q0 0 10 0t10 10-10 10T0 10Zm5.6 0q0 5.3 4.4 5.3t4.4-5.3T10 4.7 5.6 10Z"/>
+          <path transform="translate(145 8)" d="M17 0v1.5q0 3-3 3H8q-2.4 0-2.4 1.7 0 1.4 2 1.6l4.5.5Q18 9 18 14q0 6-7.6 6H0v-1.5q0-3 3-3h7q2.5 0 2.5-1.6 0-1.4-2-1.6L6 11.8Q0 11 0 6 0 0 7.6 0Z"/>
+          <path transform="translate(164.5 3)" d="M3 5V3q0-3 3-3h3v5h5v2q0 2.5-2.5 2.5H9V17q0 3 3 3h2v3q0 2-2 2h-1q-8 0-8-8V9.5H0V6q0-1 1-1Z"/>
         </g>
       </symbol>
       <symbol id="i-server" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5v9H3z M14 4h5a2 2 0 0 1 2 2v2h-7z M3 17h7v3H5a2 2 0 0 1-2-2z M14 12h7v6a2 2 0 0 1-2 2h-5z" fill="currentColor" fill-opacity=".14" fill-rule="evenodd"/></symbol>
@@ -198,12 +195,12 @@
     </defs>
   </svg>
 
-  <div id="splash" class="splash" role="status" aria-live="polite" aria-label="Seed Hosting is starting">
+  <div id="splash" class="splash" role="status" aria-live="polite" aria-label="SeedHost is starting">
     <div class="splash-stage">
       <div class="splash-art" aria-hidden="true">
         <span class="sprout"><img class="logo splash-logo" src="sprout.png" alt=""></span>
       </div>
-      <svg class="seed-wordmark splash-word" role="img"><title>Seed Hosting</title><use href="#seed-wordmark"/></svg>
+      <svg class="seed-wordmark splash-word" role="img"><title>SeedHost</title><use href="#seed-wordmark"/></svg>
       <p class="splash-tag">Minecraft servers you and your friends share</p>
       <p id="splash-status" class="splash-status">Starting secure local services…</p>
     </div>
@@ -212,7 +209,7 @@
   <a class="skip-link" href="#workspace">Skip to page content</a>
   <div class="app-shell">
     <aside class="sidebar" aria-label="Application navigation">
-      <div class="sidebar-brand"><img class="logo brand-logo" src="icon.png" alt=""><svg class="seed-wordmark brand-name" role="img"><title>Seed Hosting</title><use href="#seed-wordmark"/></svg><span id="app-channel" class="chip" hidden></span></div>
+      <div class="sidebar-brand"><img class="logo brand-logo" src="icon.png" alt=""><svg class="seed-wordmark brand-name" role="img"><title>SeedHost</title><use href="#seed-wordmark"/></svg><span id="app-channel" class="chip" hidden></span></div>
       <button id="command-open" type="button" class="command-open" aria-haspopup="dialog" aria-controls="command-palette" data-hint="Search worlds, pages and actions (Ctrl+K)"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="command-open-label">Search or jump…</span><kbd class="kbd-hint">Ctrl K</kbd></button>
       <p class="nav-heading sr-only" id="nav-heading">Navigate</p>
       <div class="nav-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="nav-heading" aria-owns="settings-tab">
@@ -293,7 +290,7 @@
       <div id="update-banner" class="notice update-banner" role="status" aria-live="polite" hidden>
         <div class="update-banner-main">
           <span id="update-banner-pill" class="update-pill">Update available</span>
-          <div class="update-banner-copy"><strong id="update-banner-title">A newer version of Seed Hosting is available</strong><span id="update-banner-detail"></span><div id="update-banner-progress" class="progress" role="progressbar" aria-label="Update download" aria-valuemin="0" aria-valuemax="100" hidden><span></span></div></div>
+          <div class="update-banner-copy"><strong id="update-banner-title">A newer version of SeedHost is available</strong><span id="update-banner-detail"></span><div id="update-banner-progress" class="progress" role="progressbar" aria-label="Update download" aria-valuemin="0" aria-valuemax="100" hidden><span></span></div></div>
         </div>
         <div class="update-banner-actions">
           <button id="update-banner-action" type="button" class="button button-small button-primary">Update &amp; restart</button>
@@ -330,7 +327,7 @@
                 <ul id="server-list" class="server-list" aria-label="Servers on this PC"></ul>
                 <p class="field-help">Switching keeps each server's own world, launch settings and backups. Only the server in use can run.</p>
               </div>
-              <div id="server-empty" class="server-empty"><svg class="icon server-empty-art" aria-hidden="true"><use href="#i-sprout"/></svg><p>Your world starts here.</p><span>Seed Hosting runs a Minecraft Java server on this PC so you and your friends can play together. It takes about two minutes.</span><button id="create-server-empty" type="button" class="button button-primary create-server-empty" disabled>Create a server</button><button id="import-server-empty" type="button" class="text-button" data-hint="Pick a server .zip, or any file inside a server folder." disabled>I already have a server</button>
+              <div id="server-empty" class="server-empty"><svg class="icon server-empty-art" aria-hidden="true"><use href="#i-sprout"/></svg><p>Your world starts here.</p><span>SeedHost runs a Minecraft Java server on this PC so you and your friends can play together. It takes about two minutes.</span><button id="create-server-empty" type="button" class="button button-primary create-server-empty" disabled>Create a server</button><button id="import-server-empty" type="button" class="text-button" data-hint="Pick a server .zip, or any file inside a server folder." disabled>I already have a server</button>
                 <ol id="getting-started" class="getting-started" aria-label="Getting started">
                   <li data-check="server"><strong>Create or import a server</strong><span>Vanilla or Fabric is downloaded for you.</span></li>
                   <li data-check="start"><strong>Start it and join from Minecraft</strong><span>Multiplayer → Add Server → <code>localhost</code></span></li>
@@ -570,7 +567,7 @@
               </div>
               <p id="group-edit-hint" class="field-help" role="status" hidden></p>
               <div id="mod-safety" class="mod-safety" role="status" aria-live="polite" hidden>
-                <div class="mod-safety-copy"><h3 id="mod-safety-title">Seed Hosting fixed this by itself</h3><p id="mod-safety-text" class="field-help"></p><ul id="mod-safety-fixes" class="mod-safety-fixes"></ul></div>
+                <div class="mod-safety-copy"><h3 id="mod-safety-title">SeedHost fixed this by itself</h3><p id="mod-safety-text" class="field-help"></p><ul id="mod-safety-fixes" class="mod-safety-fixes"></ul></div>
                 <button id="mod-undo" type="button" class="button button-small" hidden>Undo the last mod change</button>
               </div>
               <div id="installed-mods-body" class="mods-panel" hidden>
@@ -779,7 +776,7 @@
                     <span class="loading-spinner" aria-hidden="true"></span>
                     <div>
                       <strong>Waiting for Stripe Checkout…</strong>
-                      <p class="field-help">Finish in your browser — Seed Hosting unlocks your add-ons automatically.</p>
+                      <p class="field-help">Finish in your browser — SeedHost unlocks your add-ons automatically.</p>
                     </div>
                   </div>
                   <button id="premium-checkout-btn" type="button" class="button button-primary button-large premium-cta" disabled>Select an add-on</button>
@@ -803,7 +800,7 @@
             <div class="page-actions"><button id="friend-requests-refresh" type="button" class="button button-small button-quiet" hidden>Refresh</button></div>
           </header>
           <section id="account-card" class="account-card account-strip" aria-labelledby="account-heading">
-            <div class="account-strip-row"><span id="account-avatar" class="profile-avatar account-strip-avatar" aria-hidden="true" hidden></span><div class="account-strip-copy"><h2 id="account-heading">Your Seed Hosting account</h2><p id="account-status" class="field-help" role="status">Checking account…</p></div><button id="account-open" type="button" class="button button-primary">Create account / sign in</button></div>
+            <div class="account-strip-row"><span id="account-avatar" class="profile-avatar account-strip-avatar" aria-hidden="true" hidden></span><div class="account-strip-copy"><h2 id="account-heading">Your SeedHost account</h2><p id="account-status" class="field-help" role="status">Checking account…</p></div><button id="account-open" type="button" class="button button-primary">Create account / sign in</button></div>
             <p id="account-directory-note" class="field-help" data-hint="Usernames work with people using this same account directory. Your worlds stay on your PCs.">Shared directory for usernames; worlds stay local.</p>
           </section>
           <section id="friends-inbox" class="social-section friends-inbox" aria-labelledby="hosting-inbox-heading" hidden>
@@ -830,13 +827,13 @@
             <div class="social-section-head"><h2 id="friends-list-heading">Friends <span id="friends-count" class="section-caption"></span></h2><button id="friends-share-link" type="button" class="text-button" data-hint="Copies a short message with the download link so a friend can install the app and add you.">Share install link</button></div>
             <form id="friend-add-form" class="account-invite-form friend-add-form" hidden>
               <label for="friend-add-username" data-hint="Being friends gives no hosting or world-file access. You choose who joins your hosting groups.">Add a friend</label>
-              <div class="account-input-row"><input id="friend-add-username" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Their Seed Hosting username" required data-hint="Being friends gives no hosting or world-file access."><button id="friend-add-submit" type="submit" class="button">Send request</button></div>
+              <div class="account-input-row"><input id="friend-add-username" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Their SeedHost username" required data-hint="Being friends gives no hosting or world-file access."><button id="friend-add-submit" type="submit" class="button">Send request</button></div>
               <p class="field-help">Friends only — no world access.</p>
             </form>
             <ul id="account-friends-list" class="friend-list" aria-label="Your friends"></ul>
             <p id="account-friends-feedback" class="field-help" role="status" aria-live="polite"></p>
           </section>
-          <p class="alpha-note">Seed Hosting never changes your router or firewall.</p>
+          <p class="alpha-note">SeedHost never changes your router or firewall.</p>
         </div>
       </section>
 
@@ -913,17 +910,17 @@
                 <div><dt>Hosting now</dt><dd id="keep-online-host"></dd></div>
               </dl>
               <p id="keep-online-explain" class="field-help keep-online-explain" hidden></p>
-              <p id="keep-online-migrated" class="keep-online-note" hidden>Turned on for you when Seed Hosting updated, because this PC already stored the group’s world between hosts. Nothing was moved.</p>
+              <p id="keep-online-migrated" class="keep-online-note" hidden>Turned on for you when SeedHost updated, because this PC already stored the group’s world between hosts. Nothing was moved.</p>
               <div id="keep-online-request" class="keep-online-request" hidden><p id="keep-online-request-text" class="field-help"></p><div class="keep-online-actions"><button id="keep-online-allow" type="button" class="button button-small button-primary">Allow</button><button id="keep-online-decline" type="button" class="button button-small">Decline</button></div></div>
-              <div id="keep-online-legacy" class="keep-online-note keep-online-legacy" hidden><p>This PC still has the always-on setting from an older version of Seed Hosting. The switch above replaces it.</p><button id="keep-online-legacy-off" type="button" class="button button-small">Turn off the old setting</button></div>
+              <div id="keep-online-legacy" class="keep-online-note keep-online-legacy" hidden><p>This PC still has the always-on setting from an older version of SeedHost. The switch above replaces it.</p><button id="keep-online-legacy-off" type="button" class="button button-small">Turn off the old setting</button></div>
             </section>
           </section>
             <div id="hosting-invite-section" class="hosting-invite-section">
-            <div class="compact-heading"><h3 data-hint="Choose a friend below to invite to host. They accept in their app.">Invite to host <strong id="hosting-server-name">this server</strong></h3><button id="hosting-share-link" type="button" class="text-button" data-hint="Copies a group hosting link. Friends with Seed Hosting open it to join right away; friends without it download Seed Hosting and get prompted to join automatically.">Copy group invite link</button></div>
+            <div class="compact-heading"><h3 data-hint="Choose a friend below to invite to host. They accept in their app.">Invite to host <strong id="hosting-server-name">this server</strong></h3><button id="hosting-share-link" type="button" class="text-button" data-hint="Copies a group hosting link. Friends with SeedHost open it to join right away; friends without it download SeedHost and get prompted to join automatically.">Copy group invite link</button></div>
             <ul id="hosting-friend-list" class="friend-list" aria-label="Friends available to invite to host"></ul>
             <form id="hosting-add-form" class="account-invite-form" hidden>
               <label for="hosting-add-username" data-hint="Sends an ordinary friend request. Hosting access needs a separate group invitation.">Add a friend by username</label>
-              <div class="account-input-row"><input id="hosting-add-username" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Their Seed Hosting username" required data-hint="Sends an ordinary friend request; invite them above to host."><button id="hosting-add-submit" type="submit" class="button">Send request</button></div>
+              <div class="account-input-row"><input id="hosting-add-username" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Their SeedHost username" required data-hint="Sends an ordinary friend request; invite them above to host."><button id="hosting-add-submit" type="submit" class="button">Send request</button></div>
               <p class="field-help">Sends a friend request only.</p>
             </form>
             </div>
@@ -954,7 +951,7 @@
               </div>
             </div>
           </details>
-          <p class="alpha-note">Seed Hosting never changes your router or firewall.</p>
+          <p class="alpha-note">SeedHost never changes your router or firewall.</p>
         </div>
       </section>
 
@@ -1015,7 +1012,7 @@
             </div>
             <div class="card settings-card">
               <div class="settings-card-head"><div><h2 data-hint="Only things that need you: requests, invitations, crashes, failed backups and group hosting changes.">Notifications</h2></div></div>
-              <label class="setting-row switch-row" for="notify-windows" data-hint="Shown while Seed Hosting is in the tray or behind other windows. Focus assist still applies."><span class="setting-label">Windows notifications</span><input id="notify-windows" class="switch" type="checkbox" checked></label>
+              <label class="setting-row switch-row" for="notify-windows" data-hint="Shown while SeedHost is in the tray or behind other windows. Focus assist still applies."><span class="setting-label">Windows notifications</span><input id="notify-windows" class="switch" type="checkbox" checked></label>
               <label class="setting-row switch-row" for="notify-sound" data-hint="One chime for each important notification. Silent during Focus assist."><span class="setting-label">Notification sound</span><input id="notify-sound" class="switch" type="checkbox" checked></label>
             </div>
           </div>
@@ -1023,14 +1020,14 @@
           <form id="settings-form" class="settings-form" novalidate>
             <div id="settings-app" class="category" role="tabpanel" aria-labelledby="settings-cat-app" hidden>
               <div class="card settings-card">
-                <div class="settings-card-head"><div><h2 data-hint="How Seed Hosting behaves on this PC.">Window &amp; startup</h2></div></div>
+                <div class="settings-card-head"><div><h2 data-hint="How SeedHost behaves on this PC.">Window &amp; startup</h2></div></div>
                 <fieldset id="appearance-close" class="setting-row"><legend class="setting-label" data-hint="Applies instantly. Hide to tray keeps running servers online.">Close button (✕)</legend><div class="segmented">
                   <label class="segment"><input type="radio" name="close" value="tray"><span>Hide to tray</span></label>
                   <label class="segment"><input type="radio" name="close" value="quit"><span>Quit safely</span></label>
                 </div></fieldset>
-                <label class="setting-row switch-row" for="start-at-login" data-hint="Launch Seed Hosting automatically when you sign in to Windows."><span class="setting-label">Start at login</span><input id="start-at-login" class="switch" type="checkbox" disabled></label>
+                <label class="setting-row switch-row" for="start-at-login" data-hint="Launch SeedHost automatically when you sign in to Windows."><span class="setting-label">Start at login</span><input id="start-at-login" class="switch" type="checkbox" disabled></label>
                 <label class="setting-row switch-row" for="start-minimized-to-tray" data-hint="Open quietly in the system tray at login instead of showing the window."><span class="setting-label">Start minimized to tray</span><input id="start-minimized-to-tray" class="switch" type="checkbox" disabled></label>
-                <label class="setting-row switch-row" for="minimize-on-start" data-hint="Hides Seed Hosting after you press Start server. Automatic and always-on starts leave the window alone."><span class="setting-label">Minimize when I start a server</span><input id="minimize-on-start" class="switch" type="checkbox" role="switch"></label>
+                <label class="setting-row switch-row" for="minimize-on-start" data-hint="Hides SeedHost after you press Start server. Automatic and always-on starts leave the window alone."><span class="setting-label">Minimize when I start a server</span><input id="minimize-on-start" class="switch" type="checkbox" role="switch"></label>
                 <div class="setting-row setting-row-static" data-hint="Toggle fullscreen with F11 or the title-bar button. Esc exits fullscreen."><span class="setting-label">Fullscreen</span><kbd class="kbd">F11</kbd></div>
               </div>
               <div class="card settings-card">
@@ -1055,8 +1052,8 @@
               <div class="settings-card-head storage-head"><div><h2 data-hint="Old backups, leftover copies, downloads and caches from every world. You choose what goes.">Storage &amp; cleanup</h2></div><div class="storage-actions"><button id="settings-free-space" type="button" class="button button-small" aria-controls="settings-free-space-panel"><svg class="icon" aria-hidden="true"><use href="#i-broom"/></svg>Review space</button><button id="settings-clear-cache" type="button" class="button button-small" data-hint="Clears old updates, mod download leftovers and Java startup caches. Worlds and backups are never touched.">Clear cache</button></div></div>
               <p id="settings-free-space-note" class="field-help" role="status" hidden></p>
               <div class="storage-subsection data-location-row">
-                <div class="storage-subsection-copy"><h3 data-hint="Worlds, backups and settings. Moving copies and checks everything first, then reopens Seed Hosting from the new folder.">Data location</h3><p id="data-location-path" class="data-location-path" aria-live="polite">Checking…</p><p class="field-help">Stop running servers before moving.</p></div>
-                <button id="change-data-location" type="button" class="button button-small" data-hint="Copies all data to an empty folder on another drive, checks it, then reopens Seed Hosting there.">Change location…</button>
+                <div class="storage-subsection-copy"><h3 data-hint="Worlds, backups and settings. Moving copies and checks everything first, then reopens SeedHost from the new folder.">Data location</h3><p id="data-location-path" class="data-location-path" aria-live="polite">Checking…</p><p class="field-help">Stop running servers before moving.</p></div>
+                <button id="change-data-location" type="button" class="button button-small" data-hint="Copies all data to an empty folder on another drive, checks it, then reopens SeedHost there.">Change location…</button>
               </div>
             </div>
           </div>
@@ -1076,7 +1073,7 @@
 
   <dialog id="setup-dialog" class="setup-dialog" aria-labelledby="setup-title">
     <aside class="setup-rail">
-      <div class="setup-brand"><img class="logo" src="icon.png" alt=""><svg class="seed-wordmark" role="img"><title>Seed Hosting</title><use href="#seed-wordmark"/></svg></div>
+      <div class="setup-brand"><img class="logo" src="icon.png" alt=""><svg class="seed-wordmark" role="img"><title>SeedHost</title><use href="#seed-wordmark"/></svg></div>
       <p class="setup-rail-title">Setup guide</p>
       <nav class="setup-steps" aria-label="Setup stages">
         <button type="button" data-setup-step="server"><span class="step-dot" aria-hidden="true"></span><span class="step-copy"><span class="step-name">Your server</span><small>Create, import or join</small></span></button>
@@ -1101,7 +1098,7 @@
     </aside>
 
     <div class="setup-main">
-      <header class="setup-header"><div><p class="eyebrow" id="setup-position">Setup guide</p><h2 id="setup-title">Welcome to Seed Hosting</h2></div><button id="setup-save-close" type="button" class="icon-button" aria-label="Close setup guide"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+      <header class="setup-header"><div><p class="eyebrow" id="setup-position">Setup guide</p><h2 id="setup-title">Welcome to SeedHost</h2></div><button id="setup-save-close" type="button" class="icon-button" aria-label="Close setup guide"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
       <p id="setup-error" class="notice notice-error" role="alert" hidden></p><button id="setup-close-unsaved" type="button" class="text-button" hidden>Close without saving progress</button>
       <div class="setup-body">
         <section id="setup-server" data-setup-panel="server">
@@ -1113,7 +1110,7 @@
             <button id="setup-import" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-folder"/></svg></span><strong>Use a server I already have</strong><span>Import a folder or .zip without changing the original.</span></button>
             <button id="setup-choose-join" type="button" class="choice-card"><span class="choice-icon" aria-hidden="true"><svg class="icon"><use href="#i-friends"/></svg></span><strong>Join a friend’s world</strong><span>Give your friend your username, then accept their invitation.</span></button>
           </div>
-          <ul class="setup-perks" aria-label="What Seed Hosting does for you">
+          <ul class="setup-perks" aria-label="What SeedHost does for you">
             <li><svg class="icon" aria-hidden="true"><use href="#i-backup"/></svg><span><strong>Automatic backups</strong>Saved every time you stop the server.</span></li>
             <li><svg class="icon" aria-hidden="true"><use href="#i-puzzle"/></svg><span><strong>Mods &amp; plugins</strong>Browse Modrinth or install .mrpack modpacks.</span></li>
             <li><svg class="icon" aria-hidden="true"><use href="#i-friends"/></svg><span><strong>Take turns hosting</strong>Friends can pick up the same world.</span></li>
@@ -1187,7 +1184,7 @@
             <button type="button" data-setup-link="fabric" class="text-button" hidden>About Fabric ↗</button>
           </form>
           <form id="setup-modpack-form" class="setup-create-form setup-modpack-form" novalidate hidden>
-            <div class="compact-heading"><div><h3 class="section-title">Install a Modrinth modpack (.mrpack)</h3><p class="field-help">Search Modrinth modpacks or import a .mrpack file from your PC. Seed Hosting sets up the right loader, Java, and mods automatically.</p></div><button id="setup-modpack-back" type="button" class="text-button">← Back</button></div>
+            <div class="compact-heading"><div><h3 class="section-title">Install a Modrinth modpack (.mrpack)</h3><p class="field-help">Search Modrinth modpacks or import a .mrpack file from your PC. SeedHost sets up the right loader, Java, and mods automatically.</p></div><button id="setup-modpack-back" type="button" class="text-button">← Back</button></div>
             <div class="setup-modpack-toolbar">
               <div class="setup-mods-search"><input id="setup-modpack-query" type="search" maxlength="200" placeholder="Search modpacks — e.g. Fabulously Optimized, Better MC, Cobblemon" autocomplete="off" spellcheck="false" aria-label="Search Modrinth modpacks"><button id="setup-modpack-search" type="button" class="button">Search</button></div>
               <button id="setup-mrpack-pick" type="button" class="button">Pick local .mrpack…</button>
@@ -1270,7 +1267,7 @@
             <div class="setup-address-orb" aria-hidden="true"><svg class="icon"><use href="#i-globe"/></svg></div>
             <div class="setup-address-copy">
               <h4 id="setup-address-title">Connect playit.gg once</h4>
-              <p id="setup-address-detail" class="setup-address-detail">Seed Hosting uses playit.gg, a free tunnel service. A playit window opens right here: sign in or make a free account, then press Approve. You only do this once on this PC. After that, every world you create gets its own address automatically.</p>
+              <p id="setup-address-detail" class="setup-address-detail">SeedHost uses playit.gg, a free tunnel service. A playit window opens right here: sign in or make a free account, then press Approve. You only do this once on this PC. After that, every world you create gets its own address automatically.</p>
               <ol id="setup-address-steps" class="setup-address-steps" hidden><li data-step="download">Getting playit ready</li><li data-step="approve">Sign in and press <strong>Approve</strong></li><li data-step="done">Your address</li></ol>
               <div id="setup-address-result" class="setup-address-result" hidden><span class="subtle-label">Your world’s address</span><div class="setup-address-row"><code id="setup-address-value"></code><button id="setup-address-copy" type="button" class="button button-small">Copy</button></div><p id="setup-address-note" class="field-help">Friends add it in Minecraft → Multiplayer → Add Server. It answers whenever this world is running.</p></div>
               <div class="setup-inline-actions">
@@ -1365,7 +1362,7 @@
   </dialog>
   <dialog id="update-transition" aria-labelledby="restart-title" aria-describedby="restart-detail">
     <img src="icon.png" width="64" height="64" alt="">
-    <h2 id="restart-title" tabindex="-1" autofocus>Restarting Seed Hosting</h2>
+    <h2 id="restart-title" tabindex="-1" autofocus>Restarting SeedHost</h2>
     <p id="restart-detail" role="status"></p>
     <div class="restart-track" aria-hidden="true"></div>
   </dialog>
@@ -1497,7 +1494,7 @@
       <h2 id="server-photo-title">Server photo</h2>
       <button id="server-photo-close" type="button" class="icon-button" aria-label="Close server photo" data-hint="Close">✕</button>
     </div>
-    <p class="field-help">Shown in Seed Hosting and Minecraft.</p>
+    <p class="field-help">Shown in SeedHost and Minecraft.</p>
     <div class="server-photo-current">
       <span id="server-photo-preview" class="server-photo-preview" aria-hidden="true"><svg class="icon"><use href="#i-cube"/></svg></span>
       <div class="server-photo-actions">
@@ -1525,7 +1522,7 @@
       <button id="zip-import-close" type="button" class="icon-button" aria-label="Close" data-hint="Close">✕</button>
     </div>
     <div id="import-details" class="import-details">
-      <div class="zip-import-file well" data-hint="Seed Hosting works on its own copy. The original isn’t changed."><svg class="icon" aria-hidden="true"><use id="zip-import-kind" href="#i-folder"/></svg><span id="zip-import-file" class="zip-import-filename"></span><span id="zip-import-size" class="mono zip-import-size"></span></div>
+      <div class="zip-import-file well" data-hint="SeedHost works on its own copy. The original isn’t changed."><svg class="icon" aria-hidden="true"><use id="zip-import-kind" href="#i-folder"/></svg><span id="zip-import-file" class="zip-import-filename"></span><span id="zip-import-size" class="mono zip-import-size"></span></div>
       <label class="zip-import-label" for="zip-import-name">Server name</label>
       <input id="zip-import-name" type="text" maxlength="100" autocomplete="off" spellcheck="false" required>
     </div>

@@ -48,7 +48,7 @@ export const loaderJar = (scratch, version) => jarBytes(scratch, {
   'net/fabricmc/loader/impl/launch/knot/KnotServer.class': Buffer.from('not a class'),
 });
 
-/** A Fabric server folder laid out exactly as Seed Hosting's own Fabric setup writes it. */
+/** A Fabric server folder laid out exactly as SeedHost's own Fabric setup writes it. */
 export async function fabricServerDir(scratch, dir, { loader = '0.19.5', gameVersion = '26.4', mods = [] } = {}) {
   await mkdir(path.join(dir, 'libraries'), { recursive: true });
   await mkdir(path.join(dir, 'mods'), { recursive: true });

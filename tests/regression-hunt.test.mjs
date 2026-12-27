@@ -136,7 +136,7 @@ test('UI, accessibility and lifecycle regressions stay fixed', async () => {
   assert.match(nav, /header-address-bubble/);
   assert.match(nav, /indicator\.style\.top = \(box\.bottom - base\.top - 2\)/);
   const main = await src('apps/desktop/main.ts');
-  assert.match(main, /dialog\.showErrorBox\('Seed Hosting could not start'/);
+  assert.match(main, /dialog\.showErrorBox\('SeedHost could not start'/);
   assert.match(main, /render-process-gone/);
   assert.match(main, /if\(movingData\)throw new Error/);
   assert.match(main, /return await moveDataLocation\(\)/);

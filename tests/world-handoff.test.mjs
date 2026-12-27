@@ -56,7 +56,7 @@ test('unsafe or stale requests are refused', async t => {
   await refused({ createdAt: Date.now() + 3600_000 }, /no longer waiting/);
   await refused({ gameVersion: '26w14a' }, /snapshots/);
   await refused({ loader: 'forge' }, /Fabric/);
-  await refused({ format: 2 }, /Update Seed Hosting/);
+  await refused({ format: 2 }, /Update SeedHost/);
   await assert.rejects(readWorldHandoff(requests, randomUUID()), /no longer waiting/);
   await assert.rejects(readWorldHandoff(requests, '../state'), /no longer waiting/);
 });

@@ -574,7 +574,7 @@ export class RelayNode {
   private requireMember(source: string, config = this.config): void {
     if (config.disbandedBy || !config.trusted.some((member) => member.fingerprint === source)) throw new Error('Invite required; untrusted device refused');
     if (this.isMovingActive(config.moving)) throw new Error(`This group is moving to ${this.nameOf(config.moving!.to) ?? 'another member'}’s PC; try again in a minute.`);
-    if (config.movedTo) throw new Error(`This group now runs on ${this.nameOf(config.movedTo.device) ?? 'another member'}’s PC. Seed Hosting reconnects to it by itself; try again in a minute.`);
+    if (config.movedTo) throw new Error(`This group now runs on ${this.nameOf(config.movedTo.device) ?? 'another member'}’s PC. SeedHost reconnects to it by itself; try again in a minute.`);
   }
 
   /** Durable admission is consequential work, even when its acknowledgment/session was lost.
@@ -726,7 +726,7 @@ export class RelayNode {
    * Another member wants the world while a PC holds it without hosting it. Releases it back to the relay only when
    * that PC never got the world running since it took it and has been silent for idleReleaseMs (see IDLE_RELEASE_MS
    * for the safety argument); otherwise reports what is known so the asking PC can wait or explain. A PC that is still
-   * online and runs a current Seed Hosting hands an idle world back by itself within seconds.
+   * online and runs a current SeedHost hands an idle world back by itself within seconds.
    */
   async releaseIdleHolder(source: string): Promise<IdleReleaseResult> {
     const result = await this.enqueue(() => withRelayLock(this.root, async () => {
@@ -1304,7 +1304,7 @@ export class RelayNode {
     if (on.device === source) throw new Error('This PC keeps the group online itself');
     const custody = await this.custody();
     if (!custody || custody.state !== 'transferred' || custody.owner !== on.device) return; // Nothing to hand over.
-    if (!this.onYield) throw new Error('Seed Hosting isn’t open on the always-on PC, so it can’t hand the world over right now');
+    if (!this.onYield) throw new Error('SeedHost isn’t open on the always-on PC, so it can’t hand the world over right now');
     this.log(`${this.nameOf(source) ?? 'A member'} pressed Start: the always-on PC stops the world and hands it over.`);
     // Whoever asks (again) while the world is being handed over waits for that same hand-over.
     this.handingOver ??= this.onYield().finally(() => { this.handingOver = undefined; });
@@ -1316,7 +1316,7 @@ export class RelayNode {
     const moved = this.config.movedTo, moving = this.config.moving;
     if (moved) {
       if ((op === 'home-move-status' || op === 'home-move-done') && source === moved.device) return;
-      throw new Error(`This group now runs on ${this.nameOf(moved.device) ?? 'another member'}’s PC. Seed Hosting reconnects to it by itself; try again in a minute.`);
+      throw new Error(`This group now runs on ${this.nameOf(moved.device) ?? 'another member'}’s PC. SeedHost reconnects to it by itself; try again in a minute.`);
     }
     if (this.isMovingActive(moving) && !['status', 'friends', 'always-on-status', 'leave-status', 'disband-status', 'gateway-status', 'host-stats', 'host-stats-2', 'host-console', 'shared-address', 'recovery-status', 'home-move-status'].includes(op)) {
       throw new Error(`This group is moving to ${this.nameOf(moving!.to) ?? 'another member'}’s PC; try again in a minute.`);
@@ -1587,7 +1587,7 @@ export class RelayNode {
           const exact = observation?.owner === source && observation.generation === custody.generation && observation.snapshotId === custody.snapshotId && observation.lineage === custody.lineage && observation.reservation === request.reservation;
           if (request.op === 'host-start') {
             // A PC that does not open tunnels to the group's address would host unseen: refuse it plainly instead.
-            if (this.config.alwaysOn && request.tunnels !== true) throw new Error(`This group’s address is kept online by ${this.nameOf(this.config.alwaysOn.device) ?? 'another member'}’s PC, which needs Seed Hosting 0.9.0 or newer on every PC in the group. Update Seed Hosting (Settings → App → Updates), then press Start again.`);
+            if (this.config.alwaysOn && request.tunnels !== true) throw new Error(`This group’s address is kept online by ${this.nameOf(this.config.alwaysOn.device) ?? 'another member'}’s PC, which needs SeedHost 0.9.0 or newer on every PC in the group. Update SeedHost (Settings → App → Updates), then press Start again.`);
             await this.requireNoPendingStart();
             if (observation?.state === 'hosting' && observation.owner === source && observation.generation === custody.generation) throw new Error('Hosting is unresolved; stop the previous process before starting again');
           } else {
@@ -1660,7 +1660,7 @@ export class RelayNode {
         const owner = await withRelayLock(this.root, async () => {
           await this.reload(); this.requireMember(source);
           if (await this.custody()) return null;
-          if (!this.config.owner || !this.publishStoppedInitial) throw new Error('The group owner’s Seed Hosting isn’t open on the always-on PC, so the world can’t be shared with the group for the first time yet. Ask the group owner to open Seed Hosting, then try again.');
+          if (!this.config.owner || !this.publishStoppedInitial) throw new Error('The group owner’s SeedHost isn’t open on the always-on PC, so the world can’t be shared with the group for the first time yet. Ask the group owner to open SeedHost, then try again.');
           return this.config.owner;
         });
         // Never hold the relay queue/lock across the callback: it parks through this same TLS listener.
@@ -1747,7 +1747,7 @@ export class RelayNode {
       }
       if (request.op === 'public-status' || request.op === 'public-enable' || request.op === 'public-disable') {
         const pa = this.publicAddress;
-        if (!pa) { await writeFrame(socket, { type: 'relay-public', state: 'unsupported', address: null, detail: 'This always-on PC can’t make a public address. Update Seed Hosting on it.', approveUrl: null }); return; }
+        if (!pa) { await writeFrame(socket, { type: 'relay-public', state: 'unsupported', address: null, detail: 'This always-on PC can’t make a public address. Update SeedHost on it.', approveUrl: null }); return; }
         // Serialize provider work with revocation. Recheck at admission, not just at TLS authentication.
         // Disband acknowledges only after already-admitted provider work has settled.
         const status = await this.enqueue(async () => {
@@ -1889,7 +1889,7 @@ export class RelayNode {
         if (!session.consoleReady) {
           this.signalConsoleWanted(session);
           await this.waitForConsole(session, 350);
-          if (!session.consoleReady) throw new Error('The host’s PC is running an older Seed Hosting that doesn’t support shared console commands.');
+          if (!session.consoleReady) throw new Error('The host’s PC is running an older SeedHost that doesn’t support shared console commands.');
         }
         if (session.pendingCommands.size >= 16) throw new Error('Too many commands are waiting on the host right now; try again in a moment.');
         history.push(now);
@@ -2136,7 +2136,7 @@ export class RelayNode {
       }
       if (custody.owner === target) throw new Error('Your device already holds the server; there is nothing to claim.');
       const name = this.nameOf(custody.owner) ?? 'Another member';
-      throw new Error(`${name}’s PC has the world right now, so it can’t be handed to you yet. A current Seed Hosting hands it back by itself as soon as it isn’t hosting; try again in a moment.`);
+      throw new Error(`${name}’s PC has the world right now, so it can’t be handed to you yet. A current SeedHost hands it back by itself as soon as it isn’t hosting; try again in a moment.`);
     });
     let result;
     let release: (() => void) | undefined;

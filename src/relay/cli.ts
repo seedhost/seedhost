@@ -141,7 +141,7 @@ switch (command) {
     try { if (gamePort !== undefined) await relay.listenGame({ host: gameHost, port: gamePort }); }
     catch (error) { await relay.close(); throw error; }
     if (relay.gameEndpoint) {
-      // Members can turn the public address on from their own Seed Hosting with one click.
+      // Members can turn the public address on from their own SeedHost with one click.
       const gameTarget = relay.gameEndpoint;
       const secretFile = values['playit-secret'];
       relay.publicAddress = new PublicAddress(root, { vault, api: playitApi, claim: playitClaim, probe: probeMinecraft, externalAgent: values['playit-external'] === 'yes',

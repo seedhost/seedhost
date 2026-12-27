@@ -54,7 +54,7 @@ const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | nul
 function parseRequest(text: string, id: string, now: number): WorldHandoff {
   const raw = JSON.parse(text) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(STALE);
-  if (raw.format !== 1) throw new Error('Update Seed Hosting to bring this world over: the SeedHost mod is newer than this app.');
+  if (raw.format !== 1) throw new Error('Update SeedHost to bring this world over: the SeedHost mod is newer than this app.');
   const createdAt = raw.createdAt;
   if (typeof createdAt !== 'number' || !Number.isFinite(createdAt) || createdAt > now + 5 * 60_000 || now - createdAt > MAX_AGE_MS) throw new Error(STALE);
   if (!localPath(raw.worldDir)) throw new Error('This world isn’t in a folder on this PC.');

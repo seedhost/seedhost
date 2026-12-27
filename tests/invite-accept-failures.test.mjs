@@ -80,7 +80,7 @@ test('when the group’s always-on PC is offline the friend is told so plainly, 
   const w = await world(t);
   await w.invite();
   const [request] = await w.bob.requests();
-  await w.helper.close(); // Seed Hosting closed on the owner's PC.
+  await w.helper.close(); // SeedHost closed on the owner's PC.
   const failure = await w.bob.accept(request.id).then(() => assert.fail('accepted'), e => e);
   assert.equal(failure.acceptFailure?.kind, 'owner-offline');
   assert.match(failure.message, /always-on PC isn’t reachable from the internet right now/);
@@ -120,7 +120,7 @@ test('every way an acceptance can fail has its own plain reason', async () => {
   const ctx = { from: 'alice', group: 'Alice’s group', appVersion: '0.9.0', platform: 'win32', endpoint: { host: '100.64.1.2', port: 47626 } };
   const relayed = (relay) => new PeerTransportError('PEER_DISCONNECTED', `Couldn’t reach the other PC directly (Peer handshake timed out) or through the SeedHost directory (${relay}).`);
   const cases = [
-    [new Error('Could not complete invitation acceptance', { cause: relayed('The group’s host PC is offline right now (Seed Hosting is closed there, or it has no internet). Ask them to open Seed Hosting, then try again.') }), 'owner-offline', /isn’t reachable from the internet right now/],
+    [new Error('Could not complete invitation acceptance', { cause: relayed('The group’s host PC is offline right now (SeedHost is closed there, or it has no internet). Ask them to open SeedHost, then try again.') }), 'owner-offline', /isn’t reachable from the internet right now/],
     [relayed('The group’s host PC did not answer in time. Try again in a moment.'), 'owner-offline', /isn’t reachable from the internet right now/],
     [relayed('connect ECONNREFUSED 1.2.3.4:10000'), 'unreachable', /couldn’t connect to @alice’s group/i],
     [relayed('the SeedHost directory cannot relay group connections yet'), 'directory-unsupported', /can’t connect PCs on different networks yet/],
@@ -144,10 +144,10 @@ test('every way an acceptance can fail has its own plain reason', async () => {
   }
   // The owner's version, when the directory knows it, is part of the reason.
   const old = explainAcceptFailure(new Error('Relay refused: Unsupported relay request; both ends must run the same SeedHost alpha'), { ...ctx, fromVersion: null });
-  assert.match(old.message, /@alice’s Seed Hosting is older than yours — both need 0\.9\.0 or newer/);
+  assert.match(old.message, /@alice’s SeedHost is older than yours — both need 0\.9\.0 or newer/);
   const offlineOld = explainAcceptFailure(relayed('The group’s host PC is offline right now'), { ...ctx, fromVersion: null });
   assert.match(offlineOld.message, /older than 0\.9\.0/);
-  assert.match(offlineOld.details, /@alice’s Seed Hosting: older than 0\.9\.0/);
+  assert.match(offlineOld.details, /@alice’s SeedHost: older than 0\.9\.0/);
 });
 
 // The desktop app hands a failed acceptance to the screen as data, so the reason and its details survive the IPC hop

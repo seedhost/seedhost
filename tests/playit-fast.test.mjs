@@ -143,7 +143,7 @@ test('GroupSharedAddress.startHosting skips duplicate API calls and 1500ms fixed
   });
   t.after(() => ga.stopHosting().catch(() => undefined));
 
-  const record = { version: 1, agentId: AGENT, tunnelId: TUNNEL, tunnelName: 'Seed Hosting fast-test', address: ADDRESS, port: 25565 };
+  const record = { version: 1, agentId: AGENT, tunnelId: TUNNEL, tunnelName: 'SeedHost fast-test', address: ADDRESS, port: 25565 };
   const t0 = performance.now();
   await ga.startHosting(record, KEY, 25565, null);
   const elapsed = performance.now() - t0;

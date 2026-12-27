@@ -113,7 +113,7 @@ export function effectiveServerPort(text: string): number {
 export const NEW_SERVER_DEFAULTS: ServerPropertyPatch = { 'white-list': 'false', 'enforce-whitelist': 'false' };
 
 /**
- * server.properties for a world Seed Hosting just created (or imported without a file of its own): the new-world
+ * server.properties for a world SeedHost just created (or imported without a file of its own): the new-world
  * defaults fill in only keys the file does not set yet (a modpack's own choice is kept), then `choices` (port,
  * difficulty, Hardcore from the setup guide) are written as given.
  */

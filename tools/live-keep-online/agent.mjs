@@ -1,5 +1,5 @@
 // Live "keep this group online" check. One JSON command per stdin line; replies {id, ok, value|error} on stdout.
-// Runs on both PCs from the SAME build. Each "pc" is a full Seed Hosting core (app + group helpers + keep-online
+// Runs on both PCs from the SAME build. Each "pc" is a full SeedHost core (app + group helpers + keep-online
 // service) in a throwaway scratch profile. Synthetic server processes only (NOT Minecraft); playit is faked (no agent
 // is created on anyone's account). Helpers listen on 127.0.0.1:0 so the other machine can ONLY reach them through
 // the live account directory's encrypted rendezvous.
@@ -87,7 +87,7 @@ const handlers = {
     const enabled = new Map();
     const publicAddress = { agentApproved: async () => true, enableGroupGateway: async (fp, port) => { enabled.set(fp, port); return {}; },
       groupGatewayStatus: (fp) => enabled.has(fp) ? { state: 'reserved', address: 'fake-group-address.example (fake playit, no agent)', detail: 'ready' } : { state: 'off', address: null, detail: 'off' } };
-    const service = new KeepOnlineService({ app, helpers, publicAddress, vault, javaProblem: async () => java ? null : 'Seed Hosting found no Java runtime here.', log: (line) => logLines.push(`${name}: ${line}`) });
+    const service = new KeepOnlineService({ app, helpers, publicAddress, vault, javaProblem: async () => java ? null : 'SeedHost found no Java runtime here.', log: (line) => logLines.push(`${name}: ${line}`) });
     pcs.set(name, { app, helpers, service, enabled, dir, name });
     await service.restore(); service.start(3000);
     return { fingerprint: app.identity.fingerprint };

@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/seed-hosting-lockup-dark.png">
-    <img src="docs/images/seed-hosting-lockup-light.png" alt="Seed Hosting" width="360">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/seedhost-lockup-dark.png">
+    <img src="docs/images/seedhost-lockup-light.png" alt="SeedHost" width="320">
   </picture>
 </p>
 
@@ -28,7 +28,7 @@
 
 > **Current release: 1.1.7** — unsigned portable builds for Windows x64 and Linux x64. Backs up worlds while you play and lets friends host without setting up Java. Keep independent backups of worlds you care about.
 >
-> The app is called **Seed Hosting**. The repository, package, CLI, IPC channel and profile directory use the `seedhost` name.
+> The app is called **SeedHost**. The repository, package, CLI, IPC channel and profile directory use the `seedhost` name.
 
 ---
 
@@ -79,7 +79,7 @@ scoop install seedhost
 
 - Builds are unsigned. If Windows shows a SmartScreen warning, choose **More info → Run anyway**.
 - Linux builds need a desktop keyring such as GNOME Keyring and never fall back to plaintext key storage.
-- Ubuntu 23.10 and newer block the sandbox of downloaded apps. If Seed Hosting doesn't open, run `sudo ./seedhost-launch.sh --allow-sandbox` once in its folder.
+- Ubuntu 23.10 and newer block the sandbox of downloaded apps. If SeedHost doesn't open, run `sudo ./seedhost-launch.sh --allow-sandbox` once in its folder.
 - Packaged builds update in-app from **Settings → App → Updates** after checking `SHA256SUMS.txt`.
 - Other manifests (winget, Scoop, AUR), checksums and signing plans live in [`packaging/README.md`](packaging/README.md) and [`docs/code-signing.md`](docs/code-signing.md).
 
@@ -104,7 +104,7 @@ npm start -- --profile-root=/tmp/seedhost-dev
 
 - Always pass `--profile-root=<absolute path>` while developing so a live profile is never touched. On Windows Git Bash, use `command node` if the `node` wrapper reports `stdin is not a tty`.
 - `npm run typecheck`, `npm test`, `npm run package:windows`, `npm run package:linux` and the desktop QA scripts are listed in [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- On Linux, `npm run install:linux` adds Seed Hosting to your app menu and rebuilds automatically when sources change.
+- On Linux, `npm run install:linux` adds SeedHost to your app menu and rebuilds automatically when sources change.
 
 ## Project layout
 
@@ -128,7 +128,7 @@ New to the codebase? Start with **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**
 
 | | |
 | --- | --- |
-| **Using Seed Hosting** | [Setup guide](docs/onboarding.md) · [Always-on device](docs/always-on.md) · [Hosting groups & relay](docs/relay.md) · [Public addresses](docs/playit.md) · [Bedrock cross-play](docs/bedrock.md) · [Mods](docs/mod-browser.md) · [Accounts & friends](docs/accounts.md) |
+| **Using SeedHost** | [Setup guide](docs/onboarding.md) · [Always-on device](docs/always-on.md) · [Hosting groups & relay](docs/relay.md) · [Public addresses](docs/playit.md) · [Bedrock cross-play](docs/bedrock.md) · [Mods](docs/mod-browser.md) · [Accounts & friends](docs/accounts.md) |
 | **Architecture & internals** | [Architecture](docs/ARCHITECTURE.md) · [Ownership durability](docs/ownership-durability.md) · [Snapshots](docs/snapshot-implementation.md) · [Transfers](docs/transfers.md) · [Pinned TLS](docs/transport-implementation.md) · [Game gateway](docs/game-gateway.md) · [Process launcher](docs/launcher-implementation.md) · [Renderer](docs/renderer.md) · [Application safety](docs/application-safety.md) |
 | **Project** | [Contributing](CONTRIBUTING.md) · [UI/UX handoff](docs/UI-UX-HANDOFF.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md) · [1.0 release notes](docs/release-notes-1.0.md) |
 | **Packaging** | [Manifests, checksums & signing](packaging/README.md) · [Code-signing policy](docs/code-signing.md) |
@@ -137,7 +137,7 @@ New to the codebase? Start with **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**
 
 - **Fail closed on ownership.** Handing off a world fences the source device first. A network error or missing acknowledgment keeps it fenced until you retry the same offer — never copy, delete or reinitialize `ownership.sqlite` to unblock hosting.
 - **Your originals stay untouched.** Importing copies a stopped server into a managed folder. Deleting a server never touches your imported folder, other worlds or external tunnels.
-- **Local first and locked down.** The renderer has no Node access and talks only through sender-validated IPC. Private identities and service credentials are encrypted with the OS keystore. Direct listeners default to `127.0.0.1`, and Seed Hosting never edits your router, firewall or startup services; the opt-in **Start at login** switch only adds its own OS login item.
+- **Local first and locked down.** The renderer has no Node access and talks only through sender-validated IPC. Private identities and service credentials are encrypted with the OS keystore. Direct listeners default to `127.0.0.1`, and SeedHost never edits your router, firewall or startup services; the opt-in **Start at login** switch only adds its own OS login item.
 - **Verify with care.** Automated checks cover core logic, SQLite durability, pinned-TLS transfers, relay park/claim, Modrinth installs and disposable Vanilla/Fabric servers. They do not prove arbitrary modpack compatibility, authenticated gameplay, cross-household reachability or power-loss durability. Builds are unsigned; back up worlds you care about and only run server JARs and mods you trust.
 
 ## Contributing
@@ -150,4 +150,4 @@ Report security vulnerabilities privately through [`SECURITY.md`](SECURITY.md).
 
 Source code is licensed under the **[MIT License](LICENSE)**. Bundled dependencies and downloaded Minecraft, mod and agent artifacts keep their own licenses.
 
-Seed Hosting is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.
+SeedHost is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.

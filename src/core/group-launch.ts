@@ -55,7 +55,7 @@ export function defaultServerMemoryMiB(server: Pick<DetectedServer, 'loader' | '
 }
 
 export interface GroupLaunchDeps {
-  /** Where Seed Hosting keeps the Java it installs. */
+  /** Where SeedHost keeps the Java it installs. */
   runtimeRoot: string;
   javaForRelease: (gameVersion: string, runtimeRoot: string) => Promise<JavaRuntime>;
   probe: (executable: string) => Promise<JavaRuntime>;
@@ -74,7 +74,7 @@ export async function resolveGroupLaunch<T extends { executable: string; args: r
   if (!java && known) java = await deps.javaForRelease(known, deps.runtimeRoot);
   if (!java) {
     const found = await deps.discover(deps.runtimeRoot);
-    if (found.length !== 1) throw new Error('Seed Hosting can’t tell which Minecraft version this world runs, so it can’t pick a Java for it. Choose one in this server’s settings, then press Start again.');
+    if (found.length !== 1) throw new Error('SeedHost can’t tell which Minecraft version this world runs, so it can’t pick a Java for it. Choose one in this server’s settings, then press Start again.');
     java = found[0]!;
   }
   if (!args.some(arg => /^-Xmx\d+[MG]$/i.test(arg))) {

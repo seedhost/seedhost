@@ -48,7 +48,7 @@ test('a world that was saved and stopped always lets the app close, even if an a
 
 test('a window that stops for good leaves a running server on, and comes back when asked', async () => {
   const d = desktop({ running: true });
-  await d.windowLost('Seed Hosting window stopped', 'The interface stopped unexpectedly.'); await settle();
+  await d.windowLost('SeedHost window stopped', 'The interface stopped unexpectedly.'); await settle();
   assert.equal(d.log.includes('exit'), false, 'players stay online'); assert.equal(d.log.includes('save and stop'), false);
   assert.match(d.log.find(line => line.startsWith('message: ')), /server keeps running/);
   d.show(); assert.ok(d.log.includes('reload'), 'opening the app loads the window again');
@@ -56,7 +56,7 @@ test('a window that stops for good leaves a running server on, and comes back wh
 });
 
 test('with nothing running, a lost window closes the app the ordinary way', async () => {
-  const d = desktop(); await d.windowLost('Seed Hosting window stopped', 'The interface stopped unexpectedly.');
+  const d = desktop(); await d.windowLost('SeedHost window stopped', 'The interface stopped unexpectedly.');
   assert.ok(d.log.indexOf('save and stop') >= 0 && d.log.indexOf('save and stop') < d.log.indexOf('exit'), d.log.join(', '));
 });
 

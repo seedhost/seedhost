@@ -136,9 +136,9 @@ test('a problem shows Try again; an address the owner\'s PC must share says so, 
   assert.match(await text('#keep-online-status'), /took too long/);
   assert.equal(await page.locator('#keep-online-status').getAttribute('data-tone'), 'problem');
   assert.equal(await page.locator('#header-address-bubble').getAttribute('data-state'), 'problem');
-  await start({ ...base, ...here, addressState: 'off', addressDetail: 'Open Seed Hosting on Angel’s PC once to bring the group’s address here.', addressPhase: 'needs-setup', addressAction: 'owner', addressSource: 'group' });
+  await start({ ...base, ...here, addressState: 'off', addressDetail: 'Open SeedHost on Angel’s PC once to bring the group’s address here.', addressPhase: 'needs-setup', addressAction: 'owner', addressSource: 'group' });
   await openGroupPage();
-  assert.match(await text('#keep-online-status'), /Open Seed Hosting on Angel’s PC once/);
+  assert.match(await text('#keep-online-status'), /Open SeedHost on Angel’s PC once/);
   assert.equal(await page.locator('#keep-online-address-setup').isVisible(), false);
 });
 

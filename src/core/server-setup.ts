@@ -64,7 +64,7 @@ class OfficialHttpError extends Error {
 }
 /** Releases Mojang lists but never published a server for. */
 const RELEASES_WITHOUT_SERVER = new Set(['1.0', '1.1', '1.2.1', '1.2.2', '1.2.3', '1.2.4']);
-/** Java probes: a runtime Seed Hosting installed or the person picked may be scanned by antivirus on its first run. */
+/** Java probes: a runtime SeedHost installed or the person picked may be scanned by antivirus on its first run. */
 const TRUSTED_PROBE_MS = 30_000;
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid official metadata object');
@@ -91,7 +91,7 @@ function validateCreateInput(input: CreateServerInput): void {
   if (Object.keys(input).sort().join(',') !== 'eulaAccepted,gameVersion,javaExecutable,loader,memoryMiB,name' ||
       typeof input.name !== 'string' || !input.name.trim() || input.name.length > 100 || /[\x00-\x1f\x7f<>:"/\\|?*]/.test(input.name) || /[ .]$/.test(input.name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(input.name) ||
       !versionId(input.gameVersion) || !isServerLoader(input.loader) || !Number.isInteger(input.memoryMiB) || input.memoryMiB < 256 || input.memoryMiB > 1048576 || typeof input.eulaAccepted !== 'boolean') throw new Error('Invalid new-server input');
-  // An empty Java choice means "automatic": Seed Hosting finds or installs a matching official runtime.
+  // An empty Java choice means "automatic": SeedHost finds or installs a matching official runtime.
   if (input.javaExecutable !== '') validateJavaExecutable(input.javaExecutable);
 }
 
@@ -313,7 +313,7 @@ export class ServerSetupClient {
       throw error;
     }
   }
-  /** Official releases, plus (`withTests`) the snapshots, pre-releases and release candidates Seed Hosting can name. */
+  /** Official releases, plus (`withTests`) the snapshots, pre-releases and release candidates SeedHost can name. */
   private async releases(operation?: AbortSignal, withTests = false): Promise<{ latest: string; versions: Release[] }> {
     const manifest = object(JSON.parse((await this.bytes(this.origin + '/mc/game/version_manifest_v2.json', ['piston-meta.mojang.com'], this.maxMetadataBytes, operation)).toString('utf8')));
     const latest = object(manifest.latest).release;
@@ -342,7 +342,7 @@ export class ServerSetupClient {
   }
   /**
    * The Minecraft versions a server of this type can be switched to, newest first: what the loader publishes, limited
-   * to versions Mojang lists (Seed Hosting reads the Java requirement from there). `test` marks snapshots,
+   * to versions Mojang lists (SeedHost reads the Java requirement from there). `test` marks snapshots,
    * pre-releases, release candidates and loader builds that are only published as betas.
    */
   async listLoaderVersions(loader: ServerLoader): Promise<Array<{ id: string; test: boolean }>> {
@@ -678,7 +678,7 @@ export class ServerSetupClient {
     input = { ...input }; // Consent and selected runtime/version cannot change while downloads await.
     const runtimeRoot = options?.runtimeRoot;
     if (runtimeRoot !== undefined && (typeof runtimeRoot !== 'string' || !path.isAbsolute(runtimeRoot) || /[\0\r\n]/.test(runtimeRoot) || runtimeRoot.length > 4096)) throw new Error('Invalid trusted Java runtime folder');
-    if (!input.javaExecutable && !runtimeRoot) throw new Error('Choose a Java runtime, or let Seed Hosting set up Java automatically');
+    if (!input.javaExecutable && !runtimeRoot) throw new Error('Choose a Java runtime, or let SeedHost set up Java automatically');
     const operation = AbortSignal.timeout(this.operationTimeoutMs);
     if (typeof stagingParent !== 'string' || !path.isAbsolute(stagingParent) || /[\0\r\n]/.test(stagingParent) || stagingParent.length > 4096) throw new Error('Invalid trusted staging parent');
     const stage = await lstat(stagingParent).catch(() => null);
@@ -770,7 +770,7 @@ export class ServerSetupClient {
   /**
    * Java for an existing (imported) server: Mojang's own requirement for `gameVersion`, found on this PC or installed
    * from the official runtimes like a new server's. Without the official metadata (offline, or a version Mojang
-   * doesn't list) the built-in table decides, and only Java already on this PC or installed by Seed Hosting is used.
+   * doesn't list) the built-in table decides, and only Java already on this PC or installed by SeedHost is used.
    */
   async javaForRelease(gameVersion: string, runtimeRoot: string): Promise<JavaRuntime> {
     if (!versionId(gameVersion)) throw new Error('Invalid Minecraft version');

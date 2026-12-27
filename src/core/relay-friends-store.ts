@@ -168,7 +168,7 @@ export async function withRelayLock<T>(root: string, work: () => Promise<T>): Pr
       const contention = code === 'EEXIST' || (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(code ?? ''));
       if (!contention) throw error;
       if (code === 'EEXIST' && !checked) { checked = true; if (await lockAbandoned(lock)) { await clearAbandonedLock(lock); continue; } }
-      if (Date.now() >= deadline) throw new Error('This group’s settings are locked by another Seed Hosting on this PC. Close it, or restart this PC, then try again.');
+      if (Date.now() >= deadline) throw new Error('This group’s settings are locked by another SeedHost on this PC. Close it, or restart this PC, then try again.');
       await delay(15);
     }
   }

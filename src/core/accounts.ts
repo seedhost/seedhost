@@ -206,7 +206,7 @@ export class AccountService {
       CREATE TABLE IF NOT EXISTS retired_names(username TEXT PRIMARY KEY, id TEXT NOT NULL, retired INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS retired_names_id ON retired_names(id);
       INSERT OR IGNORE INTO account_ids(username,id) SELECT username,lower(hex(randomblob(16))) FROM accounts;`);
-    // The Seed Hosting version each signed-in PC reports (NULL: an app that never reports, so older than 0.8.2), and the
+    // The SeedHost version each signed-in PC reports (NULL: an app that never reports, so older than 0.8.2), and the
     // sender's version on each hosting invitation. Added in place to databases from earlier directories.
     for (const table of ['sessions', 'requests']) {
       const columns = this.stmt(`PRAGMA table_info(${table})`).all().map(c => c.name);
@@ -675,7 +675,7 @@ export class AccountService {
     }
     if(op==='me') {if(Object.keys(p).join(',')!=='token')throw new Error('Invalid account request');return {username};}
     if(op==='client-version') {
-      // Which Seed Hosting this signed-in PC runs, so a friend inviting it (or invited by it) can be told it is too old.
+      // Which SeedHost this signed-in PC runs, so a friend inviting it (or invited by it) can be told it is too old.
       if(Object.keys(p).sort().join(',')!=='token,version'||!validAppVersion(p.version))throw new Error('Invalid account request');
       this.stmt('UPDATE sessions SET version=? WHERE digest=? AND fingerprint=?').run(p.version,digest(p.token as string),fp);
       return {version:p.version};
@@ -691,7 +691,7 @@ export class AccountService {
       const devices:string[]=[],versions:(string|null)[]=[];
       for(const r of rows)if(!devices.includes(r.fingerprint as string)){devices.push(r.fingerprint as string);versions.push(validAppVersion(r.version)?r.version:null);}
       if(!devices.length)throw new Error('That username is not available; ask your friend to sign in');
-      // versions[i] is the Seed Hosting version devices[i] reported, or null when that PC's app never reports one.
+      // versions[i] is the SeedHost version devices[i] reported, or null when that PC's app never reports one.
       return {username:recipient,devices,versions};
     }
     const now=Date.now();

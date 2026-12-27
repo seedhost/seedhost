@@ -46,7 +46,7 @@ test('a server folder becomes a ready-to-start world with the chosen name, and t
   assert.equal(state.server.profile.executable, f.java, 'Java is set up, no runtime step left');
   assert.deepEqual(state.server.profile.args.slice(-3), ['-jar', 'server.jar', 'nogui']);
   assert.ok(state.server.profile.args.some(arg => /^-Xmx\d+M$/.test(arg)), 'memory is set');
-  assert.notEqual(path.resolve(state.server.serverDir), path.resolve(source), 'Seed Hosting works on its own copy');
+  assert.notEqual(path.resolve(state.server.serverDir), path.resolve(source), 'SeedHost works on its own copy');
   assert.match(await readFile(path.join(state.server.serverDir, 'eula.txt'), 'utf8'), /eula=true/, 'EULA accepted in the copy');
   assert.equal(await readFile(path.join(source, 'eula.txt'), 'utf8'), 'eula=false\n', 'the user’s folder is never changed');
   assert.deepEqual(await readFile(path.join(state.server.serverDir, 'world', 'region', 'r.0.0.mca')), Buffer.alloc(4096, 1));

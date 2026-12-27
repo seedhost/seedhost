@@ -317,7 +317,7 @@ export interface RelayIdleRelease {
   releaseAfterMs: number;
   observed: 'none' | 'starting' | 'cancelled' | 'hosting' | 'stopped' | null;
 }
-/** Thrown when the always-on PC runs a Seed Hosting too old to know a newer request. */
+/** Thrown when the always-on PC runs a SeedHost too old to know a newer request. */
 export class RelayTooOld extends Error {}
 
 /**
@@ -329,7 +329,7 @@ export async function relayReleaseIdle(identity: PeerIdentity, relay: RelayPeer)
   // Serialized with park/claim on the relay, like stuck-host recovery.
   try { reply = await friendRequest(identity, relay, relayRequest('release-idle'), 60000); }
   catch (error) {
-    if (/Unsupported relay request/.test(String((error as Error)?.message ?? error))) throw new RelayTooOld('The group’s always-on PC runs an older Seed Hosting.', { cause: error });
+    if (/Unsupported relay request/.test(String((error as Error)?.message ?? error))) throw new RelayTooOld('The group’s always-on PC runs an older SeedHost.', { cause: error });
     throw error;
   }
   const ms = (value: unknown): number | null => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
@@ -683,7 +683,7 @@ export async function relayHostConsoleCommand(identity: PeerIdentity, relay: Rel
   } catch (error) {
     if (/Unsupported relay request/.test((error as Error)?.message ?? '')) {
       olderConsoleRelays.set(relay.fingerprint, Date.now());
-      throw new Error('This group’s always-on PC is running an older Seed Hosting that doesn’t support shared console commands yet.');
+      throw new Error('This group’s always-on PC is running an older SeedHost that doesn’t support shared console commands yet.');
     }
     throw error;
   }

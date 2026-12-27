@@ -265,7 +265,7 @@ function diagnoseFabricResolution(text: string, description: string | null, exce
     const ordered = [...loader].sort((a, b) => Number(plainWanted(b.wanted) === needed) - Number(plainWanted(a.wanted) === needed));
     const mods = names(ordered);
     return make('mod-conflict', `${listNames(mods)} ${verb(mods, 'needs', 'need')} a newer Fabric Loader (${needed}); this server has ${loader[0]!.present}`,
-      `Press Start again so Seed Hosting can update Fabric Loader by itself, or remove ${listNames(mods)} in the Mods tab.`, mods);
+      `Press Start again so SeedHost can update Fabric Loader by itself, or remove ${listNames(mods)} in the Mods tab.`, mods);
   }
   const minecraft = of(line => line.kind === 'wrong' && line.depId === 'minecraft');
   if (minecraft.length) {

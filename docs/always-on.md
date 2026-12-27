@@ -5,7 +5,7 @@ This replaces the pairing-code "always-on PC" and the group's extra playit agent
 
 ## Words used here
 
-- **Group home**: the PC whose Seed Hosting runs the group's authority. The authority is the group's own TLS
+- **Group home**: the PC whose SeedHost runs the group's authority. The authority is the group's own TLS
   identity (the fingerprint every member pins), its member list, its ownership ledger and the world revisions
   stored between hosts. Today the home is the PC that created the group (the owner's PC). Members reach it directly
   (LAN/Tailscale) or through the account directory's encrypted rendezvous, which routes by the group fingerprint and
@@ -29,7 +29,7 @@ home (it is never left on the last host's PC), so "the world stays with the last
 nothing about the off state changes in this build.
 
 The setting is stored in the group's own `relay.json` as `alwaysOn: { mode, device, since }` where `device` is the
-Seed Hosting device on the home PC. Members read it through the `status`/`friends` answers (`alwaysOn` field).
+SeedHost device on the home PC. Members read it through the `status`/`friends` answers (`alwaysOn` field).
 
 ## Who may turn it on, and where
 
@@ -148,7 +148,7 @@ direct address in the next `status` answer (`route`), and remember it.
 
 ## Mode B: the always-on PC runs the world
 
-- Before saving mode B the home checks that it can run the world: an approved Java runtime (Seed Hosting's managed
+- Before saving mode B the home checks that it can run the world: an approved Java runtime (SeedHost's managed
   runtime or one chosen in the world's settings). If none, it says exactly that ("Address + server needs Java on this
   PC: …") and keeps the previous mode.
 - Whenever the world rests on the home and nobody is starting or hosting it, the home starts it itself, a few seconds
@@ -163,7 +163,7 @@ direct address in the next `status` answer (`route`), and remember it.
 ## Members on older versions
 
 Groups need every PC on 0.9.0 or newer (`GROUP_MIN_VERSION`): an 0.8.2 member hosting would not open its tunnels to
-the address, so friends would see "nobody is hosting" while it hosts. The usual "update Seed Hosting" refusal covers
+the address, so friends would see "nobody is hosting" while it hosts. The usual "update SeedHost" refusal covers
 it.
 
 ## Migration from 0.8.2
@@ -184,7 +184,7 @@ the world without downloading or re-copying it (the claimed revision is the copy
 
 ## Live proof (this PC and the Omarchy mini PC, through the live account directory)
 
-`tools/live-keep-online/` drives two full Seed Hosting cores (app + group helpers + keep-online service), one per
+`tools/live-keep-online/` drives two full SeedHost cores (app + group helpers + keep-online service), one per
 machine, from the same build. The group's helper advertises an unroutable address, so every connection between the
 machines goes through the live directory's encrypted rendezvous, and this PC reaches the directory over the public
 internet. Synthetic server processes (NOT Minecraft) and a 16 MB random world. The group address is the always-on PC's
@@ -201,7 +201,7 @@ Checked in one run (22 checks; two consecutive full passes after the fixes below
 - Address + server: the mini PC runs the world with pugsy's edits and the address reaches it; pugsy presses Start and
   hosting moves to pugsy with the mini PC's latest world, the mini PC stops its copy, the address follows; pugsy stops
   and the mini PC runs it again; once more straight away.
-- Back to Address + hand-offs stops the world the mini PC ran by itself. With Seed Hosting closed on the mini PC,
+- Back to Address + hand-offs stops the world the mini PC ran by itself. With SeedHost closed on the mini PC,
   pugsy's Start says the group's PC is offline; reopened, pugsy starts with the latest world, still kept online by the
   mini PC.
 

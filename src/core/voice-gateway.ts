@@ -166,7 +166,7 @@ export async function relayVoiceAddress(identity: PeerIdentity, relay: RelayEndp
     await writeFrame(socket, relayRequest('voice-address'));
     const reply = await readFrame(socket, 4096, 15000);
     if (reply?.type === 'error') {
-      if (/Unsupported relay request/.test(String(reply.message))) throw new RelayTooOld('Voice chat needs a newer Seed Hosting on the PC that keeps the group online. Update it there.');
+      if (/Unsupported relay request/.test(String(reply.message))) throw new RelayTooOld('Voice chat needs a newer SeedHost on the PC that keeps the group online. Update it there.');
       throw new Error(`Relay refused: ${String(reply.message).slice(0, 512)}`);
     }
     const endpoint = reply?.endpoint ?? null;

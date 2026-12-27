@@ -26,7 +26,7 @@ version, turning the switch on is refused with *Geyser doesn’t support Minecra
   (project `wKkoqHrH`, version numbers like `2.12.2-b1327`, which name the GeyserMC version and build). The download
   API itself does not say which Minecraft versions a build supports. The bytes still come from GeyserMC's API.
 - **Floodgate for Fabric and NeoForge** is published by GeyserMC only on Modrinth (project `bWrNNfkb`,
-  "Floodgate-Modded"), not on the download API. It is installed through Seed Hosting's normal verified Modrinth
+  "Floodgate-Modded"), not on the download API. It is installed through SeedHost's normal verified Modrinth
   installer (SHA-512 from Modrinth's metadata), like any other mod. Fabric API (`P7dR8mSH`) is added the same way
   when Geyser-Fabric needs it and the server does not have it yet.
 
@@ -37,7 +37,7 @@ added are removed again.
 
 - Floodgate lets Bedrock players join **without a Java account**. Minecraft's `online-mode` stays **on**; Java
   players still need a real Java account, and the whitelist works as before.
-- Seed Hosting records what it installed in `seedhost-bedrock.json` inside the server folder. That file travels with
+- SeedHost records what it installed in `seedhost-bedrock.json` inside the server folder. That file travels with
   the world (backups, handoffs and a hosting group's shared world), so the switch is part of the world.
 - **Turning it off** removes Geyser, Floodgate and the folders they created on first start
   (`plugins/Geyser-Spigot`, `plugins/floodgate`, `config/Geyser-Fabric`, `config/Geyser-NeoForge`,

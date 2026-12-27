@@ -154,7 +154,7 @@ test('a failed copy to another drive has stopped writing by the time it is clean
   assert.equal(late, 0, 'nothing was still being copied after the failure was reported');
 });
 
-test('choosing an archive Seed Hosting cannot open says so instead of importing the folder around it', async t => {
+test('choosing an archive SeedHost cannot open says so instead of importing the folder around it', async t => {
   const f = await setup(t), downloads = await f.source('Downloads');
   for (const name of ['backup.tar.gz', 'backup.7z', 'backup.rar', 'backup.tgz']) {
     await writeFile(path.join(downloads, name), 'x');

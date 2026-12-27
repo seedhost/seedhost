@@ -1,6 +1,6 @@
 # Local accounts and username invitations
 
-Seed Hosting can use a shared account directory on an always-on PC. Usernames are unique **within that directory**, not globally. Friends must use the same configured directory and be able to reach both it and the group's relay. This can be a home LAN, a private network, or an administrator-configured public pinned-TLS connection. Public group access does not require Tailscale on the friend's PC. No world-storage subscription is required.
+SeedHost can use a shared account directory on an always-on PC. Usernames are unique **within that directory**, not globally. Friends must use the same configured directory and be able to reach both it and the group's relay. This can be a home LAN, a private network, or an administrator-configured public pinned-TLS connection. Public group access does not require Tailscale on the friend's PC. No world-storage subscription is required.
 
 **Ordinary installations use `accounts.seedhost.org:443` for accounts.** This is the SeedHost TLS protocol, not a website. The app pins the original directory certificate, so moving the directory does not require new accounts. Local hosting, backups and playit.gg addresses still work offline. Versions 0.9.8 through 1.0.0 did not bundle an endpoint. If an existing profile explicitly points to the former server, back up that setting and switch the host and port, keeping the original fingerprint.
 
@@ -48,7 +48,7 @@ A local directory needs its PC left on. A DHCP address change needs the service 
 
 ## Public group access without changing Playit
 
-An administrator can use Tailscale Funnel **raw TCP forwarding**, not TLS termination: public port 10000 forwards to the account directory and public port 8443 to the group's relay. Advertise the Funnel DNS hostname and those public ports. Seed Hosting sends DNS SNI for ingress routing while retaining end-to-end TLS, raw-certificate pins, device-bound account sessions and recipient-bound group enrollment. Never replace the pinned certificate with the ingress certificate or bypass the pin check.
+An administrator can use Tailscale Funnel **raw TCP forwarding**, not TLS termination: public port 10000 forwards to the account directory and public port 8443 to the group's relay. Advertise the Funnel DNS hostname and those public ports. SeedHost sends DNS SNI for ingress routing while retaining end-to-end TLS, raw-certificate pins, device-bound account sessions and recipient-bound group enrollment. Never replace the pinned certificate with the ingress certificate or bypass the pin check.
 
 Both hosts use the same updated, deliberately configured app. The owner signs in and enters the friend's username in Friends; the friend signs in and accepts. The existing Playit Minecraft hostname and agent remain separate and unchanged. Hosts take turns: stop and hand off, then the other member takes over hosting. The dedicated always-on PC stores parked world revisions on its own disk; neither the account directory nor Funnel stores the world. Leave that PC running. New LAN-only groups do not automatically become public simply because their account directory is public.
 

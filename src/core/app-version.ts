@@ -1,4 +1,4 @@
-/** Seed Hosting app versions, as reported to the account directory ("0.8.2-alpha", "0.9.0-test.1", "1.2.3-alpha"). */
+/** SeedHost app versions, as reported to the account directory ("0.8.2-alpha", "0.9.0-test.1", "1.2.3-alpha"). */
 const VERSION = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-[0-9A-Za-z.]{1,20})?$/;
 
 /** The first version every PC in a hosting group needs: it reports its version, joins across networks, and opens its

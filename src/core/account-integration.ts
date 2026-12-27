@@ -46,7 +46,7 @@ export class AccountIntegration {
   private versionReported?:string;
   constructor(private root:string,private readonly identity:PeerIdentity,private vault:Vault,private app:SeedHostApplication,endpoint?:AccountEndpoint,
     private readonly options:{appVersion?:string;platform?:string}={}){if(endpoint)this.client=new AccountClient(identity,endpoint);}
-  /** Best effort: tell the directory which Seed Hosting this PC runs. Directories before 0.9 answer "Unsupported account
+  /** Best effort: tell the directory which SeedHost this PC runs. Directories before 0.9 answer "Unsupported account
    *  operation"; that, offline and every other failure is ignored (it is retried on the next sign-in or start). */
   private async reportVersion(s:Session):Promise<void>{
     if(!this.client||!validAppVersion(this.options.appVersion)||this.versionReported===s.token)return;
@@ -261,7 +261,7 @@ export class AccountIntegration {
     this.support={supported:features.includes('profiles'),features,at:Date.now()};
     return features;
   }
-  /** Which friends have Seed Hosting open right now. A directory without online status is asked nothing. */
+  /** Which friends have SeedHost open right now. A directory without online status is asked nothing. */
   async socialPresence():Promise<{supported:boolean;online:string[]}>{
     if(!(await this.directoryFeatures()).includes('presence'))return {supported:false,online:[]};
     const reply=await this.call('friend-presence');this.socialObject(reply,'online');
@@ -415,8 +415,8 @@ export class AccountIntegration {
     if(!Array.isArray(inbox.ids)||!delivered.some(id=>inbox.ids.includes(id)))throw new Error('Invitation delivery could not be verified');
     const name='@'+found.username;
     const versionWarning=!versionKnown||!tooOldForGroups(friendVersion)?null
-      :(friendVersion?`${name} has Seed Hosting ${friendVersion}, which is older than ${GROUP_MIN_LABEL}.`:`${name}’s Seed Hosting is older than ${GROUP_MIN_LABEL}.`)
-        +` Older versions may not be able to accept your invitation or host with your group. Ask them to update Seed Hosting (Settings → App → Updates), then accept.`;
+      :(friendVersion?`${name} has SeedHost ${friendVersion}, which is older than ${GROUP_MIN_LABEL}.`:`${name}’s SeedHost is older than ${GROUP_MIN_LABEL}.`)
+        +` Older versions may not be able to accept your invitation or host with your group. Ask them to update SeedHost (Settings → App → Updates), then accept.`;
     return {username:found.username,group:group.fingerprint,friendVersion,versionWarning};
   });}
   private validateRequest(r:any){
@@ -426,7 +426,7 @@ export class AccountIntegration {
     const sent=r.expiresAt-USERNAME_INVITE_HOURS*HOUR;
     return {id:r.id,from:r.from,group:invite.relayName,expiresAt:r.expiresAt,sentAt:sent<=Date.now()+SENT_SKEW?sent:null,
       controlEndpoint:{host:invite.host,port:invite.port,privateRoute:inviteRoutes(invite).every(h=>isPrivateEndpointHost(h)),reachability:'unverified' as const,...(invite.alternateHost?{alternateHost:invite.alternateHost}:{})},
-      // The sender's Seed Hosting version, when the directory knows (null: too old to report one; absent: unknown).
+      // The sender's SeedHost version, when the directory knows (null: too old to report one; absent: unknown).
       ...('fromVersion' in r?{fromVersion:validAppVersion(r.fromVersion)?r.fromVersion as string:null}:{})};
   }
   async requests(){

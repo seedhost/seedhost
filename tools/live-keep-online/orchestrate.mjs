@@ -5,7 +5,7 @@
 //   AO_DIRECTORY="$(cat apps/desktop/public-account-service.json)" AO_FORCE_PUBLIC=<directory's public IP> AO_MINI_SSH=<user@mini-pc> \
 //   TMPDIR=<scratch> node tools/live-keep-online/orchestrate.mjs
 // after copying this build's dist/, tools/fake-java-server.mjs, package.json and agent.mjs to the mini PC's
-// ~/.cache/hermes-ao (app/ + agent.mjs, node_modules linked from its installed Seed Hosting). Paths below are this rig's.
+// ~/.cache/hermes-ao (app/ + agent.mjs, node_modules linked from its installed SeedHost). Paths below are this rig's.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 const DIRECTORY = process.env.AO_DIRECTORY;
@@ -110,7 +110,7 @@ try {
   await mini.call('set', { name: 'Mini PC', pin, mode: 'address' });
   const parked = await mini.call('waitState', { name: 'Mini PC', want: 'offline', ms: 60000 });
   check('back to Address + hand-offs: the mini PC stops running the world', parked.state === 'offline' && parked.digest === dFriend2, parked);
-  // ---- The always-on PC goes offline (Seed Hosting closed there), then comes back.
+  // ---- The always-on PC goes offline (SeedHost closed there), then comes back.
   await mini.call('closePc', { name: 'Mini PC' });
   const offline = await win.call('start', { name: 'pugsy', pin });
   check('always-on PC offline: Start says so clearly', !offline.started && /offline right now/i.test(offline.error), offline);

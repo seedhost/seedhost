@@ -1,4 +1,4 @@
-// Original Seed Hosting pixel art: heart-shaped soil block with two leaves, refined.
+// Original SeedHost pixel art: heart-shaped soil block with two leaves, refined.
 // Writes icon.png, icon-256.png, icon.ico (Windows, 16–256 px) and sprout.png (growth strip).
 // Run: node tools/generate-icon.mjs
 import { deflateSync } from 'node:zlib';
@@ -130,4 +130,4 @@ await writeFile(new URL('../apps/desktop/sprout.png', import.meta.url), strip);
 const large=render(256);
 for(const file of ['../apps/desktop/icon.png','../apps/desktop/icon-256.png'])await writeFile(new URL(file,import.meta.url),large);
 await writeFile(new URL('../apps/desktop/icon.ico', import.meta.url),ico([16,24,32,48,64].map(size=>[size,render(size)]).concat([[256,large]])));
-console.log('Generated Seed Hosting PNG app/tray/launcher icons and a 16–256 px Windows icon.');
+console.log('Generated SeedHost PNG app/tray/launcher icons and a 16–256 px Windows icon.');

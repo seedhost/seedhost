@@ -79,7 +79,7 @@ export async function enableExtra(serverDir: string, stagingRoot: string, client
     for (const side of sides) if (!records.some((entry) => entry.kind === side) && !(await listMods(serverDir, side, loader)).some((entry) => mod.file.test(entry.name))) missing.push(side);
     if (!missing.length) return;
     // Players must get the server's version. A copy nobody can name can't be matched, so nothing is guessed.
-    if (!records.length && missing.length < sides.length && mod.projectId !== FABRIC_API_PROJECT) throw new Error(`Seed Hosting can’t tell which version of ${mod.title} this server has, so it can’t add the same one everywhere. Check your internet connection, or remove that file in the Mods tab and try again. Nothing was changed.`);
+    if (!records.length && missing.length < sides.length && mod.projectId !== FABRIC_API_PROJECT) throw new Error(`SeedHost can’t tell which version of ${mod.title} this server has, so it can’t add the same one everywhere. Check your internet connection, or remove that file in the Mods tab and try again. Nothing was changed.`);
     let result;
     try { result = await installMod(serverDir, stagingRoot, client, { projectId: mod.projectId, targets: missing, ...(records[0] ? { versionId: records[0].source.versionId } : pinned ? { versionId: pinned } : {}) }); }
     catch (error) {

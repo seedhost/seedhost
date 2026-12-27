@@ -39,7 +39,7 @@ async function jars(directory: string): Promise<Array<{ name: string; size: numb
   return out;
 }
 
-/** The loader files Seed Hosting manages (its own Fabric launcher + its libraries), relative to the server. */
+/** The loader files SeedHost manages (its own Fabric launcher + its libraries), relative to the server. */
 async function loaderFiles(serverDir: string): Promise<string[]> {
   const classPath = await fabricLauncherClassPath(serverDir);
   return classPath ? [LAUNCHER, ...classPath] : [];
@@ -93,7 +93,7 @@ export async function readModSetManifest(dir: string): Promise<ModSetManifest | 
 
 /**
  * Put a captured set back exactly: the mods folders end up holding precisely the captured jars, and the mod list
- * and Seed Hosting's Fabric loader files are the captured ones. Other files (configs, worlds) are not touched.
+ * and SeedHost's Fabric loader files are the captured ones. Other files (configs, worlds) are not touched.
  */
 export async function restoreModSet(serverDir: string, from: string, loader: ModLoader | null): Promise<ModSetManifest> {
   const manifest = await readModSetManifest(from);

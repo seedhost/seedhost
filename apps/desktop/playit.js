@@ -46,7 +46,7 @@
   const GROUP_BUTTON_TEXT = 'Set up the group’s address…';
   const GROUP_AGAIN_TEXT = 'Set up the group’s address again…';
   const GROUP_GONE_TEXT = 'The group’s address stopped working: its playit agent or tunnel was deleted on playit.gg. The group owner can set it up again.';
-  const GROUP_WORKING_TEXT = 'A playit.gg window opened: sign in, then press Create agent. Seed Hosting finishes the rest by itself (about a minute) and says Done here.';
+  const GROUP_WORKING_TEXT = 'A playit.gg window opened: sign in, then press Create agent. SeedHost finishes the rest by itself (about a minute) and says Done here.';
   // Drawn from every state read (and again when renderer.js learns whether this PC owns the group), so the section
   // follows the open world straight away; it is hidden for a world that is not in a hosting group.
   async function showGroupAddress(given) {

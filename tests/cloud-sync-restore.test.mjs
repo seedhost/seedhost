@@ -89,7 +89,7 @@ test('a restored world keeps its name and is ready to start', async (t) => {
   assert.equal(server.name, 'Moss Island (restored)');
 });
 
-test('a backup Seed Hosting can’t set up by itself still comes back under its name', async (t) => {
+test('a backup SeedHost can’t set up by itself still comes back under its name', async (t) => {
   const f = await setup(t);
   const app = new SeedHostApplication(path.join(f.root, 'app'), await createIdentity());
   t.after(() => app.close());

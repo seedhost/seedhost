@@ -972,7 +972,7 @@
           );
           await refreshPremium();
         } else {
-          toast('Opened Stripe Checkout in your browser — Seed Hosting will unlock automatically once payment finishes.', 'info');
+          toast('Opened Stripe Checkout in your browser — SeedHost will unlock automatically once payment finishes.', 'info');
           startStripeSyncPoll(res?.sessionId || null);
         }
       });

@@ -526,7 +526,7 @@ export async function exportClientMrpack(
     game: 'minecraft',
     versionId: new Date().toISOString().slice(0, 10),
     name: `${options.serverName.slice(0, 64)} (Client Pack)`,
-    summary: `Exported by Seed Hosting for ${options.serverName}. Import directly in Modrinth App or Prism Launcher.`,
+    summary: `Exported by SeedHost for ${options.serverName}. Import directly in Modrinth App or Prism Launcher.`,
     files: indexFiles,
     dependencies,
   };

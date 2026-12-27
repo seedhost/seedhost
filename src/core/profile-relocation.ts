@@ -131,14 +131,14 @@ export async function planProfileMove(sourceRoot: string, targetPath: string, de
   const source = path.resolve(sourceRoot), target = path.resolve(targetPath), fallback = path.resolve(defaultRoot);
   if (!path.isAbsolute(targetPath)) throw new Error('Choose a full folder path.');
   if (target === path.parse(target).root) throw new Error('Choose a folder on the other drive, not the whole drive.');
-  if (target === source) throw new Error('Seed Hosting already stores its data there.');
-  if (within(target, source) || within(source, target)) throw new Error('Choose a folder outside the current Seed Hosting data folder.');
+  if (target === source) throw new Error('SeedHost already stores its data there.');
+  if (within(target, source) || within(source, target)) throw new Error('Choose a folder outside the current SeedHost data folder.');
   const sourceInfo = await lstat(source).catch(() => null);
-  if (!sourceInfo?.isDirectory()) throw new Error('The current Seed Hosting data folder could not be found.');
+  if (!sourceInfo?.isDirectory()) throw new Error('The current SeedHost data folder could not be found.');
   const pointer = dataLocationFile(fallback);
   const existing = await lstat(target).catch(() => null);
   if (existing) {
-    if (!existing.isDirectory()) throw new Error('Choose an empty folder for Seed Hosting data.');
+    if (!existing.isDirectory()) throw new Error('Choose an empty folder for SeedHost data.');
     const contents = await readdir(target);
     const meaningful = target === fallback ? contents.filter(name => path.resolve(target, name) !== pointer) : contents;
     if (meaningful.length) throw new Error('That folder already has files in it. Choose an empty folder so nothing is overwritten.');

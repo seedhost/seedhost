@@ -409,7 +409,7 @@ test('hosting invitations explain private routes and the directory fallback befo
   assert.match(text,/192\.168\.1\.50:8443/);
   assert.match(text,/private.*same network|same network.*private/i);
   assert.match(text,/SeedHost directory.*encrypted end to end/i);
-  assert.match(text,/Seed Hosting open.*Accept again/is);
+  assert.match(text,/SeedHost open.*Accept again/is);
   assert.doesNotMatch(text,/not reachable|has not been verified/i);
 });
 

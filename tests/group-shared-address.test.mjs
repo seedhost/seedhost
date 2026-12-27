@@ -807,7 +807,7 @@ test('playit unreachable while closing the group: the group still closes, and it
   assert.equal((await cleanupJobs(root)).length, 1, 'the removal is saved for later');
   assert.equal((await readFile(path.join(root, 'owner', 'playit-cleanup.json'), 'utf8')).includes(KEY), false, 'its key is stored encrypted');
   await owner.close();
-  // Seed Hosting opens again later, with playit reachable.
+  // SeedHost opens again later, with playit reachable.
   state.offline = false;
   const again = new SeedHostApplication(path.join(root, 'owner'), owner.identity, { groupAddress: ownerDeps });
   try {

@@ -150,9 +150,9 @@ test('Profile is a side sheet with Profile and Account jumps; signed in, Sign in
   for (const id of ['profile-username', 'profile-current-password', 'profile-save', 'account-signout']) assert.equal(await page.locator('#profile-account #' + id).isVisible(), true, id);
 });
 
-test('an invitation to a friend on an older Seed Hosting shows its warning as a warning', async () => {
+test('an invitation to a friend on an older SeedHost shows its warning as a warning', async () => {
   await reset({ accountFriends: [{ username: 'sam', since: 1720000000000 }],
-    responses: { accountSend: { value: { sent: true, username: 'sam', group: PIN, versionWarning: '@sam has Seed Hosting 0.7.0, which can’t host this group yet. Ask them to update.' } } } });
+    responses: { accountSend: { value: { sent: true, username: 'sam', group: PIN, versionWarning: '@sam has SeedHost 0.7.0, which can’t host this group yet. Ask them to update.' } } } });
   await withGroup();
   await signIn();
   await openGroupPage();

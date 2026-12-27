@@ -137,7 +137,7 @@ test('Files tab disables moving while running with a plain reason, and allows mo
   assert.match(await page.locator('#file-move-hint').textContent(), /this PC’s copy/i);
 });
 
-test('Move back to default asks first in the app’s own dialog, with Seed Hosting’s folder already chosen, before anything moves', async t => {
+test('Move back to default asks first in the app’s own dialog, with SeedHost’s folder already chosen, before anything moves', async t => {
   const custom = 'D:\\Games\\Seed Hosting servers\\bbbb';
   const store = 'D:\\Games\\Seed Hosting servers\\backups\\1234567890abcdef';
   const s = { ...server(), serverDir: custom, storeDir: store, location: { folder: custom, storeFolder: store, chosenFolder: 'D:\\Games', isDefault: false } };
@@ -260,7 +260,7 @@ test('Friends Start server on a pending shared world shows location dialog with 
   assert.deepEqual(startCall.payload, { fingerprint: PIN, locationToken: TOKEN_PICKED });
 });
 
-test('a shared world on Seed Hosting’s own folder is never blocked by the prompt: a tight drive only warns, and the download checks again', async t => {
+test('a shared world on SeedHost’s own folder is never blocked by the prompt: a tight drive only warns, and the download checks again', async t => {
   const page = await renderer(t, { ...appState(server()), account: { status: signedIn } });
   await page.evaluate(({ PIN }) => {
     const old = window.seedhost.call;

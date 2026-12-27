@@ -21,7 +21,7 @@ export interface FabricModNeed {
 }
 
 export interface InstalledFabricLoader {
-  /** `seedhost`: the launcher + `libraries/lib-N.jar` layout Seed Hosting writes (updatable in place). */
+  /** `seedhost`: the launcher + `libraries/lib-N.jar` layout SeedHost writes (updatable in place). */
   layout: 'seedhost' | 'other' | 'none';
   version: string | null;
 }
@@ -184,7 +184,7 @@ export async function readFabricModRequirements(serverDir: string): Promise<Fabr
 const LAUNCHER = 'fabric-server-launch.jar';
 const OUR_LIBRARY = /^libraries\/lib-\d{1,3}\.jar$/;
 
-/** The Class-Path of Seed Hosting's own Fabric launcher, or null when the server uses another layout. */
+/** The Class-Path of SeedHost's own Fabric launcher, or null when the server uses another layout. */
 export async function fabricLauncherClassPath(serverDir: string): Promise<string[] | null> {
   const file = path.join(serverDir, LAUNCHER);
   const st = await lstat(file).catch(() => null);

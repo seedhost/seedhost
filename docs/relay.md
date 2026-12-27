@@ -38,7 +38,7 @@ The relay keeps the last ten parked revisions (`--keep`) and never prunes the on
 
 ## Setup — one click (recommended)
 
-No Node.js, terminal or commands. Install Seed Hosting on the always-on PC too, then:
+No Node.js, terminal or commands. Install SeedHost on the always-on PC too, then:
 
 1. **On the always-on PC:** Setup guide → **Always-on PC** → **This PC stays on**. Approve the confirmation. Seed
    Hosting starts the relay and the shared player address inside the app and shows a pairing code such as
@@ -51,7 +51,7 @@ park-on-stop and turns on the shared player address. Players join the always-on 
 How the code stays safe: both PCs stretch the code with scrypt into a lookup id, a single-use invitation token and a
 MAC key. The always-on PC answers a lookup only with a MAC over its certificate fingerprint, so the gaming PC pins a
 certificate proven by the code — not whoever answered first. Codes expire after 30 minutes, work once, and a wrong code
-connects to nothing. Seed Hosting still never changes routers or firewalls: if Windows asks to allow Seed Hosting on
+connects to nothing. SeedHost still never changes routers or firewalls: if Windows asks to allow SeedHost on
 private networks, allow it. For PCs on different networks, put both on Tailscale; the always-on PC also shows its
 Tailscale address.
 
@@ -133,7 +133,7 @@ upgrade. RAM and the Java path are this PC's own launch settings and never leave
 
 Each change is a short checkout, so two members can never overwrite each other's work:
 
-1. Seed Hosting asks the always-on PC who has the world. If another PC is hosting it, starting it, or has it
+1. SeedHost asks the always-on PC who has the world. If another PC is hosting it, starting it, or has it
    checked out, the change is refused at once and nothing is touched: **"Sam is hosting right now — try again
    when they stop."** (or "Sam has the group's world right now — try again when they're done."). Edits are never
    queued behind a live host, because one holder at a time is what keeps the world safe.
@@ -145,7 +145,7 @@ Each change is a short checkout, so two members can never overwrite each other's
    interrupted Stop.
 4. An unreachable always-on PC refuses the change: an edit nobody else could see is not made.
 
-Seeing the latest changes needs no checkout. While a member looks at a group world it doesn't hold, Seed Hosting
+Seeing the latest changes needs no checkout. While a member looks at a group world it doesn't hold, SeedHost
 compares its copy with the group's newest revision and, when it is behind, downloads that revision as a plain copy
 (the relay's `fetch` operation: replication only, custody never moves). The mod list, properties and client pack
 export then show exactly what everyone else sees. Exporting the client pack does the same check first.
@@ -153,7 +153,7 @@ export then show exactly what everyone else sees. Exporting the client pack does
 ## Day to day
 
 - **Done playing:** **Stop**. SeedHost saves the world and hands it to the always-on PC. If that hand-off cannot
-  finish (relay offline, relay disk full), the server is still stopped and the world is saved on this PC: Seed Hosting
+  finish (relay offline, relay disk full), the server is still stopped and the world is saved on this PC: SeedHost
   reports the failure with the code `GROUP_PUBLISH_PENDING`, and pressing **Stop** again retries the hand-off.
 - **Want to host:** **Take over hosting**. The world appears in a new folder; set the launch profile once per PC.
 - **Check relay** shows whether the server is stored, pending, or checked out and by whom.
@@ -183,7 +183,7 @@ live stats (whole-PC CPU %, RAM used / total, the server process's memory, playe
 - The relay reports the sample's age and how long the session has been hosting on its own clock, so PCs with different
   clocks still show correct "updated Xs ago" and "since" values. A sample older than fifteen seconds is shown as
   **Last updated Xs ago**; an unreachable relay or a host that never answers shows a plain "unavailable" message.
-- A relay or host PC running an older Seed Hosting simply shows the stats as unavailable; hosting is unaffected.
+- A relay or host PC running an older SeedHost simply shows the stats as unavailable; hosting is unaffected.
 
 ## Limits
 
@@ -204,7 +204,7 @@ A group's control route is usually a Tailscale or LAN address, so a friend on a 
 connection to it directly. Every PC can already reach the SeedHost account directory (that is where invitations
 arrive), so the directory also acts as a rendezvous:
 
-- While Seed Hosting is open, each group helper on the host PC keeps one outbound control connection to the directory,
+- While SeedHost is open, each group helper on the host PC keeps one outbound control connection to the directory,
   authenticated with the group's own relay certificate (`relay-host`). Only the holder of that key can receive the
   group's connections.
 - A friend's app first tries the advertised route directly. If it cannot connect, it asks the directory for the

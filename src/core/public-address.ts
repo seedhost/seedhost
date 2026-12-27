@@ -31,7 +31,7 @@ async function renameRetryingWindowsLock(from: string, to: string): Promise<void
 /*
  * One-click public address.
  *
- * Seed Hosting downloads playit.gg's official agent (pinned release, SHA-256 checked), asks playit to approve it
+ * SeedHost downloads playit.gg's official agent (pinned release, SHA-256 checked), asks playit to approve it
  * (the one step only the user can do: playit opens in their browser and they press Approve while signed in),
  * receives the agent key directly from playit, runs the agent hidden inside the app, and creates one Minecraft
  * tunnel to this always-on PC's player port. The key is kept OS-encrypted; it touches disk in plain form only
@@ -456,7 +456,7 @@ export class PublicAddress {
     const saved = await this.read();
     if (saved) await this.write({ ...saved, enabled: false });
     this.running = undefined;
-    this.progress = { state: 'off', address: null, detail: this.deps.externalAgent ? 'Disconnected in Seed Hosting only. The external playit tunnel may still forward players. Disable it in your playit account to stop public access.' : 'Off. The public agent on this PC is stopped.', approveUrl: null };
+    this.progress = { state: 'off', address: null, detail: this.deps.externalAgent ? 'Disconnected in SeedHost only. The external playit tunnel may still forward players. Disable it in your playit account to stop public access.' : 'Off. The public agent on this PC is stopped.', approveUrl: null };
     return this.status();
   }
 
@@ -745,12 +745,12 @@ export class PublicAddress {
       // never rebind a same-named tunnel whose route was changed by someone else.
       const named = tunnels.filter((t: any) => t.name === saved.tunnelName);
       tunnel = named.find((t: any) => this.matches(t, saved.agentId, target));
-      if (!tunnel && named.length) throw new BindingFailure('The playit tunnel reserved for this server was changed outside Seed Hosting. It was not rebound. Review it in your playit account.', 'route-changed', 'review-provider-binding');
+      if (!tunnel && named.length) throw new BindingFailure('The playit tunnel reserved for this server was changed outside SeedHost. It was not rebound. Review it in your playit account.', 'route-changed', 'review-provider-binding');
       if (!tunnel) {
         const age = saved.reservedAt === undefined ? Number.POSITIVE_INFINITY : Date.now() - saved.reservedAt;
         if (age < RESERVATION_SETTLE_MS) tunnel = await this.awaitCreated(key, saved, target, new Set(), epoch, Math.min(RESERVATION_SETTLE_MS - age, this.deps.createVisibleMs ?? 60_000));
         if (!tunnel) {
-          if (Date.now() - (saved.reservedAt ?? 0) < RESERVATION_SETTLE_MS) throw new Error('playit has not listed this server’s new address yet. Seed Hosting checks again automatically; no duplicate will be created.');
+          if (Date.now() - (saved.reservedAt ?? 0) < RESERVATION_SETTLE_MS) throw new Error('playit has not listed this server’s new address yet. SeedHost checks again automatically; no duplicate will be created.');
           // Long enough that playit would list it: the old request never created anything. Reserve again.
           saved = { ...saved, tunnelName: undefined, reservedAt: undefined };
         }
@@ -783,7 +783,7 @@ export class PublicAddress {
       }
       this.guard(epoch);
       tunnel = await this.awaitCreated(key, saved, target, previousIds, epoch, this.deps.createVisibleMs ?? 60_000, uuid(created?.id) ? created.id : undefined);
-      if (!tunnel) throw new Error('playit accepted the new address but has not listed it yet. Seed Hosting checks again automatically; no duplicate will be created.');
+      if (!tunnel) throw new Error('playit accepted the new address but has not listed it yet. SeedHost checks again automatically; no duplicate will be created.');
     }
     if (!uuid(tunnel.id)) throw new Error('Invalid playit tunnel identity');
     if (tunnel.id !== saved.tunnelId || !saved.target) await this.write({ ...saved, target, tunnelId: tunnel.id }, epoch);
@@ -879,7 +879,7 @@ export class PublicAddress {
       this.lastTunnelReady = Boolean(address && !offline);
       if (!offline) { this.offlineSince = 0; this.offlineChecks = 0; }
       if (disabled) {
-        this.progress = { state: 'pending', address, numericAddress, nameReady: null, detail: 'This address is turned off on playit.gg, so friends can’t join with it. Turn the tunnel on again in your playit.gg account; Seed Hosting notices by itself.', approveUrl: null, readiness: 'disabled', verifiedAt: null };
+        this.progress = { state: 'pending', address, numericAddress, nameReady: null, detail: 'This address is turned off on playit.gg, so friends can’t join with it. Turn the tunnel on again in your playit.gg account; SeedHost notices by itself.', approveUrl: null, readiness: 'disabled', verifiedAt: null };
         this.emitStatus();
         return this.status();
       }
@@ -890,7 +890,7 @@ export class PublicAddress {
         this.recheck = !waiting;
         this.progress = waiting
           ? { state: 'pending', address, numericAddress, nameReady: null, detail: offline ? 'Connecting to playit…' : 'playit is assigning your address (usually under a minute)…', approveUrl: null, readiness: offline ? 'agent-failure' : 'reserved', verifiedAt: null }
-          : { state: 'error', address, numericAddress, nameReady: null, detail: 'playit can’t reach this PC right now, so friends can’t join with this address. Check this PC’s internet connection; Seed Hosting checks again by itself.', approveUrl: null, readiness: 'provider-failure', verifiedAt: null };
+          : { state: 'error', address, numericAddress, nameReady: null, detail: 'playit can’t reach this PC right now, so friends can’t join with this address. Check this PC’s internet connection; SeedHost checks again by itself.', approveUrl: null, readiness: 'provider-failure', verifiedAt: null };
         this.emitStatus();
         if (waiting) this.scheduleFastProbe(epoch, check, target, offline ? this.offlineChecks++ : 0);
         return this.status();
@@ -956,7 +956,7 @@ export class PublicAddress {
           if (attempt) await sleep(this.deps.pollMs ?? 1500);
           remaining = owned(await this.listTunnels(key));
         }
-        if (remaining.length) return { released: false, detail: 'playit still lists this server’s address. Seed Hosting keeps trying automatically.' };
+        if (remaining.length) return { released: false, detail: 'playit still lists this server’s address. SeedHost keeps trying automatically.' };
       } catch (error) {
         // The agent was deleted on playit.gg: its tunnels went with it, so there is nothing left to remove.
         if (!missingAgent(error)) throw error;
@@ -1460,9 +1460,9 @@ export class PerServerPublicAddresses {
         const pending = await this.readPending();
         if (pending.includes(serverId)) await this.writePending(pending.filter(id => id !== serverId));
       }
-      if (rustFailure) return { released: false, detail: `The server’s Rust address could not be removed from playit yet (${rustFailure}). Seed Hosting keeps trying automatically.` };
-      if (voiceFailure) return { released: false, detail: `The server’s voice chat address could not be removed from playit yet (${voiceFailure}). Seed Hosting keeps trying automatically.` };
-      if (bedrockFailure) return { released: false, detail: `The server’s Bedrock address could not be removed from playit yet (${bedrockFailure}). Seed Hosting keeps trying automatically.` };
+      if (rustFailure) return { released: false, detail: `The server’s Rust address could not be removed from playit yet (${rustFailure}). SeedHost keeps trying automatically.` };
+      if (voiceFailure) return { released: false, detail: `The server’s voice chat address could not be removed from playit yet (${voiceFailure}). SeedHost keeps trying automatically.` };
+      if (bedrockFailure) return { released: false, detail: `The server’s Bedrock address could not be removed from playit yet (${bedrockFailure}). SeedHost keeps trying automatically.` };
       return result;
     } finally { ++this.reservationRevision; }
   }
@@ -1475,7 +1475,7 @@ export class PerServerPublicAddresses {
    */
   async retireAgentIfUnused(liveServerIds: Iterable<string>): Promise<{ retired: boolean; agentId: string | null; detail: string }> {
     const kept = (detail: string) => ({ retired: false, agentId: null, detail });
-    if (this.closed) return kept('Seed Hosting is closing.');
+    if (this.closed) return kept('SeedHost is closing.');
     if ([...liveServerIds].length) return kept('Other worlds on this PC still use its playit agent.');
     if ([...this.bindings.values()].some((binding) => binding.pending) || this.connecting) return kept('A playit address is being set up on this PC.');
     try {
@@ -1487,7 +1487,7 @@ export class PerServerPublicAddresses {
       if (rust.some((name) => name.endsWith('.json'))) return kept('A Rust address on this PC is still to be removed.');
       const voice = await readdir(path.join(this.root, 'public-voice')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
       if (voice.some((name) => name.endsWith('.json'))) return kept('A voice chat address on this PC is still to be removed or still in use.');
-    } catch { return kept('Seed Hosting could not check which playit addresses this PC still has.'); }
+    } catch { return kept('SeedHost could not check which playit addresses this PC still has.'); }
     if (!await this.owner.hasSaved()) return kept('No playit agent is saved on this PC.');
     const agentId = await this.owner.retire();
     this.key = undefined;

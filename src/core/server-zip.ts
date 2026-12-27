@@ -72,7 +72,7 @@ async function readAt(handle: FileHandle, offset: number, length: number): Promi
 
 /** Central directory, with Zip64 sizes/offsets. Rejects encryption, links and unreadable compression up front. */
 async function listEntries(handle: FileHandle, size: number, limits: ZipLimits): Promise<Entry[]> {
-  const NOT_ZIP = new Error('This file isn’t a zip Seed Hosting can open.');
+  const NOT_ZIP = new Error('This file isn’t a zip SeedHost can open.');
   if (size < 22) throw NOT_ZIP;
   const tailLength = Math.min(size, 22 + 65535);
   const tail = await readAt(handle, size - tailLength, tailLength);
@@ -129,7 +129,7 @@ async function listEntries(handle: FileHandle, size: number, limits: ZipLimits):
     const name = safeName(rawName);
     if (directory) { entries.push({ name, method, flags, crc, compressedSize, size: 0, localOffset, directory }); continue; }
     if (flags & 0x1) throw new Error('This .zip is password-protected. Zip it again without a password.');
-    if (method !== 0 && method !== 8) throw new Error(`This .zip uses compression Seed Hosting can’t read${method === 9 ? ' (Deflate64)' : ''}. Zip it again with 7-Zip.`);
+    if (method !== 0 && method !== 8) throw new Error(`This .zip uses compression SeedHost can’t read${method === 9 ? ' (Deflate64)' : ''}. Zip it again with 7-Zip.`);
     if (!Number.isSafeInteger(entrySize) || !Number.isSafeInteger(compressedSize) || !Number.isSafeInteger(localOffset) || localOffset + 30 > size) throw DAMAGED(`${name} is out of range`);
     if (entrySize > limits.maxEntryBytes) throw new Error(`${name} is over the ${Math.round(limits.maxEntryBytes / 1024 ** 3)} GB per-file limit.`);
     // One nearly empty database or region file is normal; the whole archive's ratio and size are checked before unpacking.
@@ -446,7 +446,7 @@ export async function detectServer(root: string, from: 'zip' | 'folder' = 'zip')
 
   // Not runnable: say what the zip (or folder) holds and what is missing.
   const it = from === 'zip' ? 'This .zip' : 'This folder';
-  if (has('bedrock_server.exe') || has('bedrock_server')) throw new Error(`${it} holds a Bedrock server. Seed Hosting runs Java Edition servers; Bedrock players can join one when you turn on “Let Bedrock players join”.`);
+  if (has('bedrock_server.exe') || has('bedrock_server')) throw new Error(`${it} holds a Bedrock server. SeedHost runs Java Edition servers; Bedrock players can join one when you turn on “Let Bedrock players join”.`);
   if ((await serverFoldersIn(root)).length > 1) throw new Error(`${it} holds more than one server. Import one server folder at a time.`);
   const world = has('level.dat') || (await Promise.all(entries.filter(e => e.isDirectory()).map(e => isFile(path.join(root, e.name, 'level.dat'))))).some(Boolean);
   const looksServer = has('server.properties') || has('eula.txt');
@@ -475,7 +475,7 @@ export async function resolveImportTarget(pickedPath: string): Promise<ResolvedI
 
   // The folder around an archive (often Downloads) is not what was picked. A server's own rotated logs still count.
   if (/\.(?:7z|rar|tar|tgz|tbz2?|txz|(?:tar\.)?(?:gz|xz|bz2|zst))$/i.test(pickedPath) && !/\.log\.gz$/i.test(pickedPath)) {
-    throw new Error(`Seed Hosting can’t open ${path.extname(pickedPath).toLowerCase()} archives. Unpack it first, then choose the unpacked server folder (or a .zip of it).`);
+    throw new Error(`SeedHost can’t open ${path.extname(pickedPath).toLowerCase()} archives. Unpack it first, then choose the unpacked server folder (or a .zip of it).`);
   }
   let cursor = path.dirname(pickedPath);
   const startDir = cursor;

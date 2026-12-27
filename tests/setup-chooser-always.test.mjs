@@ -73,7 +73,7 @@ test('reopening setup with a saved uncreated draft still starts on the 4-option 
   };
   const page = await renderer(t, { ...appState(), onboarding: saved });
   await assertAllFourChoicesVisible(page, 'auto-opened setup with saved draft');
-  assert.equal(await page.locator('#setup-title').textContent(), 'Welcome to Seed Hosting');
+  assert.equal(await page.locator('#setup-title').textContent(), 'Welcome to SeedHost');
   await page.locator('#setup-choose-create').click();
   assert.equal(await page.locator('#setup-name').inputValue(), 'Valley');
   assert.equal(await page.locator('#setup-seed').inputValue(), '9876');

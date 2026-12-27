@@ -15,7 +15,7 @@ export interface FriendAlertDeps {
   openFriends(destination: 'friends' | 'hosting'): void;
 }
 
-const IDLE_TOOLTIP = 'Seed Hosting — Minecraft servers you share with friends';
+const IDLE_TOOLTIP = 'SeedHost — Minecraft servers you share with friends';
 
 export function alertMessage(alert: FriendAlert): { title: string; body: string } {
   return alert.kind === 'hosting'
@@ -25,7 +25,7 @@ export function alertMessage(alert: FriendAlert): { title: string; body: string 
 
 export function trayTooltip(count: number): string {
   if (!count) return IDLE_TOOLTIP;
-  return count === 1 ? 'Seed Hosting — 1 friend request or invitation waiting' : `Seed Hosting — ${count} friend requests or invitations waiting`;
+  return count === 1 ? 'SeedHost — 1 friend request or invitation waiting' : `SeedHost — ${count} friend requests or invitations waiting`;
 }
 
 /**

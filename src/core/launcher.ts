@@ -276,7 +276,7 @@ export class ServerProcess extends EventEmitter {
       }
     }
     await waitForClose(launch.closed, this.profile.stopTimeoutMs ?? 30_000, () => this.profile.rustRcon && !launch.rustQuitSent
-      ? 'The Rust server is still running: its console can’t be reached, so it can’t be told to save. Seed Hosting keeps trying and stops it once it has saved. Force stop loses everything since its last save.'
+      ? 'The Rust server is still running: its console can’t be reached, so it can’t be told to save. SeedHost keeps trying and stops it once it has saved. Force stop loses everything since its last save.'
       : `${launch.shutdownError ? 'Minecraft reported an error during shutdown. ' : ''}Graceful stop timed out; child is still owned. Explicit force-stop risks data loss.`);
     if (launch.consoleError) {
       this.setState('failed', launch);

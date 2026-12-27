@@ -91,7 +91,7 @@ let appNotice:string|null=null;let appNoticeAction:{notice:string;page:'playit-a
 // Address health: deleted playit addresses are noticed while the app is open, and old addresses can be removed.
 let addressHealth:AddressHealthMonitor|undefined;let oldAddressChoices:OldAddressChoices|undefined;let retryOldAddressRemovals:(()=>Promise<void>)|undefined;
 let removeOldAddressNow:((serverId:string)=>Promise<{removed:boolean;agentRetired:boolean}>)|undefined;const leftoverLookups=new Set<string>();
-// playit.gg's one-time approval opens inside Seed Hosting: a sandboxed window with its own cookie jar, no preload and
+// playit.gg's one-time approval opens inside SeedHost: a sandboxed window with its own cookie jar, no preload and
 // no Node, that closes itself once playit hands over the agent key. Only playit's exact claim URL is ever loaded first.
 const PLAYIT_CLAIM=/^https:\/\/playit\.gg\/claim\/[a-f0-9]{10}$/;
 // Every playit approval has its own window, keyed by its claim URL: one flow (this PC's own address, a group's
@@ -113,7 +113,7 @@ function showPlayitApproval(url:string,options:{onClosed?:()=>void}={}):void{
   if(!PLAYIT_CLAIM.test(url))return;
   const open=playitWindows.get(url);
   if(open&&!open.win.isDestroyed()){if(open.win.isMinimized())open.win.restore();open.win.focus();return;}
-  const win=new BrowserWindow({width:520,height:760,minWidth:420,minHeight:560,parent:window,title:'Sign in to playit.gg · Seed Hosting',autoHideMenuBar:true,backgroundColor:'#0d1117',show:false,
+  const win=new BrowserWindow({width:520,height:760,minWidth:420,minHeight:560,parent:window,title:'Sign in to playit.gg · SeedHost',autoHideMenuBar:true,backgroundColor:'#0d1117',show:false,
     webPreferences:{partition:'persist:playit-approval',sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,spellcheck:false}});
   const entry={win,onClosed:options.onClosed??null,watch:null as NodeJS.Timeout|null};
   playitWindows.set(url,entry);
@@ -160,13 +160,14 @@ async function openPlayitApprovalWhenReady(read:()=>{state:string;approveUrl:str
 }
 let holderEndpointPublished:{serverId:string;address:string;verifiedAt:number}|null=null;
 // Display name; the profile folder below is SeedHost (or --profile-root).
-app.setName('Seed Hosting');
-// A stable Windows AppUserModelID keeps the taskbar button, jump list and notifications attached to Seed Hosting.
+// Linux keyrings file the encryption key for saved secrets under this name, so it stays as it was there.
+app.setName(process.platform==='linux'?'Seed Hosting':'SeedHost');
+// A stable Windows AppUserModelID keeps the taskbar button, jump list and notifications attached to SeedHost.
 if(process.platform==='win32')app.setAppUserModelId('com.seedhost.SeedHost');
 const profileArgument=process.argv.find(a=>a.startsWith('--profile-root='));
 const restartedAfterUpdate=process.argv.includes('--updated');
 if(process.argv.includes('--update-failed'))appNotice='The update couldn’t finish. Check the app version in Settings before trying again.';
-if(process.argv.includes('--location-failed'))appNotice='Seed Hosting couldn’t move its data. Nothing was changed; check the new folder and free space, then try again.';
+if(process.argv.includes('--location-failed'))appNotice='SeedHost couldn’t move its data. Nothing was changed; check the new folder and free space, then try again.';
 const startMinimized=process.argv.includes('--minimized')&&!restartedAfterUpdate;
 interface PendingGroupInviteEntry {
   token: string;
@@ -356,16 +357,16 @@ function resumeKeepOnline():void{
 async function windowLost(title:string,text:string):Promise<void>{
   windowDown=true;
   if(backend?.needsSafeStop){
-    const {response}=await dialog.showMessageBox({type:'warning',title,message:title,detail:text+' Your server keeps running. Open Seed Hosting again from the tray or its shortcut to get the window back.',buttons:['Open Seed Hosting','Later'],defaultId:0,cancelId:1}).catch(()=>({response:1}));
+    const {response}=await dialog.showMessageBox({type:'warning',title,message:title,detail:text+' Your server keeps running. Open SeedHost again from the tray or its shortcut to get the window back.',buttons:['Open SeedHost','Later'],defaultId:0,cancelId:1}).catch(()=>({response:1}));
     if(response===0)show();
     return;
   }
-  try{dialog.showErrorBox(title,text+' Reopen Seed Hosting; if it keeps happening, report it from Settings → Help.');}catch{/* No display available. */}
+  try{dialog.showErrorBox(title,text+' Reopen SeedHost; if it keeps happening, report it from Settings → Help.');}catch{/* No display available. */}
   if(!await quit()){quitAllowed=true;app.quit();}
 }
 /**
  * Windows is shutting down, restarting or signing out while a server runs. Without this it ends Minecraft at once and
- * everything since the last autosave is lost. Windows is asked to wait (it shows that Seed Hosting is still closing),
+ * everything since the last autosave is lost. Windows is asked to wait (it shows that SeedHost is still closing),
  * the world is saved like with Quit, and the shutdown goes on by itself when the app has closed.
  */
 let savingForShutdown=false;
@@ -390,13 +391,13 @@ function closeRequested():void{
 /** Move the entire profile to another drive only while idle, verify the copy, then reopen from the new folder. */
 let movingData=false;
 async function moveDataLocation():Promise<{started:true}|null>{
-  if(movingData)throw new Error('Seed Hosting is already moving its data.');
-  if(!backend)throw new Error('Seed Hosting is still starting.');
+  if(movingData)throw new Error('SeedHost is already moving its data.');
+  if(!backend)throw new Error('SeedHost is still starting.');
   movingData=true;
   try {
     const current=await backend.getState();
-    if(current.busy||current.server?.processAlive||current.server?.stopRecovery||(current.servers||[]).some(entry=>['running','starting','stopping'].includes(entry.state))||Boolean((current as {incomingHandoff?: unknown}).incomingHandoff))throw new Error('Stop your server and wait for current work to finish before moving Seed Hosting’s data.');
-    const picked=await dialog.showOpenDialog(window,{title:'Move Seed Hosting data to an empty folder',buttonLabel:'Move here',properties:['openDirectory','createDirectory']});
+    if(current.busy||current.server?.processAlive||current.server?.stopRecovery||(current.servers||[]).some(entry=>['running','starting','stopping'].includes(entry.state))||Boolean((current as {incomingHandoff?: unknown}).incomingHandoff))throw new Error('Stop your server and wait for current work to finish before moving SeedHost’s data.');
+    const picked=await dialog.showOpenDialog(window,{title:'Move SeedHost data to an empty folder',buttonLabel:'Move here',properties:['openDirectory','createDirectory']});
     if(picked.canceled||!picked.filePaths[0]){movingData=false;return null;}
     const target=path.resolve(picked.filePaths[0]);
     await planProfileMove(root,target,defaultRoot);
@@ -443,7 +444,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     // Start hidden with the saved theme's canvas colour and show on ready-to-show so no white/wrong-theme frame flashes.
     savedWindowTheme = readWindowTheme(root);
     // On Windows the native thick frame paints an extra line outside the renderer.
-    window=new BrowserWindow({width:1280,height:820,minWidth:960,minHeight:660,title:'Seed Hosting',icon:shellIcon,frame:false,thickFrame:false,fullscreen:false,resizable:true,fullscreenable:true,backgroundColor:resolveWindowBackground(savedWindowTheme),show:false,webPreferences:{preload:fileURLToPath(new URL('./preload.cjs',import.meta.url)),nodeIntegration:false,contextIsolation:true,sandbox:true}});
+    window=new BrowserWindow({width:1280,height:820,minWidth:960,minHeight:660,title:'SeedHost',icon:shellIcon,frame:false,thickFrame:false,fullscreen:false,resizable:true,fullscreenable:true,backgroundColor:resolveWindowBackground(savedWindowTheme),show:false,webPreferences:{preload:fileURLToPath(new URL('./preload.cjs',import.meta.url)),nodeIntegration:false,contextIsolation:true,sandbox:true}});
     if(process.platform==='win32')window.setIcon(shellIcon);
     nativeTheme.on('updated', () => {
       if (savedWindowTheme === 'system' && window && !window.isDestroyed()) window.setBackgroundColor(resolveWindowBackground('system'));
@@ -460,14 +461,14 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     window.webContents.on('did-finish-load',()=>{rendererRecoveryAttempted=false;});
     window.webContents.on('render-process-gone',(_event,details)=>{
       if(details.reason==='clean-exit')return;
-      console.error('Seed Hosting renderer stopped',details);
+      console.error('SeedHost renderer stopped',details);
       if(!rendererRecoveryAttempted&&!window.isDestroyed()){rendererRecoveryAttempted=true;window.reload();return;}
-      void windowLost('Seed Hosting window stopped','The interface stopped unexpectedly.');
+      void windowLost('SeedHost window stopped','The interface stopped unexpectedly.');
     });
     window.webContents.on('did-fail-load',(_event,code,description,_url,isMainFrame)=>{
       if(!startupCompleted||!isMainFrame||code===-3)return;
-      console.error('Seed Hosting window failed to load',code,description);
-      void windowLost('Seed Hosting could not open its window',`${description||'Unknown error'} (${code}).`);
+      console.error('SeedHost window failed to load',code,description);
+      void windowLost('SeedHost could not open its window',`${description||'Unknown error'} (${code}).`);
     });
     if(app.isPackaged)window.webContents.on('devtools-opened',()=>window.webContents.closeDevTools());
     const pushToRenderer=(payload:unknown)=>{if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('seedhost:event',payload);};
@@ -619,7 +620,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         openBrowser:async (url,onClosed)=>showPlayitApproval(url,{onClosed}),closeBrowser:url=>closePlayitApproval(url),trace:traceApproval,
         log:line=>console.log(line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300))}});
       await backend.open();
-      if(backend.openedFromCopy)appNotice='The file with your server list was damaged, so Seed Hosting used its last good copy. Your worlds and backups were not touched. Check that this drive is healthy and has free space.';
+      if(backend.openedFromCopy)appNotice='The file with your server list was damaged, so SeedHost used its last good copy. Your worlds and backups were not touched. Check that this drive is healthy and has free space.';
       // Micro-batch high-rate console/state push events (~32ms) so the UI renders live without IPC flooding.
       let pendingEvents:unknown[]=[];let flushTimer:ReturnType<typeof setTimeout>|undefined;
       backend.onEvent(ev=>{
@@ -729,7 +730,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           voice:(fingerprint,record,key,port)=>keepOnlineAddress(fingerprint).voiceEndpoint(record,key,port)},log:line=>console.log('Keep online: '+line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)),
         javaProblem:async()=>{
           const runtimes=await discoverJava(path.join(root,'runtimes')).catch(()=>[]);
-          return runtimes.length?null:'Seed Hosting found no Java runtime here. Create or open a world on this PC once so Seed Hosting sets Java up, or choose Java in a world’s Settings.';
+          return runtimes.length?null:'SeedHost found no Java runtime here. Create or open a world on this PC once so SeedHost sets Java up, or choose Java in a world’s Settings.';
         }});
       if(process.env.SEEDHOST_TEST_LOOPBACK!=='1')void keepOnline.restore().catch(error=>console.log('Keep online: '+String((error as Error)?.message??error).slice(0,200))).finally(()=>keepOnline?.start());
       // Requests to keep a group online live with each group: read them now and every 20 s, so a new one is announced
@@ -837,7 +838,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             const helperPorts=await helpers.runningGamePorts();
             await backend.startServerWithApproval(async approval=>{
               const minecraftPort=await readServerPort(approval.serverDir);
-              if(helperPorts.includes(minecraftPort))throw new Error('Minecraft port '+minecraftPort+' is used by Seed Hosting’s player gateway.');
+              if(helperPorts.includes(minecraftPort))throw new Error('Minecraft port '+minecraftPort+' is used by SeedHost’s player gateway.');
               publicAddress.invalidateVerification(autoTarget.id);
               return true;
             });
@@ -985,7 +986,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               const release=await publicAddress.release(p.id);
               if(!release.released)appNotice='You left the group and this PC’s copy was deleted. '+release.detail;
             }catch(error){
-              appNotice='You left the group and this PC’s copy was deleted, but its playit address could not be removed yet ('+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,200)+'). Seed Hosting keeps trying automatically.';
+              appNotice='You left the group and this PC’s copy was deleted, but its playit address could not be removed yet ('+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,200)+'). SeedHost keeps trying automatically.';
             }
           }
           return left;
@@ -1037,7 +1038,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         }
         case 'setServerExtra':{
           const result=await backend.setServerExtra(p.id,p.extra,p.enabled);
-          if(p.extra==='voice'&&!p.enabled)await publicAddress.removeVoice(p.id).catch(error=>{appNotice='Voice chat is off, but its public address could not be removed yet. Seed Hosting tries again the next time it opens. '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300);});
+          if(p.extra==='voice'&&!p.enabled)await publicAddress.removeVoice(p.id).catch(error=>{appNotice='Voice chat is off, but its public address could not be removed yet. SeedHost tries again the next time it opens. '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300);});
           return result;
         }
         case 'deleteServer':{
@@ -1158,7 +1159,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return result;
         }
         case 'oldAddressRemove':{
-          if(!removeOldAddressNow)throw new Error('Seed Hosting is still starting; try again in a moment.');
+          if(!removeOldAddressNow)throw new Error('SeedHost is still starting; try again in a moment.');
           const result=await removeOldAddressNow(p.id);
           const notice=result.removed?(result.agentRetired?playitCleanupNotice('The old address was removed.',{agentRetired:true}):null)
             :{text:'The old address is removed once playit can be reached.',agents:false};
@@ -1166,19 +1167,19 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return {...result,notice:notice?.text??null};
         }
         case 'oldAddressKeep':{
-          if(!oldAddressChoices)throw new Error('Seed Hosting is still starting; try again in a moment.');
+          if(!oldAddressChoices)throw new Error('SeedHost is still starting; try again in a moment.');
           await oldAddressChoices.keep(p.id);
           return {kept:true};
         }
         case 'keepOnlineStatus':case 'keepOnlineSet':case 'keepOnlineApprove':{
-          if(!keepOnline)throw new Error('Seed Hosting is still starting; try again in a moment.');
+          if(!keepOnline)throw new Error('SeedHost is still starting; try again in a moment.');
           if(method==='keepOnlineStatus')return keepOnline.status(p.fingerprint);
           const answer=method==='keepOnlineSet'?await keepOnline.set(p.fingerprint,p.mode):await keepOnline.approve(p.fingerprint,p.device,p.allow);
           void refreshKeepOnlineRequests?.();
           return answer;
         }
         case 'keepOnlineSetUpAddress':{
-          if(!keepOnline)throw new Error('Seed Hosting is still starting; try again in a moment.');
+          if(!keepOnline)throw new Error('SeedHost is still starting; try again in a moment.');
           const result=await keepOnline.setUpAddress(p.fingerprint);
           if(result.addressPhase==='setup'&&result.addressState==='awaiting-approval'){
             await openPlayitApprovalWhenReady(()=>publicAddress.agentStatus(),40);
@@ -1542,7 +1543,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const result=await backend.startServerWithApproval(async approval=>{
             // Check the captured server under the backend approval lock, before any hosting ledger mutation.
             const helperPorts=await helpers.runningGamePorts(),minecraftPort=await readServerPort(approval.serverDir);
-            if(helperPorts.includes(minecraftPort))throw new Error('Minecraft port '+minecraftPort+' is used by Seed Hosting’s player gateway. Choose a different Minecraft port in Server settings before starting. No server process was launched and ownership was not changed.');
+            if(helperPorts.includes(minecraftPort))throw new Error('Minecraft port '+minecraftPort+' is used by SeedHost’s player gateway. Choose a different Minecraft port in Server settings before starting. No server process was launched and ownership was not changed.');
             // Bind the exact world id to the approved server directory now, under the approval gate. A later
             // selection change is never resolved as the started world, and its cached verification is stale.
             const snapshot=await backend.getState(),selected=snapshot.server;
@@ -1775,7 +1776,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               }).catch(() => { clearTimeout(fallback); resolve(false); });
             }, 150);
           });
-          if (!restarted) throw new Error('Seed Hosting could not restart for the update. Wait for current work to finish, then press Restart & update again.');
+          if (!restarted) throw new Error('SeedHost could not restart for the update. Wait for current work to finish, then press Restart & update again.');
           return updater.status();
         }
         // Wayland tiling compositors may ignore native minimize requests; the tray keeps a hidden window recoverable.
@@ -1887,7 +1888,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           }
         }
         case 'cloudKeepGroup':{
-          if(!keepOnline)throw new Error('Seed Hosting is still starting; try again in a moment.');
+          if(!keepOnline)throw new Error('SeedHost is still starting; try again in a moment.');
           const service=keepOnline,group=p.fingerprint as string;
           return keepGroupInCloud({premium:premiumClient,group,worldName:p.name as string,
             invite:device=>backend.createInviteForGroup(group,device),
@@ -1968,11 +1969,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       }};
       try{return await answer();}catch(error){throw typeof inPlainWords==='function'?inPlainWords(error):error;}
     });
-    tray=new Tray(trayIcon);tray.setToolTip('Seed Hosting — Minecraft servers you share with friends');
-    tray.setContextMenu(Menu.buildFromTemplate([{label:'Open Seed Hosting',click:show},{type:'separator'},{label:'Quit safely',click:()=>{void quit();}}]));
+    tray=new Tray(trayIcon);tray.setToolTip('SeedHost — Minecraft servers you share with friends');
+    tray.setContextMenu(Menu.buildFromTemplate([{label:'Open SeedHost',click:show},{type:'separator'},{label:'Quit safely',click:()=>{void quit();}}]));
     tray.on('double-click',show);
     Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(app.isPackaged,{show,quit:()=>{void quit();}})));
     await Promise.all([window.loadFile(html), bootReady]);
     startupCompleted = true;
-  }).catch(error=>{console.error('Seed Hosting startup failed',error);try{dialog.showErrorBox('Seed Hosting could not start',String((error as Error)?.message??error).slice(0,800));}catch{/* No display available. */}quitAllowed=true;app.quit();});
+  }).catch(error=>{console.error('SeedHost startup failed',error);try{dialog.showErrorBox('SeedHost could not start',String((error as Error)?.message??error).slice(0,800));}catch{/* No display available. */}quitAllowed=true;app.quit();});
 }
