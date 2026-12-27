@@ -57,6 +57,17 @@ jobs:
           New-Item -ItemType Directory -Force dist-release | Out-Null
           & "$env:SystemRoot\System32\tar.exe" -a -c -f "dist-release/SeedHost-$version-win32-x64.zip" -C $dir.FullName SeedHost-win32-x64
           if ($LASTEXITCODE -ne 0) { throw 'zip failed' }
+      # The website offers this one. The zip stays: the in-app updater, Scoop and winget use it.
+      - name: Installer (Windows)
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $dir = Get-ChildItem release -Directory -Filter 'alpha-*' | Where-Object { $_.Name -notlike 'alpha-linux-*' } | Sort-Object LastWriteTime | Select-Object -Last 1
+          node tools/package-installer.mjs "$($dir.FullName)/SeedHost-win32-x64" $version dist-release
+          if ($LASTEXITCODE -ne 0) { throw 'installer failed' }
+        env:
+          TMPDIR: ${{ runner.temp }}
       - name: Archive (Linux tar.gz)
         if: matrix.target == 'linux-x64'
         run: |
@@ -65,7 +76,7 @@ jobs:
           mkdir -p dist-release
           tar -czf "dist-release/SeedHost-${version}-linux-x64.tar.gz" -C "$dir" SeedHost-linux-x64
       # Windows code signing goes here once SignPath Foundation approves the project
-      # (signpath/github-action-submit-signing-request), before the zip is created.
+      # (signpath/github-action-submit-signing-request), before the zip is created. The installer needs signing too.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: SeedHost-${{ matrix.target }}

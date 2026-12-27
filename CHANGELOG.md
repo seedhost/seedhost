@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Windows installer:** The Windows download is now one `.exe`. Open it and SeedHost installs and starts, with Start menu and desktop shortcuts. No unzipping and no administrator prompt. It asks you to quit SeedHost first if it is running, and uninstalling keeps your worlds. The portable `.zip` stays available, and in-app updates work with both.
 - **A calmer look:** Colours now come from the logo: slate from its soil, green from its leaf. Stripes, glows, capital-letter labels and extra boxes are gone, so your worlds and the one main button stand out. The logo and icons are the same.
 - **Setup guide:** Rebuilt to be easier to follow. Each step has its own title, **Create a new world** leads with a clear picture, and the create form shows a scene that changes with the game type. The sprout grows from a seed to a full plant as you go through the steps.
 - **Memory step:** The slider comes first. Java and custom arguments are below it, under **Advanced**.
