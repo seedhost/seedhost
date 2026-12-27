@@ -18,7 +18,7 @@ async function fixture(t, { yieldWaitMs, friendOptions } = {}) {
   const relay = new RelayNode(path.join(root, 'home'), await createIdentity(), { log() {}, name: 'Friends', yieldWaitMs });
   const apps = [];
   const make = async (name, options = {}) => { const app = new SeedHostApplication(path.join(root, name), await createIdentity(), { resolveGroupLaunchProfile: async () => healthy, groupHandbackCheckMs: 0, ...options }); apps.push(app); await app.open(); return app; };
-  // `home` is the Seed Hosting app on the always-on PC (the same PC that runs the group).
+  // `home` is the SeedHost app on the always-on PC (the same PC that runs the group).
   const home = await make('home'), friend = await make('friend', friendOptions);
   const runners = [];
   t.after(async () => { for (const r of runners) r.stop(); for (const app of apps) await app.close().catch(() => {}); await relay.close(); await rm(root, { recursive: true, force: true }); });

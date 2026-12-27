@@ -141,7 +141,7 @@ test('app load, splash and background polling stay silent', async (t) => {
   // A post-update toast or an early error toast can be on screen at load; neither may sound.
   const page = await openApp(t);
   assert.equal(await page.evaluate(() => window.__sound.contexts), 0, 'no audio context on load');
-  await page.evaluate(() => { window.seedToast('Updated to Seed Hosting v9.9.9', 'success'); window.seedToast('Something failed', 'error'); });
+  await page.evaluate(() => { window.seedToast('Updated to SeedHost v9.9.9', 'success'); window.seedToast('Something failed', 'error'); });
   assert.deepEqual(await takeNotes(page), [], 'nothing sounds before the user has interacted');
   await arm(page);
   const before = await page.evaluate(() => window.fixture.reads);

@@ -42,7 +42,7 @@ async function ask(identity: PeerIdentity, relay: RelayPeer, frame: Record<strin
     if (!reply || typeof reply !== 'object' || Array.isArray(reply)) throw new Error('Invalid reply from the group');
     if (reply.type === 'error') {
       const message = String(reply.message).slice(0, 512);
-      if (/Unsupported relay request/.test(message)) throw new RelayTooOld('The PC that runs this group has an older Seed Hosting. Update Seed Hosting on every PC in the group.');
+      if (/Unsupported relay request/.test(message)) throw new RelayTooOld('The PC that runs this group has an older SeedHost. Update SeedHost on every PC in the group.');
       throw new Error(`Relay refused: ${message}`);
     }
     return reply;

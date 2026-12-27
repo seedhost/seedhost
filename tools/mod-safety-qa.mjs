@@ -61,7 +61,7 @@ export const SCENARIOS = [
     await qa.show('#mod-safety');
     assert.equal(await qa.visible('#mod-safety'), true);
     assert.equal(await page.locator('#mod-safety').evaluate(el => el.classList.contains('is-fixed') && !el.classList.contains('is-problem')), true);
-    assert.equal(await qa.text('#mod-safety-title'), 'Seed Hosting fixed this by itself');
+    assert.equal(await qa.text('#mod-safety-title'), 'SeedHost fixed this by itself');
     const items = await page.locator('#mod-safety-fixes li').allTextContents();
     assert.equal(items.length, 3);
     assert.match(items[0], /Updated Fabric Loader to 0\.20\.1 so your mods work\./);
@@ -127,7 +127,7 @@ export const SCENARIOS = [
   } },
   { name: 'mod-safety-error-banner-undo', async run(qa) {
     const { page } = qa;
-    const startError = 'The server stopped while it was starting (exit code 1). Clumps and Fabric API need a newer Fabric Loader (0.20.1 or later); this server has 0.19.5. Press Start again so Seed Hosting can update Fabric Loader by itself, or remove Clumps and Fabric API in the Mods tab. The mods changed since this world last started: press “Undo the last mod change” in the Mods tab to put back the mods that worked.';
+    const startError = 'The server stopped while it was starting (exit code 1). Clumps and Fabric API need a newer Fabric Loader (0.20.1 or later); this server has 0.19.5. Press Start again so SeedHost can update Fabric Loader by itself, or remove Clumps and Fabric API in the Mods tab. The mods changed since this world last started: press “Undo the last mod change” in the Mods tab to put back the mods that worked.';
     await qa.reset(f => {
       fabricWorld(f, {
         undo: { available: true, savedAt: Date.now() - 120_000, server: ['fabric-api-0.169.3+26.4.jar'] },

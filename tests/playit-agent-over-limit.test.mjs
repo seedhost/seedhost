@@ -2,7 +2,7 @@
 // The agent's own log says so every 30 s ("failed to sign and register error=Fail(AgentDisabledOverLimit)" /
 // "agent disabled because the account is over the agent limit") while playit's API keeps answering
 // AgentVersionTooOld ("not online yet"). The user's group-address setup waited the full minute and a half and then
-// blamed the internet connection. Seed Hosting now reads the agent's log while it waits and stops at once with the
+// blamed the internet connection. SeedHost now reads the agent's log while it waits and stops at once with the
 // real reason and what to do about it.
 import test from 'node:test';
 import assert from 'node:assert/strict';

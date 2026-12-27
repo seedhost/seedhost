@@ -40,7 +40,7 @@ export interface GroupHelpersDeps {
   directory?: AccountEndpoint;
   /** OS-backed vault, so each group's helper can keep the group's one shared playit key encrypted at rest. */
   vault?: IdentityVault;
-  /** The Seed Hosting device on this PC ("keep this group online" listens only where this device keeps a group online). */
+  /** The SeedHost device on this PC ("keep this group online" listens only where this device keeps a group online). */
   localDevice?: () => string | undefined;
 }
 

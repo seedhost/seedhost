@@ -1,6 +1,6 @@
 # Contributing to SeedHost
 
-Thank you for your interest in contributing to **SeedHost** (presented in the desktop app as **Seed Hosting**)! Whether you are reporting a bug, improving documentation, writing tests, polishing the UI, or working on the core engine, your help is appreciated.
+Thank you for your interest in contributing to **SeedHost**! Whether you are reporting a bug, improving documentation, writing tests, polishing the UI, or working on the core engine, your help is appreciated.
 
 Please take a moment to read our [Code of Conduct](CODE_OF_CONDUCT.md) and the guidelines below so your contribution lands smoothly.
 

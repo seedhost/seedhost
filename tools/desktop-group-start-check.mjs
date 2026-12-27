@@ -300,7 +300,7 @@ public class GroupFixture {
   }
   await writeFile(path.join(root, 'failure.json'), JSON.stringify({ passed: false, error: String(error.stack ?? error), evidence, errors }, null, 2)).catch(() => {});
 } finally {
-  // Never enumerate/kill unrelated Seed Hosting or Java processes. Close only
+  // Never enumerate/kill unrelated SeedHost or Java processes. Close only
   // handles retained from our launches; app.exit is bounded and is NOT safe-save proof.
   for (const instance of [...apps].reverse()) {
     console.log('CLEANUP ' + instance.name + ' pid=' + instance.app.process()?.pid);

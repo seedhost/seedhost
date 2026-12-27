@@ -21,7 +21,7 @@ import { rm } from 'node:fs/promises';
 
 export interface PreflightReport {
   context: PreflightContext;
-  /** One plain sentence per thing Seed Hosting fixed by itself. */
+  /** One plain sentence per thing SeedHost fixed by itself. */
   fixes: string[];
   /** Problems left: the server would not start with these. */
   blocking: PreflightIssue[];
@@ -146,7 +146,7 @@ export async function runModPreflight(deps: PreflightDeps): Promise<PreflightRep
       for (const [id, issue] of missing) {
         const added = await copyFromPlayersMods(deps.serverDir, loader, issue) ?? await installRequired(deps, modsDir, id);
         if (added) { fixes.push(`Added ${added}, which ${issue.modName} needs`); progressed = true; }
-        else for (const each of todo) if (each.kind === 'missing' && each.dependency?.id === id) failed.set(key(each), { ...each, fixable: false, message: `${each.message}, and Seed Hosting couldn’t find it on Modrinth for ${context.platform === 'fabric' ? 'Fabric' : context.platform} ${context.gameVersion}` });
+        else for (const each of todo) if (each.kind === 'missing' && each.dependency?.id === id) failed.set(key(each), { ...each, fixable: false, message: `${each.message}, and SeedHost couldn’t find it on Modrinth for ${context.platform === 'fabric' ? 'Fabric' : context.platform} ${context.gameVersion}` });
       }
     }
     if (!progressed) break;
@@ -169,7 +169,7 @@ async function updateFabricLoader(deps: PreflightDeps, context: PreflightContext
   const what = describeFabricLoaderNeed(unmet.length ? unmet : needs, context.loaderVersion);
   const names = joinNames([...new Set((unmet.length ? unmet : needs).map((need) => need.name))]);
   const installed = await readInstalledFabricLoader(deps.serverDir);
-  if (installed.layout !== 'seedhost') return { ok: false, message: `${what}. This server’s Fabric files weren’t set up by Seed Hosting, so it can’t update them by itself` };
+  if (installed.layout !== 'seedhost') return { ok: false, message: `${what}. This server’s Fabric files weren’t set up by SeedHost, so it can’t update them by itself` };
   if (!context.gameVersion) return { ok: false, message: `${what}, and this server’s Minecraft version is unknown` };
   let noneSuits = false;
   let chosen: string | null = null;
@@ -192,7 +192,7 @@ async function updateFabricLoader(deps: PreflightDeps, context: PreflightContext
     if (noneSuits) return { ok: false, message: `${what}, and no Fabric Loader for Minecraft ${context.gameVersion} is that new yet` };
     const reason = String((error as Error)?.message ?? error).slice(0, 200);
     deps.log(`Couldn’t update Fabric Loader${chosen ? ` to ${chosen}` : ''}: ${reason}`);
-    return { ok: false, transient: true, message: `${what}, and Seed Hosting couldn’t download it right now (${reason}). Check your internet connection and press Start again, or remove ${names} in the Mods tab` };
+    return { ok: false, transient: true, message: `${what}, and SeedHost couldn’t download it right now (${reason}). Check your internet connection and press Start again, or remove ${names} in the Mods tab` };
   }
 }
 

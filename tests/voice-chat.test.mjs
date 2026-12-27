@@ -24,7 +24,7 @@ test('only port and voice_host change; comments, other values and line endings s
   assert.deepEqual(parseVoiceSettings('port=nonsense'), { port: 24454, host: '' });
 });
 
-test('a voice address Seed Hosting wrote is replaced and cleared; one the person typed never is', async (t) => {
+test('a voice address SeedHost wrote is replaced and cleared; one the person typed never is', async (t) => {
   const dir = await folder(t), host = async () => (await readVoiceSettings(dir, 'fabric')).host;
   await saveVoiceSettings(dir, 'fabric', 24454, { address: 'one.ply.gg', port: 1000 });
   assert.equal(await host(), 'one.ply.gg:1000', 'also before the mod ever wrote its file');

@@ -1,25 +1,25 @@
 name: In-app issue report
-description: Report a bug, setup problem, or idea from Seed Hosting
+description: Report a bug, setup problem, or idea from SeedHost
 title: "[Report]: "
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for helping improve Seed Hosting. The details below were filled in by the app and can be edited here.
+        Thanks for helping improve SeedHost. The details below were filled in by the app and can be edited here.
         **Security vulnerability?** Please use [private vulnerability reporting](https://github.com/seedhost/seedhost/security/advisories/new) instead of a public issue.
 
   - type: input
     id: types
     attributes:
       label: Issue type
-      description: Selected in Seed Hosting
+      description: Selected in SeedHost
     validations:
       required: true
 
   - type: input
     id: version
     attributes:
-      label: Seed Hosting version
+      label: SeedHost version
       description: Added from the app
     validations:
       required: true

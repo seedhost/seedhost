@@ -47,7 +47,7 @@ import { RelayNode } from '../dist/src/core/relay.js';
 import { relayHostState, relayStatus } from '../dist/src/core/relay-client.js';
 import { randomUUID } from 'node:crypto';
 
-// These PCs stand in for Seed Hosting 0.8.1, which never handed a group world back by itself: the tests below pin the
+// These PCs stand in for SeedHost 0.8.1, which never handed a group world back by itself: the tests below pin the
 // explicit-recovery protocol that still guards an older app, or a PC that can't prove its server process is gone.
 // Automatic hand-back is covered by group-failed-start-handback.test.mjs.
 const legacy = { groupHandbackCheckMs: 0, groupHandbackWaitMs: 300 };

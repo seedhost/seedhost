@@ -7,7 +7,7 @@ import { PerServerPublicAddresses } from '../dist/src/core/public-address.js';
 
 // A fake playit API (an in-memory tunnel list). Nothing here talks to playit.gg or uses a real agent key.
 const KEY = 'c'.repeat(64), AGENT = '239a25b9-9377-4d34-be26-94f11ec1813e', OTHER_AGENT = '339a25b9-9377-4d34-be26-94f11ec1813e';
-const JAVA = { id: '493875ca-042a-49ea-87ce-0734209d40f8', name: 'Seed Hosting java', tunnel_type: 'minecraft-java', origin: { type: 'agent', details: { agent_id: AGENT, config_data: { fields: [{ name: 'local_ip', value: '127.0.0.1' }, { name: 'local_port', value: '25600' }] } } }, connect_addresses: [{ type: 'auto', value: { address: 'java-world.joinmc.link' } }] };
+const JAVA = { id: '493875ca-042a-49ea-87ce-0734209d40f8', name: 'SeedHost java', tunnel_type: 'minecraft-java', origin: { type: 'agent', details: { agent_id: AGENT, config_data: { fields: [{ name: 'local_ip', value: '127.0.0.1' }, { name: 'local_port', value: '25600' }] } } }, connect_addresses: [{ type: 'auto', value: { address: 'java-world.joinmc.link' } }] };
 
 function fakePlayit({ existing = [JAVA] } = {}) {
   const state = { tunnels: existing.map((tunnel) => structuredClone(tunnel)), creates: [], updates: [], deletes: [], routes: [], next: 0 };

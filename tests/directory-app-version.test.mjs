@@ -9,7 +9,7 @@ import { AccountService, AccountClient } from '../dist/src/core/accounts.js';
 import { AccountIntegration } from '../dist/src/core/account-integration.js';
 import { encodeInvite } from '../dist/src/core/invites.js';
 
-// A friend's Seed Hosting can be too old to join a hosting group from another network (0.7.1 and older have no
+// A friend's SeedHost can be too old to join a hosting group from another network (0.7.1 and older have no
 // route through the account directory at all). The directory now remembers which version each signed-in PC runs, so
 // the owner is told when inviting, and the friend sees the owner's version when an acceptance fails.
 function vault() { const key = randomBytes(32); return { encrypt(v) { const iv = randomBytes(12), c = createCipheriv('aes-256-gcm', key, iv); return Buffer.concat([iv, c.update(v), c.final(), c.getAuthTag()]); }, decrypt(v) { const c = createDecipheriv('aes-256-gcm', key, v.subarray(0, 12)); c.setAuthTag(v.subarray(-16)); return c.update(v.subarray(12, -16), undefined, 'utf8') + c.final('utf8'); } }; }
@@ -37,7 +37,7 @@ async function fixture(t, patch) {
 }
 const befriend = async (a, b, bName) => { await b.integration.socialAccept((await a.integration.socialSend(bName)).id); };
 
-test('the directory remembers each PC’s Seed Hosting version: the owner sees the friend’s, the friend sees the owner’s', async t => {
+test('the directory remembers each PC’s SeedHost version: the owner sees the friend’s, the friend sees the owner’s', async t => {
   const { person } = await fixture(t);
   const alice = await person('alice', '0.9.0'), bob = await person('bob', '0.9.2-test.1');
   await befriend(alice, bob, 'bob');
@@ -49,7 +49,7 @@ test('the directory remembers each PC’s Seed Hosting version: the owner sees t
   assert.equal(request.fromVersion, '0.9.0', 'the friend learns which version the owner runs');
 });
 
-test('an owner inviting a friend whose Seed Hosting is too old to join is told so, in plain words', async t => {
+test('an owner inviting a friend whose SeedHost is too old to join is told so, in plain words', async t => {
   const { person, endpoint } = await fixture(t);
   const alice = await person('alice', '0.9.0');
   // An old app (0.8.1 and before) never reports its version: the directory knows it only as "older than the group minimum" (0.9.0 since keep-this-group-online).
@@ -59,7 +59,7 @@ test('an owner inviting a friend whose Seed Hosting is too old to join is told s
   await old.call('friend-accept', { token: login.token, id: request.id });
   const sent = await alice.integration.send('pugsyfixture', { fingerprint: GROUP, serverId: null });
   assert.equal(sent.friendVersion, null);
-  assert.match(sent.versionWarning, /@pugsyfixture’s Seed Hosting is older than 0\.9\.0/);
+  assert.match(sent.versionWarning, /@pugsyfixture’s SeedHost is older than 0\.9\.0/);
   assert.match(sent.versionWarning, /update/i);
   assert.doesNotMatch(sent.versionWarning, /relay|fingerprint|TLS|directory|rendezvous/i, 'no jargon');
 });

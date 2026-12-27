@@ -116,7 +116,7 @@ const AGAIN = 'press “Set up the group’s address…” again';
 /** playit turned the group's new agent off: the owner's playit account has more agents than its plan allows. */
 export const GROUP_AGENT_OVER_LIMIT = 'playit turned off the group’s new playit agent because your playit.gg account has more agents than its plan allows. Delete old agents you no longer use at playit.gg/account/agents, then press Set up the group’s address… again. Your approval is kept, so you won’t need to approve again.';
 export const GROUP_AGENT_OFFLINE = `playit hasn’t seen the group’s new agent come online yet, so it can’t make the address. Check this PC’s internet connection, then ${AGAIN}. Your approval is kept, so you won’t need to approve again.`;
-export const GROUP_ADDRESS_SLOW = `playit is still preparing the group’s address. Wait a minute, then ${AGAIN}. Seed Hosting picks up the same address, so no new approval is needed.`;
+export const GROUP_ADDRESS_SLOW = `playit is still preparing the group’s address. Wait a minute, then ${AGAIN}. SeedHost picks up the same address, so no new approval is needed.`;
 
 /** `hosting` marks a copy held only for the current hosting session (any leftover is deleted at the next start). */
 interface Stored { version: 1; record: SharedAddressRecord; encryptedKey: string; hosting: boolean }
@@ -169,7 +169,7 @@ export async function removeGroupAddress(api: SharedAddressDeps['api'], key: str
     // The list lags a few seconds behind a deletion: confirm it before the job is dropped.
     for (let attempt = 0; ; attempt++) {
       if (!await listed()) return;
-      if (attempt >= 10) throw new Error('playit still lists the group’s address. Seed Hosting tries again later.');
+      if (attempt >= 10) throw new Error('playit still lists the group’s address. SeedHost tries again later.');
       await new Promise((resolve) => setTimeout(resolve, Math.max(1, pollMs)));
     }
   } catch (error) {
@@ -454,7 +454,7 @@ export class GroupSharedAddress {
       const tunnel = list.tunnels.find((entry: any) => entry?.id === record.tunnelId);
       if (!tunnel) throw new Error('The group’s playit tunnel is gone. Ask the group owner to set the group address up again.');
       const fields = tunnel?.origin?.details?.config_data?.fields;
-      if (tunnel?.tunnel_type !== 'minecraft-java' || tunnel?.origin?.details?.agent_id !== record.agentId || !Array.isArray(fields)) throw new Error('The group’s playit tunnel was changed outside Seed Hosting. It was not used.');
+      if (tunnel?.tunnel_type !== 'minecraft-java' || tunnel?.origin?.details?.agent_id !== record.agentId || !Array.isArray(fields)) throw new Error('The group’s playit tunnel was changed outside SeedHost. It was not used.');
       if (tunnel.user_enabled === false || tunnel.disabled_by_admin === true) throw new Error('The group’s playit tunnel is disabled in the playit account.');
       const { hostname } = tunnelEndpoints(tunnel);
       if (hostname !== record.address) throw new Error('The group’s public address changed at playit. No different address is advertised; ask the group owner to set it up again.');

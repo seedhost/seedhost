@@ -38,7 +38,7 @@ for (const theme of ['dark', 'light']) test(`${theme}: one labelled, outlined wo
     }
     if (dialog) await page.locator(dialog).evaluate(el => el.showModal());
     const lockup = page.locator(container);
-    const mark = lockup.getByRole('img', {name: 'Seed Hosting', exact: true});
+    const mark = lockup.getByRole('img', {name: 'SeedHost', exact: true});
     assert.equal(await mark.locator('use[href="#seed-wordmark"]').count(), 1, container);
     const box = await mark.locator('use').boundingBox();
     assert.ok(box.width >= 100 && box.height >= 14, `${container} lettering: ${JSON.stringify(box)}`);
@@ -106,7 +106,7 @@ for (const theme of ['dark', 'light']) test(`${theme}: the splash grows once bef
   assert.ok(start.duration >= 600, 'slower, readable growth');
   assert.equal(await page.locator('.splash-orbit, .splash-track').count(), 0);
   assert.equal(await page.locator('#splash-status').evaluate(el => getComputedStyle(el).opacity), '1');
-  assert.equal(await page.locator('.splash-word').textContent(), 'Seed Hosting');
+  assert.equal(await page.locator('.splash-word').textContent(), 'SeedHost');
   for (let n = 0; n < 12; n++) {
     const pose = await frame(page, '#splash', start.delay + (n + .5) * start.growth / 12);
     // Chromium interpolates percentage transforms in fractional CSS pixels.

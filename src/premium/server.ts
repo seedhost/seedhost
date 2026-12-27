@@ -137,8 +137,8 @@ function sendHtml(res: ServerResponse, statusCode: number, title: string, headin
     <p class="eyebrow">SeedHost Premium</p>
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(detail)}</p>
-    ${autoOpen ? `<a class="btn" href="${safeDeepLink}">Return to Seed Hosting</a>` : '<p>Return to your isolated Seed Hosting test window.</p>'}
-    <p class="fine">You can safely close this tab — the Seed Hosting desktop app updates your plan automatically.</p>
+    ${autoOpen ? `<a class="btn" href="${safeDeepLink}">Return to SeedHost</a>` : '<p>Return to your isolated SeedHost test window.</p>'}
+    <p class="fine">You can safely close this tab — the SeedHost desktop app updates your plan automatically.</p>
   </main>
   ${autoOpen ? `<script>setTimeout(function(){ window.location.href = ${JSON.stringify(deepLinkUrl)}; }, 400);</script>` : ''}
 </body>
@@ -535,7 +535,7 @@ export class PremiumService {
         200,
         synced ? 'Subscription Active' : 'Payment not confirmed',
         synced ? 'Your SeedHost Premium plan is active!' : 'Payment not confirmed yet',
-        synced ? 'Your selected add-ons are ready in the desktop app.' : 'Check your plan in Seed Hosting before trying again.',
+        synced ? 'Your selected add-ons are ready in the desktop app.' : 'Check your plan in SeedHost before trying again.',
         synced ? `seedhost://premium/return?status=success&session_id=${encodeURIComponent(sessionId)}`
           : 'seedhost://premium/return?status=portal',
         this.options.autoOpenDesktop,
@@ -548,7 +548,7 @@ export class PremiumService {
         200,
         'Checkout Canceled',
         'Checkout canceled',
-        'No payment was made and nothing changed on your account. You can customize your plan anytime in Seed Hosting.',
+        'No payment was made and nothing changed on your account. You can customize your plan anytime in SeedHost.',
         'seedhost://premium/return?status=canceled',
         this.options.autoOpenDesktop,
       );
@@ -560,7 +560,7 @@ export class PremiumService {
         200,
         'Billing Updated',
         'Billing settings saved',
-        'Your Stripe billing changes are synced back to Seed Hosting.',
+        'Your Stripe billing changes are synced back to SeedHost.',
         'seedhost://premium/return?status=portal',
         this.options.autoOpenDesktop,
       );

@@ -22,7 +22,7 @@ function clampMspt(value: number): number {
   return Math.round(Math.max(0, Math.min(60_000, value)) * 10) / 10;
 }
 
-/** The commands Seed Hosting sends to ask a server for its tick speed, by loader family. */
+/** The commands SeedHost sends to ask a server for its tick speed, by loader family. */
 export const TICK_PROBE_COMMANDS = Object.freeze({ vanilla: 'tick query', plugins: 'tps', forge: 'forge tps', neoforge: 'neoforge tps' });
 
 const PROBE_REPLIES = [
@@ -38,7 +38,7 @@ const PROBE_REPLIES = [
 ];
 
 /**
- * True for a server line that answers one of Seed Hosting's tick-speed questions (TICK_PROBE_COMMANDS), including the
+ * True for a server line that answers one of SeedHost's tick-speed questions (TICK_PROBE_COMMANDS), including the
  * "unknown command" reply of a server too old to have one. These lines are kept out of the Console the user reads.
  */
 export function isTickProbeLine(line: string): boolean {

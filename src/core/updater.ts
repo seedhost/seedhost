@@ -1119,11 +1119,11 @@ export class Updater {
     if (!SAFE_TAG_RE.test(candidate.tag)) throw new Error('The release tag format is not valid');
     const env = this.gitEnv();
     const { stdout: inside } = await runCommandAsync('git', ['-C', sourceRoot, 'rev-parse', '--is-inside-work-tree'], { env, timeoutMs: 15000 })
-      .catch(() => { throw new Error('This Seed Hosting folder is not a git checkout, so it cannot self-update from source'); });
-    if (inside.trim() !== 'true') throw new Error('This Seed Hosting folder is not a git checkout, so it cannot self-update from source');
+      .catch(() => { throw new Error('This SeedHost folder is not a git checkout, so it cannot self-update from source'); });
+    if (inside.trim() !== 'true') throw new Error('This SeedHost folder is not a git checkout, so it cannot self-update from source');
     const { stdout: dirty } = await runCommandAsync('git', ['-C', sourceRoot, 'status', '--porcelain', '--untracked-files=no'], { env, timeoutMs: 15000 });
     if (dirty.trim().length > 0) {
-      throw new Error('This Seed Hosting folder has uncommitted local changes. Commit or stash them before updating.');
+      throw new Error('This SeedHost folder has uncommitted local changes. Commit or stash them before updating.');
     }
     const expectedSha = await this.resolveTagCommitSha(candidate.tag);
     const repo = this.options.repo ?? UPDATE_REPO;

@@ -39,7 +39,7 @@ async function startRelay(t: TestContext, root: string, identity?: PeerIdentity,
 async function host(t: TestContext, root: string, name: string, relay: RelayNode, identity?: PeerIdentity, confirm = async () => true) {
   const id = identity ?? await createIdentity();
   const app = new SeedHostApplication(path.join(root, name), id, {
-    // Protocol tests: these PCs stand in for Seed Hosting 0.8.1, which never handed a world back by itself.
+    // Protocol tests: these PCs stand in for SeedHost 0.8.1, which never handed a world back by itself.
     groupHandbackCheckMs: 0, groupHandbackWaitMs: 300,
     confirmIncomingHandoff: confirm,
     // Explicit local approval for a synthetic process; never a peer-provided runtime.

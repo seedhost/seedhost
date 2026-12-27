@@ -16,7 +16,7 @@ import type { UdpEndpoint } from './udp-tunnel.js';
 import type { VoiceAddressState } from './voice-gateway.js';
 
 /*
- * "Keep this group online" inside one PC's Seed Hosting (docs/always-on.md): ties the group helpers this PC runs, its
+ * "Keep this group online" inside one PC's SeedHost (docs/always-on.md): ties the group helpers this PC runs, its
  * own playit agent and the app together. Electron-free; the desktop main process creates one and forwards IPC to it.
  */
 
@@ -530,7 +530,7 @@ export class KeepOnlineService {
       const owner = relay.ownerName;
       view = { address: null, addressState: 'off', addressSource: 'group', addressPhase: 'needs-setup', addressAction: 'owner',
         addressStep: 'needs-approval', addressApproveUrl: null, addressErrorKind: null, retryAttempt: 0, retriesExhausted: false,
-        addressDetail: `Open Seed Hosting on ${owner ? owner + '’s' : 'the group owner’s'} PC once to bring the group’s address here.` };
+        addressDetail: `Open SeedHost on ${owner ? owner + '’s' : 'the group owner’s'} PC once to bring the group’s address here.` };
     } else {
       const gateway = this.deps.publicAddress.groupGatewayStatus(fingerprint);
       numericAddress = gateway.numericAddress ?? null;
@@ -717,7 +717,7 @@ export class KeepOnlineService {
     const shared = this.deps.groupAgent ? local.relay.sharedAddressCredential() : null;
     if (shared === 'unreadable') return this.status(fingerprint);
     if (!shared && !await this.deps.publicAddress.agentApproved()) {
-      if (!this.deps.publicAddress.connectAgent) throw new Error('This build of Seed Hosting can’t set up playit.gg here.');
+      if (!this.deps.publicAddress.connectAgent) throw new Error('This build of SeedHost can’t set up playit.gg here.');
       this.approving.add(fingerprint);
       if (!this.voices.get(fingerprint)?.run) this.voices.delete(fingerprint);
       await this.deps.publicAddress.connectAgent();

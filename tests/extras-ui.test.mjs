@@ -51,7 +51,7 @@ test('voice chat and far terrain are one switch each, and call the backend with 
 
 test('a running server says whether friends can really talk', async () => {
   const live = (state, detail = null) => ({ state: 'running', voice: voice({ enabled: true, live: { port: 24454, address: 'voice.at.ply.gg:41234', state, detail } }), terrain: terrain({ enabled: true }) });
-  const cases = [['ready', null, /Friends can talk from anywhere/], ['checking', null, /Checking the public voice address/], ['own', null, /Using your voice address voice\.at\.ply\.gg:41234/], ['local', null, /for this network only/], ['problem', 'Voice chat needs a newer Seed Hosting on the PC that keeps the group online. Update it there.', /may not hear each other\. Voice chat needs a newer Seed Hosting/]];
+  const cases = [['ready', null, /Friends can talk from anywhere/], ['checking', null, /Checking the public voice address/], ['own', null, /Using your voice address voice\.at\.ply\.gg:41234/], ['local', null, /for this network only/], ['problem', 'Voice chat needs a newer SeedHost on the PC that keeps the group online. Update it there.', /may not hear each other\. Voice chat needs a newer SeedHost/]];
   for (const [state, detail, expected] of cases) {
     await show(live(state, detail));
     await page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#settings-voice-help').textContent), expected.source);
@@ -81,9 +81,9 @@ test('both switches are on Overview, work there, and stay in step with Server se
   assert.equal(await page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').length), 2);
   if (process.env.EXTRAS_SHOTS) await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, 'overview-on.png') });
 
-  await show({ state: 'running', voice: voice({ enabled: true, live: { port: 24454, address: null, state: 'problem', detail: 'Voice chat needs a newer Seed Hosting on the PC that keeps the group online. Update it there.' } }), terrain: terrain({ enabled: true }) }, 'overview');
+  await show({ state: 'running', voice: voice({ enabled: true, live: { port: 24454, address: null, state: 'problem', detail: 'Voice chat needs a newer SeedHost on the PC that keeps the group online. Update it there.' } }), terrain: terrain({ enabled: true }) }, 'overview');
   await page.waitForFunction(() => document.querySelector('#overview-voice-help').classList.contains('is-warning'));
-  assert.match(await page.locator('#overview-voice-help').textContent(), /needs a newer Seed Hosting on the PC that keeps the group online/);
+  assert.match(await page.locator('#overview-voice-help').textContent(), /needs a newer SeedHost on the PC that keeps the group online/);
   assert.equal(await page.locator('#overview-voice-switch').isDisabled(), true);
   if (process.env.EXTRAS_SHOTS) await page.screenshot({ path: path.join(process.env.EXTRAS_SHOTS, 'overview-problem.png') });
 

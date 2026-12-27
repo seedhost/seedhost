@@ -1,4 +1,4 @@
-/* Seed Hosting shell: small presentational wiring for the sidebar and server header.
+/* SeedHost shell: small presentational wiring for the sidebar and server header.
    Renders derived visuals only (initials, badges, icons). It never calls the backend and owns no state. */
 'use strict';
 (() => {

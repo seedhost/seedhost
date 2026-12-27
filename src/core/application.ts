@@ -1252,16 +1252,16 @@ export class SeedHostApplication {
     const chosen = chosenFolderOf(this.root, entry.serverDir), ownFolder = chosen !== undefined;
     const ownLedger = path.dirname(path.resolve(entry.ledgerFile)) === path.resolve(this.root);
     if (ownFolder) { try { await rm(entry.serverDir, { recursive: true, force: true }); } catch { leftover.push(entry.serverDir); } }
-    else leftover.push(entry.serverDir + ' (not a Seed Hosting managed copy, so it was not deleted)');
+    else leftover.push(entry.serverDir + ' (not a SeedHost managed copy, so it was not deleted)');
     // A folder the user chose keeps no leftovers of a deleted server: its older copies go too, and an emptied
-    // “Seed Hosting servers” folder is removed. Seed Hosting's own folder is tidied by Clean up as before.
+    // “Seed Hosting servers” folder is removed. SeedHost's own folder is tidied by Clean up as before.
     if (typeof chosen === 'string') {
       const container = path.dirname(path.resolve(entry.serverDir));
       await this.sweepServerContainer(container).catch(() => undefined);
       await tidyEmptyContainer(this.root, container);
     }
     if (ownLedger) { try { await rm(entry.ledgerFile, { force: true }); } catch { leftover.push(entry.ledgerFile); } }
-    else leftover.push(entry.ledgerFile + ' (outside Seed Hosting’s data folder, so it was not deleted)');
+    else leftover.push(entry.ledgerFile + ' (outside SeedHost’s data folder, so it was not deleted)');
     // Per-server dedicated stores (in a chosen folder or managed/stores) are deleted outright once unused; the shared
     // AppData store only prunes revisions no remaining server references.
     let pruned = null;
@@ -1406,7 +1406,7 @@ export class SeedHostApplication {
 
   private groupAddressFor(fingerprint: string): GroupSharedAddress {
     const deps = this.options.groupAddress;
-    if (!deps) throw new Error('Public addresses are not available in this build of Seed Hosting');
+    if (!deps) throw new Error('Public addresses are not available in this build of SeedHost');
     let address = this.groupAddresses.get(fingerprint);
     if (!address) {
       // Each step of the owner's setup refreshes the UI, so the panel shows what the setup is waiting for.
@@ -1590,7 +1590,7 @@ export class SeedHostApplication {
         detail: !remote.hosting
           ? (keepOn.addressPhase === 'online' ? `Kept online by ${keepOn.deviceName}. It answers whenever someone is hosting.` : keepOn.addressDetail || 'Reserved for this group. It answers whenever someone is hosting.')
           : verifiedAt ? 'Verified: Minecraft answered through this address just now.'
-          : 'Someone is hosting, but Minecraft has not answered through this address yet. Seed Hosting checks again automatically.',
+          : 'Someone is hosting, but Minecraft has not answered through this address yet. SeedHost checks again automatically.',
       };
     }
     if (!remote.configured || !remote.address) return { configured: false, address: null, port: null, hosting: false, detail: 'No public address is shared with this group yet.', verifiedAt: null };
@@ -1601,7 +1601,7 @@ export class SeedHostApplication {
     return { configured: true, address: remote.address, port: remote.port, hosting: remote.hosting, verifiedAt,
       detail: !remote.hosting ? 'Reserved for this group. It answers whenever someone is hosting.'
         : verifiedAt ? 'Verified: Minecraft answered through this address just now.'
-        : 'Someone is hosting, but Minecraft has not answered through this address yet. Seed Hosting checks again automatically.' };
+        : 'Someone is hosting, but Minecraft has not answered through this address yet. SeedHost checks again automatically.' };
   }
 
   /** One Minecraft status ping through a public address (the same check a solo world's address gets). */
@@ -1937,7 +1937,7 @@ export class SeedHostApplication {
       const why = String((error as Error)?.message ?? error);
       // A group that answers "no" won't change its mind; anything else (no internet, playit down) is worth another try.
       const refused = /^Relay refused|untrusted|Invite required|disband|no longer holds/i.test(why);
-      if (!attempt || refused) this.log('The group’s shared public address could not start on this PC: ' + why.replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) + (refused ? '' : ' Seed Hosting keeps trying while the server runs.'), server.id);
+      if (!attempt || refused) this.log('The group’s shared public address could not start on this PC: ' + why.replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) + (refused ? '' : ' SeedHost keeps trying while the server runs.'), server.id);
       if (!refused) this.retryGroupSharedAddress(server.id, attempt);
       return false;
     }
@@ -1972,7 +1972,7 @@ export class SeedHostApplication {
       this.log(`Players reach this PC through the group’s address, which ${keptBy}’s PC keeps online.`, server.id);
       return true;
     } catch (error) {
-      if (!attempt) this.log('The group’s address could not reach this PC: ' + String((error as Error)?.message ?? error).slice(0, 300) + ' Seed Hosting keeps trying while the server runs.', server.id);
+      if (!attempt) this.log('The group’s address could not reach this PC: ' + String((error as Error)?.message ?? error).slice(0, 300) + ' SeedHost keeps trying while the server runs.', server.id);
       this.retryGroupSharedAddress(server.id, attempt);
       return false;
     }
@@ -2157,7 +2157,7 @@ export class SeedHostApplication {
   private async removeGroupAddressFromPlayit(taken: { record: SharedAddressRecord; key: string }): Promise<'removed' | 'pending'> {
     const jobs = this.playitCleanup()!;
     const { removed } = await jobs.run(await jobs.add(taken.record, taken.key));
-    this.log(removed ? 'The group’s address was removed from playit.gg.' : 'The group’s address could not be removed from playit.gg yet (playit can’t be reached). Seed Hosting keeps trying.');
+    this.log(removed ? 'The group’s address was removed from playit.gg.' : 'The group’s address could not be removed from playit.gg yet (playit can’t be reached). SeedHost keeps trying.');
     return removed ? 'removed' : 'pending';
   }
 
@@ -2640,7 +2640,7 @@ export class SeedHostApplication {
     }
   }
 
-  /** What the location prompt shows first: Seed Hosting's own folder and the last folder the user chose, with free space. */
+  /** What the location prompt shows first: SeedHost's own folder and the last folder the user chose, with free space. */
   async serverLocationDefaults(): Promise<{ defaultFolder: string; defaultFreeBytes: number | null; last: ServerLocationView | null }> {
     const last = await readLastLocation(this.root);
     return { defaultFolder: defaultServerContainer(this.root), defaultFreeBytes: await freeBytesAt(this.root), last: last ? await this.inspectServerLocation(last) : null };
@@ -2708,7 +2708,7 @@ export class SeedHostApplication {
       const ownership = await this.ledger().statusOrNull().catch(() => undefined);
       if (!ownership) blocker = 'This server’s ownership record can’t be read, so its files can’t be moved safely right now.';
       else if (ownership.state === 'hosting') blocker = 'Stop the server before moving its files.';
-      else if (ownership.state === 'uncertain') blocker = 'Seed Hosting isn’t sure the server stopped cleanly. Press Confirm stopped & recover at the top of its page first, then move its files.';
+      else if (ownership.state === 'uncertain') blocker = 'SeedHost isn’t sure the server stopped cleanly. Press Confirm stopped & recover at the top of its page first, then move its files.';
       else if (ownership.state === 'offered' || ownership.offer) blocker = 'This world is being handed to another PC right now. Try again when that finishes.';
       else if (ownership.state === 'transferred' && !(server.group && ownership.owner === server.group.fingerprint)) {
         blocker = 'This world isn’t held by this PC right now. Take it back before moving its files.';
@@ -2773,7 +2773,7 @@ export class SeedHostApplication {
       // only those no other server's history still reaches. A pending claim keeps everything for its recovery; a joined
       // group whose world isn't downloaded yet has no history here and doesn't block this.
       if (this.saved.activation) {
-        this.log('The moved server’s old backups were left in Seed Hosting’s folder while a shared world is being set up; Clean up removes them later.');
+        this.log('The moved server’s old backups were left in SeedHost’s folder while a shared world is being set up; Clean up removes them later.');
         return { removed: false, leftover: null };
       }
       try {
@@ -2835,7 +2835,7 @@ export class SeedHostApplication {
   /** Delete a server folder that was moved away, if it is one of this app's own copies and nothing uses it. */
   private async removeOldServerFolder(from: string): Promise<{ removed: boolean; leftover: string | null }> {
     const chosen = chosenFolderOf(this.root, from);
-    if (chosen === undefined) return { removed: false, leftover: `${from} was kept, because it isn’t one of Seed Hosting’s own folders.` };
+    if (chosen === undefined) return { removed: false, leftover: `${from} was kept, because it isn’t one of SeedHost’s own folders.` };
     if (this.saved.servers.some(entry => samePath(entry.serverDir, from))) return { removed: false, leftover: null };
     try { await rm(from, { recursive: true, force: true }); }
     catch (error) {
@@ -2857,7 +2857,7 @@ export class SeedHostApplication {
 
   /**
    * Move the selected server's working folder (world, mods, settings) AND its per-server backup/snapshot history to a
-   * folder the user chose, or back to Seed Hosting's own folder with `null`. Shared app data (Java runtimes, AOT cache,
+   * folder the user chose, or back to SeedHost's own folder with `null`. Shared app data (Java runtimes, AOT cache,
    * ownership records) stays in AppData. Allowed only while stopped and held by this PC (or parked at this world's
    * group relay, changing only where this PC's copy lives). Copy -> verify every file & backup -> atomic state.json
    * switch -> clean up old copies. A journal recovers if the app quits or crashes mid-move.
@@ -2881,7 +2881,7 @@ export class SeedHostApplication {
     const ownership = await this.ledger().statusOrNull().catch(() => undefined);
     if (!ownership) throw new Error('This server’s ownership record can’t be read, so its files can’t be moved safely right now.' + unchanged);
     if (ownership.state === 'hosting') throw new Error('Stop the server before moving its files.' + unchanged);
-    if (ownership.state === 'uncertain') throw new Error('Seed Hosting isn’t sure the server stopped cleanly. Press Confirm stopped & recover at the top of its page first, then move its files.' + unchanged);
+    if (ownership.state === 'uncertain') throw new Error('SeedHost isn’t sure the server stopped cleanly. Press Confirm stopped & recover at the top of its page first, then move its files.' + unchanged);
     if (ownership.state === 'offered' || ownership.offer) throw new Error('This world is being handed to another PC right now. Try again when that finishes.' + unchanged);
     if (ownership.state === 'transferred' && !(server.group && ownership.owner === server.group.fingerprint)) {
       throw new Error('This world isn’t held by this PC right now. Take it back before moving its files.' + unchanged);
@@ -3422,7 +3422,7 @@ export class SeedHostApplication {
           if(!job.dailyTime&&job.nextRunAt>Date.now()+job.intervalMinutes*60000+60000&&now>=Date.now()-60000)await this.skipSchedule(job,now,null).catch(()=>undefined);
           continue;
         } else if(job.dailyTime&&(job.action==='stop'||job.action==='restart')&&now-job.nextRunAt>MISSED_DAILY_MS){
-          await this.skipSchedule(job,now,'Skipped: this PC was asleep or Seed Hosting was closed at that time').catch(()=>undefined);
+          await this.skipSchedule(job,now,'Skipped: this PC was asleep or SeedHost was closed at that time').catch(()=>undefined);
           continue;
         }
         if (job.action==='announce' && (active?.id!==job.serverId||this.process?.state!=='running'))continue;
@@ -4428,7 +4428,7 @@ export class SeedHostApplication {
   }
 
   /**
-   * Make `dir` (Seed Hosting's own copy, never the user's files) ready to start: accept the EULA when the user did,
+   * Make `dir` (SeedHost's own copy, never the user's files) ready to start: accept the EULA when the user did,
    * record the loader and version for the Mods tab, and keep the server's own port unless another world on this PC
    * already uses it. Returns whether any file changed.
    */
@@ -4515,7 +4515,7 @@ export class SeedHostApplication {
         const plan = await this.planImport(root, 'zip', captured.memoryMiB, captured.eulaAccepted);
         const detected = plan.detected as DetectedServer & { gameVersion: string };
         const serverId = newServerId();
-        // The unpacked files are Seed Hosting's own, so they are made ready before the first backup is taken.
+        // The unpacked files are SeedHost's own, so they are made ready before the first backup is taken.
         await this.prepareImportedFiles(root, detected, serverId, captured.eulaAccepted);
         this.reportZipImport({ phase: 'copying' });
         const result = await importServer(root, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
@@ -5237,7 +5237,7 @@ export class SeedHostApplication {
 
   /**
    * `options.location` is where a group world that is not on this PC yet is installed: a folder the user chose, or
-   * null / absent for Seed Hosting's own folder. It is checked before anything is asked of the group, and ignored when
+   * null / absent for SeedHost's own folder. It is checked before anything is asked of the group, and ignored when
    * the world is already on this PC.
    */
   async startGroupWithApproval(fingerprint: string, confirm: (approval: LaunchApproval) => Promise<boolean>, options: SharedInstallOptions & { keepConsole?: boolean } = {}): Promise<void> {
@@ -6325,7 +6325,7 @@ export class SeedHostApplication {
       plan.set('mod-downloads', await paths((await entriesOf(dir)).map((name) => path.join(dir, name)), (info) => settled(info.newestMs)));
     }
 
-    // Java runtimes Seed Hosting downloaded that no world's launch settings use.
+    // Java runtimes SeedHost downloaded that no world's launch settings use.
     {
       const dir = path.join(this.root, 'runtimes');
       const candidates: string[] = [];
@@ -6481,7 +6481,7 @@ export class SeedHostApplication {
         (admission.phase === 'stopped' || admission.phase === 'cancelled')) admission = null;
     if (admission && (admission.deviceId !== this.identity.fingerprint || admission.relayFingerprint !== server.group.fingerprint)) {
       const other = this.saved.peers.find((peer) => peer.fingerprint === admission!.relayFingerprint);
-      throw new Error(`This world’s last hosting session belongs to a different hosting group${other ? ` (${other.name} · ${other.host}:${other.port})` : ''} and isn’t finished. Make sure the PC that keeps that group online is on with Seed Hosting open, then quit and reopen Seed Hosting here to finish it.`);
+      throw new Error(`This world’s last hosting session belongs to a different hosting group${other ? ` (${other.name} · ${other.host}:${other.port})` : ''} and isn’t finished. Make sure the PC that keeps that group online is on with SeedHost open, then quit and reopen SeedHost here to finish it.`);
     }
     // Nothing to recover on this PC: it never hosted this world in this group, or its last session here ended and the
     // world has since moved on (parked on the always-on PC). The relay only answers its current holder, so asking it
@@ -7228,7 +7228,7 @@ export class SeedHostApplication {
     } finally { await rm(stage, { recursive: true, force: true }); }
   }
 
-  /** What Seed Hosting fixed (or refused) at the last mod check, per server: shown in the Mods tab. */
+  /** What SeedHost fixed (or refused) at the last mod check, per server: shown in the Mods tab. */
   private readonly modNotices = new Map<string, { at: number; fixes: string[]; problem: string | null }>();
 
   private async modSafetyView(server: SavedServer, loader: ModLoader | null) {
@@ -7346,7 +7346,7 @@ export class SeedHostApplication {
       const target = await modTarget(server.serverDir, await readModIndex(server.serverDir));
       const undo = await workingModsUndo(server.serverDir, target.loader);
       if (undo.madeFor) throw new Error(`The mods that last worked were made for Minecraft ${undo.madeFor} or another mod loader, so they can’t be used now. To go back, restore the backup from before the switch in Backups.`);
-      if (!undo.savedAt) throw new Error('There is no saved set of mods for this world yet: it hasn’t started with mods on this version of Seed Hosting.');
+      if (!undo.savedAt) throw new Error('There is no saved set of mods for this world yet: it hasn’t started with mods on this version of SeedHost.');
       if (!undo.available) throw new Error('The mods are already the ones that last worked.');
       const manifest = await restoreModSet(server.serverDir, path.join(server.serverDir, LAST_WORKING_DIR), target.loader);
       const message = 'Put back the mods that last worked';
@@ -7971,7 +7971,7 @@ export class SeedHostApplication {
     if (!custody || custody.state !== 'transferred' || custody.owner === this.identity.fingerprint || custody.owner === next) return;
     const holder = this.saved.peers.find((peer) => peer.fingerprint === custody.owner);
     const where = holder ? `the always-on PC of another hosting group (${holder.name} · ${holder.host}:${holder.port})` : `another PC (${this.nameOf(custody.owner)})`;
-    throw new Error(`${server.name} is stored on ${where}, so it stays with that group. ${holder ? 'Seed Hosting moves it back to that group by itself when it opens while that PC is on' : 'Take the world back first'}; nothing was changed.`);
+    throw new Error(`${server.name} is stored on ${where}, so it stays with that group. ${holder ? 'SeedHost moves it back to that group by itself when it opens while that PC is on' : 'Take the world back first'}; nothing was changed.`);
   }
 
   /**
@@ -8033,12 +8033,12 @@ export class SeedHostApplication {
     if (custody.state === 'transferred' && custody.owner !== this.identity.fingerprint) {
       if (custody.owner === server.group?.fingerprint) return `${server.name} is resting on its group’s always-on PC, not on this PC. Press Start server to take it back first. Nothing was changed.`;
       const holder = this.saved.peers.find((peer) => peer.fingerprint === custody.owner);
-      if (holder) return `${server.name} isn’t on this PC: it is stored on another PC (${holder.name} · ${holder.host}:${holder.port}), not in the group it is in now. Make sure that PC is on and Seed Hosting is open there, then press Start server again. If it still refuses, quit and reopen Seed Hosting here while that PC is on: it moves the world back to that group by itself. Nothing was changed.`;
+      if (holder) return `${server.name} isn’t on this PC: it is stored on another PC (${holder.name} · ${holder.host}:${holder.port}), not in the group it is in now. Make sure that PC is on and SeedHost is open there, then press Start server again. If it still refuses, quit and reopen SeedHost here while that PC is on: it moves the world back to that group by itself. Nothing was changed.`;
       return `${server.name} isn’t on this PC: another PC${this.nameOf(custody.owner) ? ` (${this.nameOf(custody.owner)})` : ''} has it. Ask that PC to hand it back first. Nothing was changed.`;
     }
     if (custody.state === 'offered') return `A hand-off of ${server.name} is still waiting for an answer, so this PC keeps it locked. Retry or withdraw that hand-off first. Nothing was changed.`;
     if (custody.state === 'hosting') return `${server.name}’s last session on this PC didn’t finish cleanly, so it stays locked. Make sure no ${server.game === 'rust' ? 'Rust server' : 'Java process'} is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
-    return `Seed Hosting can’t confirm how ${server.name}’s last session or hand-off ended, so this PC keeps it locked. Make sure no ${server.game === 'rust' ? 'Rust server' : 'Java process'} is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
+    return `SeedHost can’t confirm how ${server.name}’s last session or hand-off ended, so this PC keeps it locked. Make sure no ${server.game === 'rust' ? 'Rust server' : 'Java process'} is still running, then use Confirm stopped & recover on the server page. Nothing was changed.`;
   }
 
   /** Choose (or clear) the always-on group of the SELECTED world. With no world yet, the choice is the PC's single
@@ -8674,7 +8674,7 @@ export class SeedHostApplication {
             catch (again) { throw new Error(`The world is still on this PC: ${String((again as Error)?.message ?? again)}`, { cause: again }); }
           }
           throw new Error(/file count limit/i.test(message)
-            ? 'The world is still on this PC: it has more files than the group can take. Update Seed Hosting on the group’s PCs, or remove files the server doesn’t need, such as web map tiles, then try again.'
+            ? 'The world is still on this PC: it has more files than the group can take. Update SeedHost on the group’s PCs, or remove files the server doesn’t need, such as web map tiles, then try again.'
             : `The world is still on this PC: ${message}`, { cause: error });
         }
       }
@@ -8787,7 +8787,7 @@ export class SeedHostApplication {
 
   /**
    * The world is checked out to another PC that isn't hosting it (live host sessions are refused before this). Ask the
-   * always-on PC for it, then wait: a current Seed Hosting on that PC hands an idle world back by itself within
+   * always-on PC for it, then wait: a current SeedHost on that PC hands an idle world back by itself within
    * seconds, and the always-on PC releases a PC that never got the world running and has gone quiet. Returns the
    * relay's status once the world is free for this PC; otherwise explains, in plain words, what is still holding it.
    */
@@ -8854,16 +8854,16 @@ export class SeedHostApplication {
   /** Why another PC still holds the group's world after the wait, and what the person who asked can do about it. */
   private heldElsewhereMessage(name: string, release: RelayIdleRelease | null, oldRelay: boolean): string {
     const graceMinutes = Math.max(1, Math.round((release?.releaseAfterMs ?? 3 * 60_000) / 60_000));
-    if (oldRelay) return `${name}’s PC has the world but isn’t hosting it, and it hasn’t handed it back. The group’s always-on PC runs an older Seed Hosting, so it can’t take the world back: update Seed Hosting on every PC in the group, then try again.`;
+    if (oldRelay) return `${name}’s PC has the world but isn’t hosting it, and it hasn’t handed it back. The group’s always-on PC runs an older SeedHost, so it can’t take the world back: update SeedHost on every PC in the group, then try again.`;
     if (release?.observed === 'hosting' && (release.silentForMs ?? 0) < 60_000) return `${name} is hosting right now — try again when they stop.`;
     if (release?.observed === 'hosting') return `${name}’s PC was hosting the world and stopped answering. If that PC is gone for good, anyone in the group can take the world back with Sharing → Group → Recover stuck host… once it has been quiet for 10 minutes (anything played on it since its last hand-off is lost).`;
-    if (release?.observed === 'stopped') return `${name} stopped the world, but their PC hasn’t finished handing it back, so the newest progress is only on that PC. Ask ${name} to open Seed Hosting so it can finish handing the world back.`;
+    if (release?.observed === 'stopped') return `${name} stopped the world, but their PC hasn’t finished handing it back, so the newest progress is only on that PC. Ask ${name} to open SeedHost so it can finish handing the world back.`;
     const quiet = release?.silentForMs ?? 0;
     const starting = release?.observed === 'starting' ? ' (its Start never finished)' : '';
     const minutes = `${graceMinutes} minute${graceMinutes === 1 ? '' : 's'}`;
-    if (release?.observed === 'starting' && quiet < 15_000) return `${name} is starting the world right now, or their Start got stuck. Try again in a minute. If this keeps happening, ask ${name} to update Seed Hosting, or to close Seed Hosting completely: the world then comes back to the group by itself about ${minutes} later.`;
+    if (release?.observed === 'starting' && quiet < 15_000) return `${name} is starting the world right now, or their Start got stuck. Try again in a minute. If this keeps happening, ask ${name} to update SeedHost, or to close SeedHost completely: the world then comes back to the group by itself about ${minutes} later.`;
     if (quiet >= 15_000) return `${name}’s PC has the world but isn’t hosting it${starting}, and it has gone quiet. The group takes the world back by itself once that PC has been quiet for ${graceMinutes} minute${graceMinutes === 1 ? '' : 's'}; try again then.`;
-    return `${name}’s PC has the world but isn’t hosting it${starting}, and it hasn’t handed it back. Ask ${name} to update Seed Hosting, or to close Seed Hosting completely: the world then comes back to the group by itself about ${graceMinutes} minute${graceMinutes === 1 ? '' : 's'} later.`;
+    return `${name}’s PC has the world but isn’t hosting it${starting}, and it hasn’t handed it back. Ask ${name} to update SeedHost, or to close SeedHost completely: the world then comes back to the group by itself about ${graceMinutes} minute${graceMinutes === 1 ? '' : 's'} later.`;
   }
 
   // ---------------------------------------------------------------- group hand-back
@@ -9162,7 +9162,7 @@ export class SeedHostApplication {
     if (container && free !== null && free < neededBytes + reserve) {
       throw new Error(neededBytes > 0
         ? `There isn’t enough free space on that drive: this shared world needs about ${formatBytes(neededBytes)} (world and backup copy) plus ${formatBytes(reserve)} to spare, and ${formatBytes(free)} is free. Free up some space or choose another drive. Nothing was changed.`
-        : `There isn’t enough free space on that drive (${formatBytes(free)} free; Seed Hosting keeps ${formatBytes(reserve)} to spare). Free up some space or choose another drive. Nothing was changed.`);
+        : `There isn’t enough free space on that drive (${formatBytes(free)} free; SeedHost keeps ${formatBytes(reserve)} to spare). Free up some space or choose another drive. Nothing was changed.`);
     }
     const targetStoreDir = container ? path.join(container, SERVER_BACKUPS_FOLDER, newStoreFolderId()) : sharedDefaultStore(this.root);
     if (container && pathTooLong(targetStoreDir, STORE_LONGEST_RELATIVE)) throw new Error(PATH_TOO_LONG + ' Nothing was changed.');
@@ -9362,7 +9362,7 @@ export class SeedHostApplication {
    * housekeeping must never fail a claim that already owns the world.
    */
   private async reclaimSupersededServerDirs(currentDir: string, serverId: string): Promise<void> {
-    // Seed Hosting's own folder, or the “Seed Hosting servers” folder in a location the user chose.
+    // SeedHost's own folder, or the “Seed Hosting servers” folder in a location the user chose.
     if (chosenFolderOf(this.root, currentDir) === undefined) return;
     const serversDir = path.dirname(path.resolve(currentDir));
     // A chosen folder is swept only when it is marked as this profile's own.
@@ -9582,7 +9582,7 @@ export class SeedHostApplication {
     const previousActive = this.saved.activeServerId;
     const previousPending = this.saved.pendingGroups;
     const storeDir = incomingStoreDir ?? sharedDefaultStore(this.root);
-    // The folder the user picked for this shared world (Seed Hosting's own folder when none was picked).
+    // The folder the user picked for this shared world (SeedHost's own folder when none was picked).
     const serverDir = path.join(container ?? defaultServerContainer(this.root), randomUUID());
     // Fast pre-acceptance check only: the copy needs room on its own volume. The copy itself is not made here.
     await this.requireIncomingInstallSpace(serverDir, snapshot);

@@ -23,7 +23,7 @@
     card.classList.toggle('is-fixed', !problem && Boolean(fixes.length));
     $('mod-safety-title').textContent = problem
       ? (/^Didn’t /.test(problem) ? 'This change wasn’t made' : 'The server can’t start with these mods yet')
-      : fixes.length ? 'Seed Hosting fixed this by itself' : 'Your mods changed since this world last started';
+      : fixes.length ? 'SeedHost fixed this by itself' : 'Your mods changed since this world last started';
     $('mod-safety-text').textContent = problem ?? (fixes.length ? '' : 'If the server doesn’t start now, put back the mods that last worked.');
     $('mod-safety-text').hidden = !$('mod-safety-text').textContent;
     const list = $('mod-safety-fixes');

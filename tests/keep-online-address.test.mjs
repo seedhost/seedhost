@@ -82,7 +82,7 @@ test('players use one address; it reaches whoever hosts, and says "nobody is hos
 
 // Mixed versions: an 0.8.2 PC hosting would never open its tunnels, so friends would see "nobody is hosting" while it
 // hosts. The group refuses its Start up front, in plain words, instead of failing silently.
-test('an older Seed Hosting is refused before it starts hosting a group kept online, with the update to make', async (t) => {
+test('an older SeedHost is refused before it starts hosting a group kept online, with the update to make', async (t) => {
   assert.equal(GROUP_MIN_LABEL, '0.9.0');
   assert.equal(tooOldForGroups('0.8.2-alpha'), true);
   assert.equal(tooOldForGroups('0.9.0-test.4'), false);
@@ -106,7 +106,7 @@ test('an older Seed Hosting is refused before it starts hosting a group kept onl
   const revision = () => ({ generation: held.generation, snapshotId: held.snapshotId, lineage: held.lineage, reservation: randomUUID() });
   await relay.setAlwaysOn(owner.identity.fingerprint, 'address');
   // What an 0.8.2 app sends: the plain host-start.
-  await assert.rejects(relayHostState(friend.identity, peer, 'host-start', revision()), /needs Seed Hosting 0\.9\.0 or newer on every PC.*Update Seed Hosting/);
+  await assert.rejects(relayHostState(friend.identity, peer, 'host-start', revision()), /needs SeedHost 0\.9\.0 or newer on every PC.*Update SeedHost/);
   // A current app says it opens its tunnels, and is admitted (then this test cancels that start).
   const current = revision();
   await relayHostState(friend.identity, peer, 'host-start', current, { tunnels: true });

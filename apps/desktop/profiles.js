@@ -1,4 +1,4 @@
-/* Seed Hosting profiles: everyone's look (colour, bio, photo) wherever a person appears, and the Profile page's
+/* SeedHost profiles: everyone's look (colour, bio, photo) wherever a person appears, and the Profile page's
    "Your look" section. Profile data comes only from the main process, which checked every photo's bytes; this file
    still paints a photo only from a data:image PNG/WebP URL, and draws initials with CSS so names read unchanged. */
 'use strict';
@@ -161,7 +161,7 @@
   }
 
   // ---- Photo: choose, crop to a circle, shrink to 256 px and re-encode under 128 KB, all on this PC ----
-  const UNREADABLE = 'That file isn’t a picture Seed Hosting can use. Choose a PNG, JPEG or WebP image.';
+  const UNREADABLE = 'That file isn’t a picture SeedHost can use. Choose a PNG, JPEG or WebP image.';
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   function geometry(size) {
     const b = crop.bitmap, scale = Math.max(size / b.width, size / b.height) * crop.zoom, w = b.width * scale, h = b.height * scale;

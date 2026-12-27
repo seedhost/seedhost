@@ -37,7 +37,7 @@ async function startRelay(t, root) {
 async function member(t, root, name, relay) {
   const identity = await createIdentity();
   const app = new SeedHostApplication(path.join(root, name), identity, {
-    // These PCs vanish or stand in for Seed Hosting 0.8.1, so they never hand a world back by themselves.
+    // These PCs vanish or stand in for SeedHost 0.8.1, so they never hand a world back by themselves.
     groupHandbackCheckMs: 0,
     resolveGroupLaunchProfile: async () => ({ executable: process.execPath, args: [path.resolve('tools/fake-java-server.mjs'), '--lifetime-ms=30000'] }),
   });

@@ -18,7 +18,7 @@ import type { AccountEndpoint } from './accounts.js';
 const FINGERPRINT = /^[a-f0-9]{64}$/;
 const SESSION = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const OPS = new Set(['relay-host', 'relay-accept', 'relay-connect', 'relay-standby']);
-export const HOST_OFFLINE_MESSAGE = 'The group’s host PC is offline right now (Seed Hosting is closed there, or it has no internet). Ask them to open Seed Hosting, then try again.';
+export const HOST_OFFLINE_MESSAGE = 'The group’s host PC is offline right now (SeedHost is closed there, or it has no internet). Ask them to open SeedHost, then try again.';
 const UNSUPPORTED = 'Unsupported account operation';
 
 interface HostEntry { socket: TLSSocket; ip: string }

@@ -4,11 +4,11 @@ Optional. Local hosting and the relay never need it.
 
 A **relay player address** (see [game gateway](game-gateway.md)) lets friends reach your server over
 Tailscale or your LAN. That is not a public address: a friend with no VPN, on another network, cannot
-use it. To give everyone one ordinary Minecraft address — `something.tun.ply.gg` — Seed Hosting can
+use it. To give everyone one ordinary Minecraft address — `something.tun.ply.gg` — SeedHost can
 connect to a free [playit.gg](https://playit.gg) agent that already runs on your always-on PC.
 
 The one-click option below downloads and runs playit's official agent for you. The advanced option uses an
-agent you already run. Seed Hosting never changes your router, firewall or startup entries either way.
+agent you already run. SeedHost never changes your router, firewall or startup entries either way.
 
 ## Why the address points at the always-on PC
 
@@ -27,21 +27,21 @@ the player gateway is enabled on it.
 
 In the **Setup guide → Public address** step (shown right after creating a world), press **Sign in with playit.gg**:
 
-1. Seed Hosting downloads playit.gg's official agent (`v1.0.10`, SHA-256 checked) into its own profile folder.
-2. A sandboxed playit.gg sign-in window opens inside Seed Hosting. Sign in (or make a free account) and press **Approve**. The window closes automatically once approved.
+1. SeedHost downloads playit.gg's official agent (`v1.0.10`, SHA-256 checked) into its own profile folder.
+2. A sandboxed playit.gg sign-in window opens inside SeedHost. Sign in (or make a free account) and press **Approve**. The window closes automatically once approved.
 3. You only do this once per PC. Every world you create from then on automatically gets its own playit tunnel and public address (`*.tun.ply.gg`, `*.joinmc.link`, or `*.gl.joinmc.link`) with no extra steps. Minecraft's `online-mode` stays on.
 
 ## One click for an always-on PC
 
 On the always-on PC: **Setup guide → Always-on PC** (turn on **This PC stays on** first) → **Get a public address**.
 
-1. Seed Hosting downloads playit.gg's official agent for this computer from the pinned GitHub release
+1. SeedHost downloads playit.gg's official agent for this computer from the pinned GitHub release
    (v1.0.10) and refuses it unless its SHA-256 matches the published digest. Nothing is installed
-   system-wide; it lives in Seed Hosting's profile folder and needs no admin rights.
+   system-wide; it lives in SeedHost's profile folder and needs no admin rights.
 2. playit.gg opens in your browser. Sign in (or make a free account) and press **Approve**. This is the
-   only step Seed Hosting can't do for you. playit then hands the agent key straight to Seed Hosting,
+   only step SeedHost can't do for you. playit then hands the agent key straight to SeedHost,
    which keeps it OS-encrypted.
-3. Seed Hosting runs the agent hidden in the background, creates one Minecraft tunnel to this PC's player
+3. SeedHost runs the agent hidden in the background, creates one Minecraft tunnel to this PC's player
    port (reusing it if it already exists), and shows the address — something like `name.tun.ply.gg` —
    once playit has assigned it. **Live** means a real Minecraft status ping answered through that public
    address; **ready** means the address exists and will answer whenever someone is hosting.
@@ -140,17 +140,17 @@ Do this on the machine that runs the relay, not on the PC that hosts Minecraft.
 2. Find its agent secret file. It is a text file containing one long hexadecimal string; on Linux
    the agent prints the path with `playit-cli secret-path`, and it is usually
    `~/.local/share/playit/secret.txt`.
-3. In Seed Hosting open **My server → Public address · playit.gg → Connect existing agent…** and pick
+3. In SeedHost open **My server → Public address · playit.gg → Connect existing agent…** and pick
    that file through the native picker. Approve the confirmation.
 
-Seed Hosting stores only an OS-encrypted copy (`safeStorage`: Windows DPAPI, macOS Keychain, Linux
+SeedHost stores only an OS-encrypted copy (`safeStorage`: Windows DPAPI, macOS Keychain, Linux
 Secret Service) inside its own profile folder, in `playit.json`. It refuses to store the credential
 if OS-protected storage is unavailable. The credential is never written to a snapshot, a handoff, a
 relay transfer, the console log, or any screen.
 
 ## Create and check the address
 
-1. **Create public address.** Seed Hosting reuses a compatible tunnel if one already exists and only
+1. **Create public address.** SeedHost reuses a compatible tunnel if one already exists and only
    creates one when there is none, so pressing it twice does not litter your account with tunnels.
    If the always-on player gateway is missing, or its player port equals its control port, creation
    is refused instead of guessing a target.
@@ -174,14 +174,14 @@ relay transfer, the console log, or any screen.
   makes it stop answering without losing the address.
 - Anyone who knows the address can attempt to join. Keep Minecraft's `online-mode` on, and add a
   whitelist for private play. A public address is not access control.
-- Free playit tunnels are rate-limited and have no uptime guarantee. Seed Hosting cannot promise
+- Free playit tunnels are rate-limited and have no uptime guarantee. SeedHost cannot promise
   always-on availability.
 
 ## Disconnecting
 
-**Disconnect from app** removes only Seed Hosting's encrypted copy of the credential. The tunnel and
+**Disconnect from app** removes only SeedHost's encrypted copy of the credential. The tunnel and
 the external agent keep running, and the address stays public. To stop public access, disable or
-delete the tunnel in your playit account (or stop the agent). Seed Hosting never operates your
+delete the tunnel in your playit account (or stop the agent). SeedHost never operates your
 playit account on your behalf beyond the one Minecraft Java tunnel described above (and, with Bedrock players on,
 the one Bedrock UDP tunnel per world).
 

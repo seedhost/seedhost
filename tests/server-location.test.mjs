@@ -198,7 +198,7 @@ test('moving one server out of the shared AppData store never deletes backups th
   assert.equal((await f.app.listSnapshots())[0].id, (await f.app.getState()).server.snapshotId);
 });
 
-test('a folder another Seed Hosting profile already keeps servers in is refused, so neither can delete the other’s worlds', async t => {
+test('a folder another SeedHost profile already keeps servers in is refused, so neither can delete the other’s worlds', async t => {
   const f = await imported(t);
   const shared = path.join(f.root, 'Shared games');
   await mkdir(shared);
@@ -211,14 +211,14 @@ test('a folder another Seed Hosting profile already keeps servers in is refused,
   await other.open();
   await other.importExisting(await source(otherRoot, 'charlie'), true);
   const theirs = (await other.getState()).server;
-  await assert.rejects(other.moveServerFiles(theirs.id, shared), /another copy of Seed Hosting/i);
-  assert.match((await other.inspectServerLocation(shared)).problem ?? '', /another copy of Seed Hosting/i);
+  await assert.rejects(other.moveServerFiles(theirs.id, shared), /another copy of SeedHost/i);
+  assert.match((await other.inspectServerLocation(shared)).problem ?? '', /another copy of SeedHost/i);
   assert.ok(same((await other.getState()).server.serverDir, theirs.serverDir), 'nothing moved');
   await other.cleanUp();
   assert.deepEqual(await inventory(mine.serverDir), mineFiles, 'the first profile’s world is untouched');
 });
 
-test('moving between two drives’ folders and back to Seed Hosting’s own folder moves files and backups cleanly', async t => {
+test('moving between two drives’ folders and back to SeedHost’s own folder moves files and backups cleanly', async t => {
   const f = await imported(t);
   const before = await inventory(f.server.serverDir);
   const driveA = await scratchRoot(t, 'seedhost-location-drive-a-'), driveB = await scratchRoot(t, 'seedhost-location-drive-b-');
@@ -234,7 +234,7 @@ test('moving between two drives’ folders and back to Seed Hosting’s own fold
   assert.deepEqual(await inventory(second.serverDir), before);
   await readSnapshot(second.storeDir, second.snapshotId);
   assert.equal(await exists(path.join(driveA, LOCATION)), false, 'an emptied Seed Hosting servers folder (and its backups subfolder) is tidied away');
-  // null = Seed Hosting's own folder (the default).
+  // null = SeedHost's own folder (the default).
   await f.app.moveServerFiles(f.server.id, null);
   const back = (await f.app.getState()).server;
   assert.ok(same(path.dirname(back.serverDir), path.join(f.profile, 'managed', 'servers')));
@@ -308,8 +308,8 @@ test('unsafe targets, backup mirror conflict, and a running server are refused b
   const cases = [
     ['relative', /full folder path|absolute/i],
     [other, /doesn’t exist|could not be found|no longer exists/i],
-    [f.profile, /Seed Hosting’s own data/i],
-    [path.join(f.profile, 'managed'), /Seed Hosting’s own data/i],
+    [f.profile, /SeedHost’s own data/i],
+    [path.join(f.profile, 'managed'), /SeedHost’s own data/i],
     [bravo.serverDir, /another server’s folder|server’s files/i],
     [path.join(f.server.serverDir, 'world'), /another server’s folder|server’s files/i],
     [mirror, /backup mirror/i],
@@ -470,7 +470,7 @@ test('an unusable location for a shared world is refused before anything is down
   const custody = await relay.custody();
   const pending = (await member.getState()).pendingGroups;
   for (const location of [path.join(root, 'member'), path.join(root, 'missing'), 'relative']) {
-    await assert.rejects(member.startGroup(pin, true, { location }), /Seed Hosting’s own data|doesn’t exist|could not be found|full folder path|absolute/i);
+    await assert.rejects(member.startGroup(pin, true, { location }), /SeedHost’s own data|doesn’t exist|could not be found|full folder path|absolute/i);
   }
   assert.deepEqual(await relay.custody(), custody, 'the world was not taken from the group');
   assert.deepEqual((await member.getState()).pendingGroups, pending);

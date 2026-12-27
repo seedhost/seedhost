@@ -25,9 +25,9 @@ console.log('Packaging a local unsigned Windows alpha. This is not a release app
 const directories=await packager({dir:root,name:'SeedHost',platform:'win32',arch:'x64',out,
   asar:false,prune:true,overwrite:false,tmpdir:process.env.TMPDIR||out,
   ignore:PACKAGE_IGNORE,
-  // The exe keeps its SeedHost.exe name; Windows shows the Seed Hosting product name and seed icon.
+  // The exe keeps its SeedHost.exe name; Windows shows the SeedHost product name and seed icon.
   icon:launcherIcon,
-  win32metadata:{ProductName:'Seed Hosting',FileDescription:'Seed Hosting — Minecraft servers you share with friends (alpha)','requested-execution-level':'asInvoker'},
+  win32metadata:{ProductName:'SeedHost',FileDescription:'SeedHost — Minecraft servers you share with friends (alpha)','requested-execution-level':'asInvoker'},
 });
 assert.equal(directories.length,1);
 const directory=directories[0],executable=path.join(directory,'SeedHost.exe');

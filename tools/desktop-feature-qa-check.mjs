@@ -560,10 +560,10 @@ export const SCENARIOS = [
     // details button, and the invitation stays to retry.
     const { page } = qa;
     const now = Date.now();
-    const offline = 'The group’s always-on PC isn’t reachable from the internet right now. Ask @envo_sloth to open Seed Hosting on the PC that runs the group and keep it online, then press Accept again.';
+    const offline = 'The group’s always-on PC isn’t reachable from the internet right now. Ask @envo_sloth to open SeedHost on the PC that runs the group and keep it online, then press Accept again.';
     await qa.reset(f => { f.accountStatus = { configured: true, signedIn: true, online: true, username: 'pugsy', detail: 'Signed in' }; f.accountFriends = [{ username: 'envo_sloth', since: 1720000000000 }];
       f.accountRequests = [{ id: 'fresh', from: 'envo_sloth', group: 'envo_sloth’s group', sentAt: now - 2 * HOUR, expiresAt: now + 22 * HOUR, controlEndpoint: { host: '100.116.194.120', port: 47628, privateRoute: true, alternateHost: '192.168.1.20' } }];
-      f.responses = { ...(f.responses ?? {}), accountAccept: { value: { joined: false, failure: { kind: 'owner-offline', message: offline, details: 'Seed Hosting: accepting a hosting invitation failed\nReason code: owner-offline' } } } }; });
+      f.responses = { ...(f.responses ?? {}), accountAccept: { value: { joined: false, failure: { kind: 'owner-offline', message: offline, details: 'SeedHost: accepting a hosting invitation failed\nReason code: owner-offline' } } } }; });
     await qa.page_('friends-tab');
     await page.locator('#hosting-request-list [data-account-accept="fresh"]').click();
     await page.locator('#hosting-request-feedback [data-copy-accept-details]').waitFor();
@@ -573,7 +573,7 @@ export const SCENARIOS = [
     await qa.audit({ clip: ['#hosting-request-feedback', '#hosting-request-feedback button', '#hosting-request-list button'], contrast: { '#hosting-request-feedback span': 4.5, '#hosting-request-feedback button': 4.5 } });
     await qa.shot('invite-accept-failure');
     // The owner inviting a friend whose app is too old to report its version is told so with the confirmation.
-    const warning = '@pugsy’s Seed Hosting is older than 0.8.2. Older versions may not be able to accept your invitation or host with your group. Ask them to update Seed Hosting (Settings → App → Updates), then accept.';
+    const warning = '@pugsy’s SeedHost is older than 0.8.2. Older versions may not be able to accept your invitation or host with your group. Ask them to update SeedHost (Settings → App → Updates), then accept.';
     await qa.reset(f => { groupWorld(f, { role: 'owner' }); f.accountStatus = { configured: true, signedIn: true, online: true, username: 'envo_sloth', detail: 'Signed in' }; f.accountFriends = [{ username: 'pugsy', since: 1720000000000 }];
       f.responses.accountSend = { value: { username: 'pugsy', group: PIN, friendVersion: null, versionWarning: warning } }; });
     await qa.open('alpha'); await qa.tab('peers-tab');
@@ -694,7 +694,7 @@ export const SCENARIOS = [
     await qa.shot('shared-prompt-default');
     await page.locator('#location-cancel').click();
     assert.equal((await qa.calls('startGroup')).length, 0, 'Cancel downloads nothing');
-    // Seed Hosting's own folder on a tight drive: a warning, never a blocked button (the download checks again).
+    // SeedHost's own folder on a tight drive: a warning, never a blocked button (the download checks again).
     await qa.reset(f => { solo(f); f.accountStatus = { configured: true, signedIn: true, online: true, username: 'pugsy', detail: 'Signed in' };
       f.responses = { ...(f.responses ?? {}), listHostingGroups: { value: [{ fingerprint: PIN, name: 'Weekend SMP', serverId: null, serverName: null, pending: true, localAuthority: false }] },
         sharedInstallLocation: { value: { defaultFolder: 'C:\\Users\\Alex\\AppData\\Roaming\\SeedHost\\managed\\servers', defaultFreeBytes: 2.2 * 1024 ** 3, last: null,
@@ -790,7 +790,7 @@ export const SCENARIOS = [
     await qa.audit({ clip: ['#group-address-status', '#group-address .button'], contrast: { '#group-address-status': 3.5 } });
     await qa.shot('group-address-setup-waiting');
     // A setup that ran out of time says what to do next, and that the approval is kept.
-    const SLOW = 'playit is still preparing the group’s address. Wait a minute, then press “Set up the group’s address…” again. Seed Hosting picks up the same address, so no new approval is needed.';
+    const SLOW = 'playit is still preparing the group’s address. Wait a minute, then press “Set up the group’s address…” again. SeedHost picks up the same address, so no new approval is needed.';
     await tunnels(f => { groupWorld(f, { role: 'owner' }); f.responses = { ...(f.responses ?? {}), groupAddressSetup: { error: SLOW } }; }, 'setup-before-error');
     await page.locator('#group-address-setup').click(); await page.waitForTimeout(500);
     assert.equal(await qa.text('#group-address-status'), SLOW);

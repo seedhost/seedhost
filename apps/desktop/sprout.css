@@ -1,11 +1,11 @@
 .seed-wordmark {
   display: block;
-  width: 122px;
+  width: 108px;
   min-width: 0;
-  aspect-ratio: 244 / 36;
+  aspect-ratio: 180 / 32;
   color: var(--c-text);
 }
-.account-brand .seed-wordmark { width: 152px; }
+.account-brand .seed-wordmark { width: 128px; }
 
 /* The renderer can dismiss the splash at 920ms. Keep the type readable from
    first paint, finish growth inside that window, and fade without scaling. */
@@ -20,7 +20,7 @@
 }
 .splash.is-leaving { opacity: 0; visibility: hidden; pointer-events: none; }
 .splash-stage { display: grid; justify-items: center; text-align: center; }
-.splash-word { width: 244px; margin-top: var(--s-7); }
+.splash-word { width: 200px; margin-top: var(--s-7); }
 .splash-tag { margin-top: var(--s-2); color: var(--c-text-2); font: var(--t-body); }
 .splash-status { margin-top: var(--s-8); color: var(--c-text-3); font: var(--t-small); }
 

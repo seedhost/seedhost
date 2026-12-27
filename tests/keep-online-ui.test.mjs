@@ -177,7 +177,7 @@ test('an upgraded group shows the switch already on, in Address + hand-offs, and
   assert.equal(await page.locator('#keep-online-switch').isChecked(), true);
   assert.equal(await page.locator('#keep-online-mode-address').isChecked(), true);
   assert.equal(await page.locator('#keep-online-migrated').isVisible(), true);
-  assert.match(await text('#keep-online-migrated'), /Turned on for you when Seed Hosting updated/);
+  assert.match(await text('#keep-online-migrated'), /Turned on for you when SeedHost updated/);
 });
 
 test('the old app-wide always-on setting, if still on, can be turned off from the same card', async () => {
@@ -204,7 +204,7 @@ test('Sharing → Group renders no stray "null" and the Disband card speaks plai
   const disband = await page.locator('#disband-group').evaluate(n => n.closest('section').innerText);
   const disbandHint = await page.locator('#group-danger h2').getAttribute('data-hint') || '';
   assert.doesNotMatch(disband + ' ' + disbandHint, /relay|always-on/i);
-  assert.match(disbandHint, /Older versions of Seed Hosting can’t confirm disbanding/);
+  assert.match(disbandHint, /Older versions of SeedHost can’t confirm disbanding/);
   assert.match(disbandHint, /If the group is keeping the world, it comes back to this PC first\./);
 });
 

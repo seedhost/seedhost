@@ -38,7 +38,7 @@
   function statsView(snapshot, now) {
     const reply = snapshot && snapshot.reply;
     if (!reply) {
-      return snapshot && snapshot.error ? { kind: 'unavailable', message: 'Live stats are unavailable right now: ' + clean(snapshot.error, 160) + ' Seed Hosting keeps trying while this page is open.', rows: [] }
+      return snapshot && snapshot.error ? { kind: 'unavailable', message: 'Live stats are unavailable right now: ' + clean(snapshot.error, 160) + ' SeedHost keeps trying while this page is open.', rows: [] }
         : { kind: 'waiting', message: 'Checking who is hosting…', rows: [] };
     }
     if (reply.hosting !== true || reply.holderIsThisPc === true) return { kind: 'not-hosting', rows: [] };
@@ -48,7 +48,7 @@
     const stats = reply.stats;
     if (!stats) {
       return now - snapshot.firstAskedAt > WAIT_MS
-        ? { ...base, kind: 'unavailable', message: `${holderName}’s PC isn’t sharing live stats right now. It may be running an older Seed Hosting.`, rows: [] }
+        ? { ...base, kind: 'unavailable', message: `${holderName}’s PC isn’t sharing live stats right now. It may be running an older SeedHost.`, rows: [] }
         : { ...base, kind: 'waiting', message: `Asking ${holderName}’s PC for live stats…`, rows: [] };
     }
     const age = (finite(reply.statsAgeMs) ? reply.statsAgeMs : 0) + Math.max(0, now - snapshot.fetchedAt);

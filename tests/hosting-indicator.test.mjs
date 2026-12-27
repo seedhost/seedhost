@@ -96,7 +96,7 @@ test('stats view: a new host (or a host that stopped sharing) gets the full wait
   noteStatsReply(snapshot, { hosting: true, holder: BOB, holderName: 'Bob', stats, statsAgeMs: 0 }, now - 5000);
   // Carol takes over; her PC has not sent a first sample yet.
   noteStatsReply(snapshot, { hosting: true, holder: ME.replace(/a/g, 'd'), holderName: 'Carol', stats: null, statsAgeMs: null }, now);
-  assert.equal(statsView(snapshot, now + 1000).kind, 'waiting', 'Carol is not accused of running an older Seed Hosting straight away');
+  assert.equal(statsView(snapshot, now + 1000).kind, 'waiting', 'Carol is not accused of running an older SeedHost straight away');
   assert.equal(statsView(snapshot, now + 30_000).kind, 'unavailable', 'but a host that never answers is still called out');
 });
 

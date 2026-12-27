@@ -1,6 +1,6 @@
 # World card artwork
 
-The twelve panoramas in `apps/desktop/` are original Seed Hosting artwork. The [offline renderer](../tools/render-world-scenes.mjs) places the eye 1.62 blocks above a foreground ledge, then traces a ray per pixel through stepped terrain and trees. It draws grass fringes, bark, leaves and plant cutouts on a 16 × 16 grid near the camera. Flat face shading, canopy shadows and a layer of square cloud tiles replace cinematic lighting and reflections.
+The twelve panoramas in `apps/desktop/` are original SeedHost artwork. The [offline renderer](../tools/render-world-scenes.mjs) places the eye 1.62 blocks above a foreground ledge, then traces a ray per pixel through stepped terrain and trees. It draws grass fringes, bark, leaves and plant cutouts on a 16 × 16 grid near the camera. Flat face shading, canopy shadows and a layer of square cloud tiles replace cinematic lighting and reflections.
 
 | 1–4 | 5–8 | 9–12 |
 | --- | --- | --- |

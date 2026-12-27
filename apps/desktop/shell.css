@@ -1,4 +1,4 @@
-/* Seed Hosting shell — two-level navigation.
+/* SeedHost shell — two-level navigation.
    Sidebar = where you are in the app (Home, Friends, Settings) + every server, one click away.
    Server header = which world you're in, its one primary action, and its sections as tabs.
    Loaded last: it re-composes layout on top of the existing tokens (style.css) without new colors. */

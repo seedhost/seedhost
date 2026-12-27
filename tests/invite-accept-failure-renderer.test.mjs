@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { _electron as electron } from 'playwright';
 // Headed Electron + REAL renderer, TEST-ONLY deterministic bridge. A friend on another network presses Accept on a
 // hosting invitation: a failure must read as one plain reason with a Copy details button, and the owner who invites
-// a friend running an old Seed Hosting is told so.
+// a friend running an old SeedHost is told so.
 let app, page, root;
 const errors = [];
 before(async () => {
@@ -28,8 +28,8 @@ async function signIn(username) {
   await page.waitForFunction(u => document.querySelector('#account-heading').textContent === '@' + u, username);
 }
 const invitation = { id: 'req-public', from: 'owner', group: 'Owner group', controlEndpoint: { host: '100.64.0.7', port: 47626, privateRoute: true, reachability: 'unverified', alternateHost: '192.168.1.20' } };
-const OFFLINE = 'The group’s always-on PC isn’t reachable from the internet right now. Ask @owner to open Seed Hosting on the PC that runs the group and keep it online, then press Accept again.';
-const DETAILS = 'Seed Hosting: accepting a hosting invitation failed\nWhat happened: ' + OFFLINE + '\nReason code: owner-offline\nTechnical details: The group’s host PC is offline right now';
+const OFFLINE = 'The group’s always-on PC isn’t reachable from the internet right now. Ask @owner to open SeedHost on the PC that runs the group and keep it online, then press Accept again.';
+const DETAILS = 'SeedHost: accepting a hosting invitation failed\nWhat happened: ' + OFFLINE + '\nReason code: owner-offline\nTechnical details: The group’s host PC is offline right now';
 
 test('a failed acceptance shows one plain reason and copies the details for the owner', async () => {
   await reset();
@@ -65,10 +65,10 @@ test('joining through the invitation’s second address is confirmed, not report
   assert.deepEqual(errors, []);
 });
 
-test('the owner is told when the invited friend’s Seed Hosting is too old', async () => {
+test('the owner is told when the invited friend’s SeedHost is too old', async () => {
   await reset();
   await signIn('owner');
-  const warning = '@friend’s Seed Hosting is older than 0.9.0. Older versions may not be able to accept your invitation or host with your group. Ask them to update Seed Hosting (Settings → App → Updates), then accept.';
+  const warning = '@friend’s SeedHost is older than 0.9.0. Older versions may not be able to accept your invitation or host with your group. Ask them to update SeedHost (Settings → App → Updates), then accept.';
   const pin = 'd'.repeat(64);
   await page.evaluate(({ w, pin }) => {
     const state = window.dashboardFixture.read().state;

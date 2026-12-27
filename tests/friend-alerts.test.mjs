@@ -16,9 +16,9 @@ test('notification text says in plain words who wants what', async () => {
 
 test('the tray tooltip shows how many requests and invitations are waiting', async () => {
   const { trayTooltip } = await alerts();
-  assert.equal(trayTooltip(0), 'Seed Hosting — Minecraft servers you share with friends');
-  assert.equal(trayTooltip(1), 'Seed Hosting — 1 friend request or invitation waiting');
-  assert.equal(trayTooltip(3), 'Seed Hosting — 3 friend requests or invitations waiting');
+  assert.equal(trayTooltip(0), 'SeedHost — Minecraft servers you share with friends');
+  assert.equal(trayTooltip(1), 'SeedHost — 1 friend request or invitation waiting');
+  assert.equal(trayTooltip(3), 'SeedHost — 3 friend requests or invitations waiting');
 });
 
 test('the tray icon gets a red dot in its corner while something is waiting', async () => {
@@ -57,7 +57,7 @@ test('a Windows notification appears only when the window is out of sight, and c
   // Handled everywhere: the count drops to 0 and the tray goes back to normal.
   friendAlerts.update({ count: 0, alert: null });
   assert.deepEqual(seen.badges, [1, 2, 0]);
-  assert.equal(seen.tooltips.at(-1), 'Seed Hosting — Minecraft servers you share with friends');
+  assert.equal(seen.tooltips.at(-1), 'SeedHost — Minecraft servers you share with friends');
   assert.equal(seen.tooltips.length, 3);
 });
 

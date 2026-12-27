@@ -42,7 +42,7 @@ test('a world stored on another group’s always-on PC says so and how to get it
   assert.equal(get('public-title').textContent, 'Stored with another group');
   assert.match(get('public-detail').textContent, /another hosting group \(envo_sloth’s group · 127\.0\.0\.1:47627\)/);
   // Redesign 7/7: Settings → Relay is gone, so the card names the step that really reconnects the world.
-  assert.match(get('public-detail').textContent, /PC that keeps that group online is on.*quit and reopen Seed Hosting here/);
+  assert.match(get('public-detail').textContent, /PC that keeps that group online is on.*quit and reopen SeedHost here/);
   assert.doesNotMatch(get('public-detail').textContent, /Settings → Relay|relay/i);
   assert.equal(get('public-go').hidden, true);
 });

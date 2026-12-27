@@ -1,4 +1,4 @@
-/* Seed Hosting design tokens (redesign 2/7). Loaded FIRST; every other stylesheet uses these names.
+/* SeedHost design tokens (redesign 2/7). Loaded FIRST; every other stylesheet uses these names.
    Reference: docs/redesign/design-system.md. Old names (--bg, --muted, --line…) are aliases defined in style.css
    and point at these tokens, so there is one palette, not two. Status colours never follow the accent. */
 

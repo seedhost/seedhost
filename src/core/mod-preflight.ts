@@ -54,7 +54,7 @@ export interface PreflightIssue {
   modName: string;
   /** Plain sentence, e.g. "Clumps 26.4.1 needs Minecraft 26.5; this server runs 26.4". */
   message: string;
-  /** Seed Hosting can repair it by itself (update the loader, move, remove the older copy, install from Modrinth). */
+  /** SeedHost can repair it by itself (update the loader, move, remove the older copy, install from Modrinth). */
   fixable: boolean;
   /** missing / dependency-version / loader: the id and ranges needed. */
   dependency?: ModDependency;

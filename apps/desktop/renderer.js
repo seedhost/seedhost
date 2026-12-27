@@ -1,4 +1,4 @@
-/* Seed Hosting's local renderer. All privileged operations go through the preload bridge. */
+/* SeedHost's local renderer. All privileged operations go through the preload bridge. */
 'use strict';
 
 (() => {
@@ -539,7 +539,7 @@
     }
     $('setup-position').textContent = `Step ${guideSteps().indexOf(step) + 1} of ${guideSteps().length}`;
     const choosingWorld = step === 'server' && !server;
-    const titles = { choose: state?.servers?.length ? 'Add a server' : 'Welcome to Seed Hosting', create: 'Create a new world', modpack: 'Install a modpack', rust: 'Create a Rust server' };
+    const titles = { choose: state?.servers?.length ? 'Add a server' : 'Welcome to SeedHost', create: 'Create a new world', modpack: 'Install a modpack', rust: 'Create a Rust server' };
     $('setup-title').textContent = choosingWorld ? titles[setupMode] : 'Setup guide';
     for (const id of ['setup-back', 'setup-later', 'setup-save-close', 'setup-skip', 'setup-unskip', 'setup-next']) $(id).disabled = blocked;
     $('setup-back').hidden = step === 'server' && (setupMode === 'choose' || Boolean(server));
@@ -593,7 +593,7 @@
     $('setup-random-name').disabled = $('setup-name').disabled;
     renderWorldPreview();
   }
-  // One-time playit approval for this PC. The window opens inside Seed Hosting; afterwards every new world is
+  // One-time playit approval for this PC. The window opens inside SeedHost; afterwards every new world is
   // published automatically. Polls only while the guide shows this step.
   let playitAgent = null, playitAgentQueried = false, playitAgentBusy = false, playitAgentInFlight = false, playitAgentTimer = null, setupServerPublic = null, setupPublicServerId = '', setupPublicFetchedId = '', setupPublicRequest = 0;
   function syncSetupPublicContext() {
@@ -693,7 +693,7 @@
       approve: 'Sign in or make a free account, then press Approve. The window closes by itself when you’re done.',
       preparing: 'Downloading playit.gg’s official agent (about 6 MB) and checking it. This only happens once.',
       error: overLimit ? agentLimitHelp() : plainDetail(playitAgent?.detail) || 'playit.gg couldn’t be reached. Check your internet connection, then try again.',
-      off: 'Seed Hosting uses playit.gg, a free tunnel service. A playit window opens right here: sign in or make a free account, then press Approve. You only do this once on this PC. After that, every world you create gets its own address automatically.',
+      off: 'SeedHost uses playit.gg, a free tunnel service. A playit window opens right here: sign in or make a free account, then press Approve. You only do this once on this PC. After that, every world you create gets its own address automatically.',
     }[view];
     const steps = $('setup-address-steps');
     steps.hidden = !(waiting || preparing || reserving);
@@ -1586,15 +1586,15 @@
     // A group world without a shared address keeps this PC's own address (as before v0.7.3): say what that means.
     const groupOwnNote = state?.server?.group && own ? ' This is this PC’s own address for the group’s world: friends can join with it while this PC hosts. When another member hosts, friends need that member’s address instead. ' + ($('group-address')?.dataset?.groupOwner === 'true' ? 'As the group owner, you can set up one address for the whole group under “Group address” below.' : 'The group owner can set up one address for the whole group.') : '';
     const sharedDetail = () => sharedVerified ? 'Friends can join now. This is your hosting group’s one address: the same address on every member’s PC, answered by whichever PC hosts.'
-      : status?.hosting ? `This is your hosting group’s one address: the same address on every member’s PC. ${running ? 'This PC is hosting' : 'Someone is hosting'}, but Minecraft has not answered through it yet; Seed Hosting checks again automatically.`
+      : status?.hosting ? `This is your hosting group’s one address: the same address on every member’s PC. ${running ? 'This PC is hosting' : 'Someone is hosting'}, but Minecraft has not answered through it yet; SeedHost checks again automatically.`
       : 'This is your hosting group’s one address: the same address on every member’s PC. It answers whenever someone in the group is hosting.';
     const numeric = own && typeof status?.numericAddress === 'string' && status.numericAddress ? status.numericAddress : null;
     const READINESS_DETAIL = {
-      'dns-failure': 'This address is brand new: its name can take a few minutes to appear in DNS. Seed Hosting checks again automatically; nothing needs to be recreated.',
-      'game-failure': 'playit didn’t reach Minecraft through this address yet. If the server just started, give it a moment; Seed Hosting checks again automatically.',
+      'dns-failure': 'This address is brand new: its name can take a few minutes to appear in DNS. SeedHost checks again automatically; nothing needs to be recreated.',
+      'game-failure': 'playit didn’t reach Minecraft through this address yet. If the server just started, give it a moment; SeedHost checks again automatically.',
       'provider-failure': 'Couldn’t reach playit to check the address right now. It retries automatically; the address itself is unchanged.',
       'agent-failure': 'playit says this PC’s agent is gone. Approve a new one; this world’s address names stay protected.',
-      'missing-binding': 'This world’s saved address is missing on playit.gg, and Seed Hosting didn’t recreate it on its own. Check the tunnel on playit.gg before making a new one.',
+      'missing-binding': 'This world’s saved address is missing on playit.gg, and SeedHost didn’t recreate it on its own. Check the tunnel on playit.gg before making a new one.',
       'route-changed': 'This world’s address on playit.gg now points somewhere else. Check it on playit.gg before sharing it with friends.',
     };
     const ownDetail = () => {
@@ -1622,7 +1622,7 @@
       : st === 'error' ? plainDetail(status?.detail) || 'Something went wrong while setting up the address.'
       : hostedBy && !shownAddress ? `${hostedBy} is hosting this shared world right now, so friends join through their PC. You can host it after they stop.`
       : parked && !shownAddress ? 'Nobody is hosting this shared world right now. Press Start server to host it from this PC; its address is set up automatically when it starts.'
-      : strandedWith && !shownAddress ? `This world is stored with another hosting group (${strandedWith.name} · ${formatEndpoint(strandedWith.host, strandedWith.port)}), not the group it is in now. Make sure the PC that keeps that group online is on with Seed Hosting open, then quit and reopen Seed Hosting here: it moves the world back to that group by itself.`
+      : strandedWith && !shownAddress ? `This world is stored with another hosting group (${strandedWith.name} · ${formatEndpoint(strandedWith.host, strandedWith.port)}), not the group it is in now. Make sure the PC that keeps that group online is on with SeedHost open, then quit and reopen SeedHost here: it moves the world back to that group by itself.`
       : remote && !shownAddress ? 'Someone else in your group is hosting this world from their PC, and this PC doesn’t know their address yet. Ask whoever is hosting for it.'
       : READINESS_DETAIL[status?.readiness] ?? (plainDetail(status?.detail) || 'Get a free address your friends can type into Minecraft. It belongs to this world and stays the same every time.');
     $('public-steps').hidden = !working || Boolean(own);
@@ -2129,7 +2129,7 @@
       $('stop-timeout').value = server?.profile?.stopTimeoutSeconds ?? '';
     }
     $('profile-feedback').textContent = !server ? 'Create or import a server first.' : profileDirty ? 'Unsaved changes · save before starting.' : active ? 'Stop the server to edit these settings.' : 'Saved.';
-    const hint = !server ? '' : !bridgeReady ? 'Seed Hosting can’t reach its background service; buttons are paused.' : isBusy() ? '' : active ? '' : hostedBy && keeperRuns ? `${hostedBy} is running the world for the group. Press Start to host it on this PC.` : hostedBy ? `${hostedBy} is hosting right now; you can host after they stop.` : server.modInstallError ? `${server.modInstallError}. Repair the mod files before starting.` : pendingOffer() ? 'Your world is being handed to another PC. Use Retry on that PC if it didn’t finish; if they decline, it comes back here.' : !ownsServer() ? ownership?.state === 'uncertain' && ownership.owner === state.deviceId ? 'No server process is tracked here. Confirm previous processes are stopped & recover local ownership before starting.' : server.group ? (server.groupCopy === 'behind' ? 'Press Start server to sync the latest world from the group and host it here.' : server.groupCopy === 'latest' ? 'You have the latest version of this world. Press Start server to host it here.' : 'Press Start server to host it here.') : 'This PC does not hold the latest copy of this world. Check the hand-over status before starting.' : profileDirty ? 'Save your launch settings before starting.' : '';
+    const hint = !server ? '' : !bridgeReady ? 'SeedHost can’t reach its background service; buttons are paused.' : isBusy() ? '' : active ? '' : hostedBy && keeperRuns ? `${hostedBy} is running the world for the group. Press Start to host it on this PC.` : hostedBy ? `${hostedBy} is hosting right now; you can host after they stop.` : server.modInstallError ? `${server.modInstallError}. Repair the mod files before starting.` : pendingOffer() ? 'Your world is being handed to another PC. Use Retry on that PC if it didn’t finish; if they decline, it comes back here.' : !ownsServer() ? ownership?.state === 'uncertain' && ownership.owner === state.deviceId ? 'No server process is tracked here. Confirm previous processes are stopped & recover local ownership before starting.' : server.group ? (server.groupCopy === 'behind' ? 'Press Start server to sync the latest world from the group and host it here.' : server.groupCopy === 'latest' ? 'You have the latest version of this world. Press Start server to host it here.' : 'Press Start server to host it here.') : 'This PC does not hold the latest copy of this world. Check the hand-over status before starting.' : profileDirty ? 'Save your launch settings before starting.' : '';
     const needsJava = Boolean(server) && !hint && !active && (!server.profile?.executable || !server.profile?.args?.length);
     $('server-action-hint').textContent = needsJava ? 'Choose Java before starting: open the Setup guide → Memory → Advanced: change Java.' : hint; $('server-action-hint').hidden = !needsJava && !hint;
     renderPublishPending(blocked);
@@ -3119,7 +3119,7 @@
       status = 'Cloud Sync ended. Friends can still play, but new progress stays on whoever hosted last. Move the group back to your PC.';
     } else if (serving) {
       status = g.problem || `On. The world rests in SeedHost Cloud between hosts${g.pendingUpload ? ' (saving the latest copy…)' : ''}. Cloud Sync: ${cloudGb(cloudGroup.usedBytes)} of ${cloudGb(cloudGroup.quotaBytes)} used.`;
-    } else if (moving) status = 'Moving the group to SeedHost Cloud. Keep Seed Hosting open; this can take a few minutes for big worlds.';
+    } else if (moving) status = 'Moving the group to SeedHost Cloud. Keep SeedHost open; this can take a few minutes for big worlds.';
     else if (cloudGroupError) status = cloudGroupError;
     else if (g?.state === 'failed') status = `${g.error || 'SeedHost Cloud could not take over the group.'} Your world is still on your PC.`;
     else if (!cloudGroup.signedIn) status = 'Included with Cloud Sync in SeedHost Premium.';
@@ -3230,7 +3230,7 @@
     else if (!k) line = keepOnlineError ? `Couldn’t check: ${keepOnlineError}` : 'Checking…';
     else if (offline) line = `Can’t reach ${k.keptByThisPc || k.mode === 'off' ? 'the group’s PC' : k.keptBy} right now.${offlineReason ? ' ' + offlineReason : ''}`.trim();
     else if (k.waitingForOwner) line = `Waiting for ${k.ownerName || 'the group owner'} to allow this PC (${KEEP_ONLINE_MODES[k.myRequest?.mode ?? (k.mode === 'off' ? chosen : k.mode)] ?? KEEP_ONLINE_MODES[chosen]}).`;
-    else if (on) line = k.problem || (phase === 'online' ? 'On. Keep this PC on with Seed Hosting open; it can sit in the tray.' : k.addressDetail || (phase === 'needs-setup' ? 'Set up the group’s address so friends can join.' : phase === 'error' ? 'The group’s address is offline. Press Try again.' : 'On. The group’s address is being set up.'));
+    else if (on) line = k.problem || (phase === 'online' ? 'On. Keep this PC on with SeedHost open; it can sit in the tray.' : k.addressDetail || (phase === 'needs-setup' ? 'Set up the group’s address so friends can join.' : phase === 'error' ? 'The group’s address is offline. Press Try again.' : 'On. The group’s address is being set up.'));
     else if (otherKeeps) line = (remotePhase === 'needs-setup' || remotePhase === 'setup' || remotePhase === 'error') && k.addressDetail
       ? `${k.keptBy} keeps this group online. ${k.addressDetail}`
       : `${k.keptBy} keeps this group online.`;
@@ -3298,7 +3298,7 @@
           : errKind === 'deleted-tunnel'
           ? 'The group’s playit.gg tunnel was deleted. Press “Set up a new group address” above to recreate it, or use an alternative below.'
           : k.retriesExhausted
-          ? `Seed Hosting retried automatically${attempts ? ` ${attempts} times` : ''}, and playit.gg still couldn’t finish. Press Try again, or use an alternative below — world hand-offs still work normally.`
+          ? `SeedHost retried automatically${attempts ? ` ${attempts} times` : ''}, and playit.gg still couldn’t finish. Press Try again, or use an alternative below — world hand-offs still work normally.`
           : `Retrying the group’s address automatically (attempt ${attempts} of 3)… World hand-offs still work while playit reconnects.`;
         setText($('keep-online-recovery-note'), note);
         const altWrap = $('keep-online-alternatives');
@@ -4138,7 +4138,7 @@
       if (percent !== null) { bar.style.setProperty('--value', percent + '%'); bar.setAttribute('aria-valuenow', String(percent)); }
     }
     const feedback = $('update-feedback');
-    if (updateRestarting) feedback.textContent = `Restarting Seed Hosting to install ${targetVersion || 'the update'}… The app will close, apply the update, and reopen automatically.`;
+    if (updateRestarting) feedback.textContent = `Restarting SeedHost to install ${targetVersion || 'the update'}… The app will close, apply the update, and reopen automatically.`;
     else if (downloading && downloading.total > 0) feedback.textContent = `Downloading and verifying ${latest ? latest.version : 'the update'}… ${Math.floor(downloading.received / 1048576)} of ${Math.max(1, Math.floor(downloading.total / 1048576))} MB. The file is checked against its published SHA-256 before anything is installed.`;
     else if (isDownloading) feedback.textContent = `Fetching and verifying ${latest ? latest.version : 'the update'} from GitHub…`;
     else if (staged && blocker) feedback.textContent = blocker;
@@ -4197,21 +4197,21 @@
         dismissBtn.setAttribute('aria-label', defer ? 'Restart later' : 'Later — dismiss update banner');
         if (updateRestarting) {
           pill.textContent = 'Restarting';
-          title.textContent = `Restarting Seed Hosting to install v${targetVersion}…`;
+          title.textContent = `Restarting SeedHost to install v${targetVersion}…`;
           detail.textContent = 'Closing safely, applying the verified update, and reopening automatically.';
           action.hidden = false; action.disabled = true; action.textContent = 'Restarting…';
           detailsBtn.hidden = true; dismissBtn.hidden = true;
         } else if (staged) {
           pill.textContent = 'Ready to install';
           title.textContent = `Version ${staged.version} is ready`;
-          detail.textContent = blocker || (updateInfo.canInstall === false ? 'Install from the packaged app.' : 'Verified. Seed Hosting will reopen automatically.');
+          detail.textContent = blocker || (updateInfo.canInstall === false ? 'Install from the packaged app.' : 'Verified. SeedHost will reopen automatically.');
           action.hidden = false; action.disabled = $('update-restart').disabled; action.textContent = 'Restart & update';
           detailsBtn.hidden = false; dismissBtn.hidden = false;
         } else if (isDownloading) {
           pill.textContent = latest?.mode === 'source' ? 'Preparing' : 'Downloading';
           title.textContent = latest?.mode === 'source'
-            ? `Preparing Seed Hosting v${targetVersion}…`
-            : `Downloading Seed Hosting v${targetVersion}…`;
+            ? `Preparing SeedHost v${targetVersion}…`
+            : `Downloading SeedHost v${targetVersion}…`;
           detail.textContent = downloading && downloading.total > 0
             ? `${Math.floor(downloading.received / 1048576)} of ${Math.max(1, Math.floor(downloading.total / 1048576))} MB · verifying SHA-256 before install.`
             : 'Fetching and verifying the release tag against GitHub…';
@@ -4219,7 +4219,7 @@
           detailsBtn.hidden = false; dismissBtn.hidden = false;
         } else if (latest) {
           pill.textContent = 'Update available';
-          title.textContent = `Seed Hosting v${latest.version}`;
+          title.textContent = `SeedHost v${latest.version}`;
           detail.textContent = blocker || (updateInfo.canInstall === false ? 'Download and verify the package.' : 'The app will reopen after the update.');
           action.hidden = false; action.disabled = Boolean(busy); action.textContent = $('update-download').textContent;
           detailsBtn.hidden = false; dismissBtn.hidden = false;
@@ -4473,7 +4473,7 @@
     if (refreshInFlight) return refreshInFlight;
     refreshInFlight = Promise.resolve().then(async () => {
       try {
-        if (typeof window.seedhost?.call !== 'function') throw new Error('The Seed Hosting desktop bridge is unavailable. Open this window from the desktop app.');
+        if (typeof window.seedhost?.call !== 'function') throw new Error('The SeedHost desktop bridge is unavailable. Open this window from the desktop app.');
         const next = await window.seedhost.call('getState');
         if (!next || typeof next !== 'object' || !next.settings || !Array.isArray(next.peers) || !Array.isArray(next.logs)) throw new Error('The app returned an invalid state.');
         state = next;
@@ -4525,7 +4525,7 @@
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'window' && msg.state) { renderWindowState(msg.state); return; }
       if (msg.type === 'update' && msg.status) { updateInfo = msg.status; renderUpdates(); return; }
-      if (msg.type === 'updated' && typeof msg.version === 'string' && msg.version) { window.seedToast?.(`Updated to Seed Hosting v${msg.version}`, 'success'); return; }
+      if (msg.type === 'updated' && typeof msg.version === 'string' && msg.version) { window.seedToast?.(`Updated to SeedHost v${msg.version}`, 'success'); return; }
       if (msg.type === 'open-friends') { openFriendsDestination(msg.destination === 'hosting' ? 'hosting' : 'friends'); return; }
       if (msg.type === 'world-handoff') { void checkWorldHandoff(); return; }
       if (msg.type === 'group-invite-link' && msg.invite) { window.seedAccounts?.presentGroupInvite?.(msg.invite); return; }
@@ -4606,7 +4606,7 @@
       const input = $(`appearance-${key}`).querySelector(`input[value="${appearance[key]}"]`);
       if (input) input.checked = true;
     }
-    const closeLabel = appearance.close === 'quit' ? 'Quit Seed Hosting safely' : 'Close to tray';
+    const closeLabel = appearance.close === 'quit' ? 'Quit SeedHost safely' : 'Close to tray';
     $('window-close').setAttribute('aria-label', closeLabel);
     $('window-close').dataset.hint = closeLabel;
     $('window-close').removeAttribute('title');
@@ -4659,7 +4659,7 @@
     }
   }
   async function windowCall(method) {
-    if (!hasBridge()) return showError('Window controls need the Seed Hosting desktop app.');
+    if (!hasBridge()) return showError('Window controls need the SeedHost desktop app.');
     try {
       renderWindowState(await window.seedhost.call(method));
     } catch (error) {

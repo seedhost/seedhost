@@ -156,7 +156,7 @@
             :`World: ${g.serverName} · ${g.localAuthority?'Created on this PC':'Joined group'}`;
         li.append(element('p','field-help group-summary',summaryText));
         if(!closed&&check&&!check.reachable){
-          li.append(element('p','group-note','Can’t reach this group right now. Ask the owner to keep Seed Hosting open.'));
+          li.append(element('p','group-note','Can’t reach this group right now. Ask the owner to keep SeedHost open.'));
         }
         if(!closed&&check&&check.members.length){
           const ul=element('ul','group-members');ul.setAttribute('aria-label','Group members');
@@ -300,7 +300,7 @@
       $('hosting-members-invite').checked=reply.memberInvites===true;
       $('hosting-members-reset').checked=reply.membersCanResetWorld===true;
       renderRouteSuggestions(reply);
-      const relayed=reply.directory?.state==='online'?' Friends on any network can reach it through the Seed Hosting directory right now.':reply.directory?.state==='unsupported'?' The Seed Hosting directory can’t pass group connections along yet, so only friends on your network or VPN can join.':reply.directory?' Connecting to the Seed Hosting directory so friends on other networks can join…':'';
+      const relayed=reply.directory?.state==='online'?' Friends on any network can reach it through the SeedHost directory right now.':reply.directory?.state==='unsupported'?' The SeedHost directory can’t pass group connections along yet, so only friends on your network or VPN can join.':reply.directory?' Connecting to the SeedHost directory so friends on other networks can join…':'';
       $('hosting-route-listener').textContent=(reply.listener&&validText(reply.listener.host)&&validPort(reply.listener.port)?`This PC answers invitations at ${reply.listener.host}:${reply.listener.port}.`:'This group isn’t answering invitations on this PC right now.')+relayed;
     }catch(error){if(current())$('hosting-route-feedback').textContent=message(error);}finally{if(current()){routeLoading=false;routeControls();}}
   }
@@ -339,7 +339,7 @@
       if(result===null){$('hosting-route-feedback').textContent='Cancelled. The invitation address is unchanged.';return;}
       const readback=await window.seedhost.call('getHostingControlRoute',{fingerprint});if(!current()||generation!==routeGeneration)return;
       if(!validControlRoute(readback,fingerprint)||readback.advertised.host!==host||readback.advertised.port!==port)throw new Error('The new address could not be confirmed. Close Group settings and open it again before retrying.');
-      $('hosting-route-feedback').textContent='Saved. New invitations use this address; earlier ones keep the old one. It is still unverified: Seed Hosting can’t test it from here, so send a friend a new invitation to check it works.';
+      $('hosting-route-feedback').textContent='Saved. New invitations use this address; earlier ones keep the old one. It is still unverified: SeedHost can’t test it from here, so send a friend a new invitation to check it works.';
     });
   });
   function syncWorld(state){
@@ -453,7 +453,7 @@
     if(!status)return;
     const signedIn=Boolean(status.signedIn), online=Boolean(status.online)&&!working, interactive=online&&!working;
     $('friends-panel').dataset.signedIn=String(signedIn);
-    $('account-heading').textContent=status.signedIn?`@${status.username}`:'Your Seed Hosting account';
+    $('account-heading').textContent=status.signedIn?`@${status.username}`:'Your SeedHost account';
     $('account-avatar').hidden=!status.signedIn;
     if(status.signedIn&&$('account-avatar').dataset.paintedFor!==status.username){$('account-avatar').dataset.paintedFor=status.username;withLook($('account-avatar'),status.username);}
     $('account-status').textContent=status.detail;
@@ -471,7 +471,7 @@
     // Hosting lives only on the selected world's Sharing → Group page.
     $('hosting-open-account').hidden=!status.configured||signedIn;
     $('hosting-open-account').disabled=working;
-    $('hosting-status').textContent=!signedIn?(status.configured?'Sign in to invite friends to host with you.':'Hosting with friends needs a Seed Hosting account, and this copy of the app has no account directory set up.'):!status.online?'Your account is offline; hosting actions are paused.':hasGroup?'Your hosting group is ready. Invite a friend to host this server.':'This world has no hosting group yet.';
+    $('hosting-status').textContent=!signedIn?(status.configured?'Sign in to invite friends to host with you.':'Hosting with friends needs a SeedHost account, and this copy of the app has no account directory set up.'):!status.online?'Your account is offline; hosting actions are paused.':hasGroup?'Your hosting group is ready. Invite a friend to host this server.':'This world has no hosting group yet.';
     $('hosting-create-group').hidden=!signedIn||hasGroup;
     // With a group, the members list and the invite list say it; the line only speaks when something is off.
     $('hosting-status').hidden=signedIn&&Boolean(status.online)&&hasGroup;
@@ -705,8 +705,8 @@
     const details=element('details','invite-details');
     details.append(element('summary','','Connection details'));
     const route=element('p','invitation-route');
-    route.textContent=endpoint?`Group connection: ${endpoint.host}:${endpoint.port}${endpoint.privateRoute?' (a private route for the same network or VPN)':''}. If your PC can’t reach it directly, Seed Hosting connects through the SeedHost directory instead, encrypted end to end.`:'Seed Hosting connects to the group directly when it can, otherwise through the SeedHost directory, encrypted end to end.';
-    details.append(route,element('p','','The owner’s PC must have Seed Hosting open while you accept. If accepting fails, check that it is open, then press Accept again.'));
+    route.textContent=endpoint?`Group connection: ${endpoint.host}:${endpoint.port}${endpoint.privateRoute?' (a private route for the same network or VPN)':''}. If your PC can’t reach it directly, SeedHost connects through the SeedHost directory instead, encrypted end to end.`:'SeedHost connects to the group directly when it can, otherwise through the SeedHost directory, encrypted end to end.';
+    details.append(route,element('p','','The owner’s PC must have SeedHost open while you accept. If accepting fails, check that it is open, then press Accept again.'));
     li.append(details);
     return li;
   }
@@ -903,7 +903,7 @@
       if(!current())return;
       if(!Array.isArray(friendsList)||!friendsList.some(f=>f?.username===username))throw new Error('The account directory did not confirm this friend before inviting.');
       window.seedSounds?.action('accountSend');
-      // The directory knows when the friend's Seed Hosting is too old to accept or host with this group: say so now.
+      // The directory knows when the friend's SeedHost is too old to accept or host with this group: say so now.
       const versionWarning=validText(result.versionWarning)&&result.versionWarning.length<=600?' '+result.versionWarning:'';
       $('hosting-friend-feedback').textContent=`Hosting invitation sent to @${username} for “${targetName||'this server'}”. They accept it in their app; accepting shares hosting and world-file access with your group.${versionWarning}`;
       if(versionWarning)$('hosting-friend-feedback').dataset.tone='warning';
@@ -1164,7 +1164,7 @@
     $('account-forgot').hidden=mode!=='login';
     $('account-error').hidden=true;
     $('account-title').textContent=register?'Create an account':recover?'Set a new password':'Welcome back';
-    $('account-question').textContent=register?'Already have an account?':recover?'Know your password?':'New to Seed Hosting?';
+    $('account-question').textContent=register?'Already have an account?':recover?'Know your password?':'New to SeedHost?';
     $('account-mode').textContent=register||recover?'Log in':'Sign up';
     renderAccountForm();
   }
@@ -1281,7 +1281,7 @@
       if(feedback){
         delete feedback.dataset.tone;
         feedback.textContent=invite
-          ?'Copied install link for this hosting group — friends with Seed Hosting open it to join right away, and friends without it download Seed Hosting and get prompted to join automatically.'
+          ?'Copied install link for this hosting group — friends with SeedHost open it to join right away, and friends without it download SeedHost and get prompted to join automatically.'
           :'Copied install link — paste it to a friend so they can download the app.';
       }
       if(btn)setTimeout(()=>{if(btn.isConnected)btn.textContent=label;},2000);

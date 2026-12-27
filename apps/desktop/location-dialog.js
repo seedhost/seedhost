@@ -41,8 +41,8 @@
       ? `Move “${info.serverName || 'this server'}”`
       : `Choose where to save “${info.groupName || 'this shared world'}”`;
     $('location-dialog-lead').textContent = isMove
-      ? 'Copies this world, its mods, settings and backups to the new folder, checks every file, then deletes the old copy. Java and other files Seed Hosting shares between servers stay where they are.'
-      : 'This shared world isn’t on this PC yet. Choose where to save its files and backups, or keep Seed Hosting’s own folder.';
+      ? 'Copies this world, its mods, settings and backups to the new folder, checks every file, then deletes the old copy. Java and other files SeedHost shares between servers stay where they are.'
+      : 'This shared world isn’t on this PC yet. Choose where to save its files and backups, or keep SeedHost’s own folder.';
 
     const sizeBar = $('location-dialog-size');
     if (isMove) {
@@ -67,7 +67,7 @@
     if (choice.kind === 'pick-needed') {
       $('location-choice-badge').textContent = 'Not chosen yet';
       $('location-choice-path').textContent = 'Choose a destination folder below…';
-      $('location-choice-free').textContent = 'Currently stored in Seed Hosting’s default folder.';
+      $('location-choice-free').textContent = 'Currently stored in SeedHost’s default folder.';
       blocked = true;
     } else {
       const badgeLabel = choice.kind === 'default'
@@ -99,7 +99,7 @@
       } else if (choice.freeBytes < required + reserve) {
         problemText = required > 0
           ? `Not enough free space on this drive: needs ${formatBytes(required)} plus ${formatBytes(reserve)} to spare, and only ${formatBytes(choice.freeBytes)} is free. Free up space or choose another drive.`
-          : `Not enough free space on this drive: only ${formatBytes(choice.freeBytes)} is free (Seed Hosting keeps ${formatBytes(reserve)} to spare). Choose another drive.`;
+          : `Not enough free space on this drive: only ${formatBytes(choice.freeBytes)} is free (SeedHost keeps ${formatBytes(reserve)} to spare). Choose another drive.`;
         blocked = true;
       } else if (choice.freeBytes < required + reserve * 2) {
         problemText = `Low free space on this drive (${formatBytes(choice.freeBytes)} free). It should fit, but a drive with more room is safer.`;
@@ -115,8 +115,8 @@
     $('location-dialog-close').disabled = browsing;
     $('location-confirm').disabled = blocked;
     $('location-dialog-note').textContent = isMove
-      ? 'Your choice is remembered for next time. If Seed Hosting closes during the move, it finishes or undoes it safely the next time it opens.'
-      : 'Your choice is remembered for next time. Press “Use default” any time to return to Seed Hosting’s default folder.';
+      ? 'Your choice is remembered for next time. If SeedHost closes during the move, it finishes or undoes it safely the next time it opens.'
+      : 'Your choice is remembered for next time. Press “Use default” any time to return to SeedHost’s default folder.';
   }
 
   function finish(result) {

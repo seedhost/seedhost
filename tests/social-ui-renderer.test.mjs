@@ -283,7 +283,7 @@ test('a stale friend acceptance never renders after the account context changed'
   await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'accountFriendAccept'));
   // Identity changes while the reply is pending.
   await page.evaluate(() => { window.dashboardFixture.set({ accountStatus: { configured: true, signedIn: false, online: false, username: null, detail: 'Signed out' } }); window.dispatchEvent(new Event('seedhost-account-changed')); });
-  await page.waitForFunction(() => document.querySelector('#account-heading').textContent === 'Your Seed Hosting account');
+  await page.waitForFunction(() => document.querySelector('#account-heading').textContent === 'Your SeedHost account');
   await page.evaluate(() => window.dashboardFixture.release());
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 150)));
   assert.doesNotMatch(await page.locator('#account-friends-feedback').textContent(), /are now friends/i, 'a stale acceptance never claims success');

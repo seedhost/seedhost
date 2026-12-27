@@ -7,7 +7,7 @@ import {SeedHostApplication} from '../dist/src/core/application.js';
 import {AccountIntegration} from '../dist/src/core/account-integration.js';
 import {AccountService} from '../dist/src/core/accounts.js';
 const vault={encrypt:s=>Buffer.from(s),decrypt:b=>b.toString()};
-// Online dots on the Friends page: a friend is online while their Seed Hosting is open and signed in (every open app
+// Online dots on the Friends page: a friend is online while their SeedHost is open and signed in (every open app
 // checks in with the account directory at least once a minute). Only friends' presence is ever shared.
 async function fixture(t,options){
  const root=await mkdtemp(path.join(process.env.TMPDIR,'friend-presence-'));
@@ -26,7 +26,7 @@ async function fixture(t,options){
  await people.bob.account.socialAccept((await people.alice.account.socialSend('bob')).id);
  return {directory,...people};
 }
-test('friends who have Seed Hosting open show as online; people who are not your friends never do',async t=>{
+test('friends who have SeedHost open show as online; people who are not your friends never do',async t=>{
  const {alice,bob,carol}=await fixture(t);
  assert.equal(typeof alice.account.socialPresence,'function');
  await bob.account.status();await carol.account.status();
@@ -35,7 +35,7 @@ test('friends who have Seed Hosting open show as online; people who are not your
  const raw=await alice.account.client.call('friend-list',{token:(await alice.account.load()).token});
  assert.deepEqual(Object.keys(raw.friends[0]).sort(),['since','username']);
 });
-test('a friend who closed Seed Hosting a while ago is shown offline',async t=>{
+test('a friend who closed SeedHost a while ago is shown offline',async t=>{
  const {alice,bob}=await fixture(t,{presenceMs:300});
  await bob.account.status();
  assert.deepEqual((await alice.account.socialPresence()).online,['bob']);

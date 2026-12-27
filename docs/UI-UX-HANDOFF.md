@@ -8,7 +8,7 @@ This document covers what has been built so far, how the app is meant to look, f
 
 ## 1. What SeedHost is
 
-- An **Electron and TypeScript desktop app** for hosting Minecraft Java servers on your own PC. The name users see is **Seed Hosting**. Code, the exe and the profile folder use `seedhost`.
+- An **Electron and TypeScript desktop app** for hosting Minecraft Java servers on your own PC. The name users see is **SeedHost**. Code, the exe and the profile folder use `seedhost`.
 - **Desktop only.** There is no web version. Windows is the main target. Linux x64 (tested on Omarchy/Hyprland) is supported and gets in-app updates since 0.9.3.
 - Core ideas:
   - **Worlds.** Create (Vanilla, Fabric, Quilt, Paper, Purpur, Forge, NeoForge, Modrinth modpacks), import (a folder or a `.zip`), start and stop, back up, add mods, and manage players.

@@ -1,6 +1,6 @@
 # Packaging & Distribution Manifests
 
-This folder holds ready-to-submit package manager manifests for Seed Hosting (`seedhost`) releases (currently targeting **`v1.1.6`**) plus the free SignPath Foundation code-signing application kit.
+This folder holds ready-to-submit package manager manifests for SeedHost (`seedhost`) releases (currently targeting **`v1.1.6`**) plus the free SignPath Foundation code-signing application kit.
 
 All archive URLs and SHA-256 hashes match the official [`v1.1.6`](https://github.com/seedhost/seedhost/releases/tag/v1.1.6) release `SHA256SUMS.txt`.
 

@@ -1,4 +1,4 @@
-// "Free up space": the categories of disk space Seed Hosting can clear, and the small file helpers that size them.
+// "Free up space": the categories of disk space SeedHost can clear, and the small file helpers that size them.
 // Deciding WHAT is safe to delete (worlds, backups, ownership) lives in application.ts; this module only measures.
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';

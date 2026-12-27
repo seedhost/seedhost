@@ -11,9 +11,9 @@ import type { UdpEndpoint, UdpTunnelKind } from './udp-tunnel.js';
 
 /*
  * Simple Voice Chat (Modrinth `simple-voice-chat`) sends audio over a UDP port of its own, so a Minecraft (TCP) address
- * never carries it. Before each start Seed Hosting picks a free port, finds the world's public voice address and writes
+ * never carries it. Before each start SeedHost picks a free port, finds the world's public voice address and writes
  * both into the mod's own settings file. A `voice_host` the person typed is never changed: `seedhost-voice.json`
- * remembers the value Seed Hosting wrote, and any other value is theirs.
+ * remembers the value SeedHost wrote, and any other value is theirs.
  */
 
 export const VOICE_CHAT_PROJECT = '9eGKb6K1';
@@ -25,7 +25,7 @@ const MAX_CONFIG = 256 * 1024;
 
 export type { UdpEndpoint as VoiceEndpoint } from './udp-tunnel.js';
 
-/** Whether this server has Simple Voice Chat, however it was installed (Seed Hosting, a modpack or by hand). */
+/** Whether this server has Simple Voice Chat, however it was installed (SeedHost, a modpack or by hand). */
 export async function hasVoiceChat(serverDir: string, loader: ModLoader | null): Promise<boolean> {
   return (await listMods(serverDir, 'server', loader).catch(() => [])).some((mod) => /^voicechat-(?:fabric|quilt|forge|neoforge|bukkit|paper)-/i.test(mod.name));
 }
@@ -72,7 +72,7 @@ export async function readVoiceSettings(serverDir: string, loader: ModLoader | n
   return parseVoiceSettings(await readSmall(voiceConfigFile(serverDir, loader)));
 }
 
-/** The `voice_host` Seed Hosting wrote last, or null. */
+/** The `voice_host` SeedHost wrote last, or null. */
 async function managedHost(serverDir: string): Promise<string | null> {
   try {
     const saved = JSON.parse(await readSmall(path.join(serverDir, VOICE_FILE)) ?? 'null');
@@ -81,7 +81,7 @@ async function managedHost(serverDir: string): Promise<string | null> {
 }
 
 export const voiceHostOf = (endpoint: UdpEndpoint): string => `${endpoint.address}:${endpoint.port}`;
-/** Whether the person set `voice_host` themselves (Seed Hosting then leaves it, and makes no voice address). */
+/** Whether the person set `voice_host` themselves (SeedHost then leaves it, and makes no voice address). */
 export async function ownVoiceHost(serverDir: string, loader: ModLoader | null): Promise<string | null> {
   const { host } = await readVoiceSettings(serverDir, loader);
   return host && host !== await managedHost(serverDir) ? host : null;
@@ -95,13 +95,13 @@ export async function saveVoiceSettings(serverDir: string, loader: ModLoader | n
   const file = voiceConfigFile(serverDir, loader), text = await readSmall(file), before = parseVoiceSettings(text);
   const host = endpoint === undefined ? before.host : endpoint ? voiceHostOf(endpoint) : '';
   const theirs = Boolean(before.host) && before.host !== await managedHost(serverDir);
-  // Remembered first: a crash in between can only make Seed Hosting forget its own value, never claim a typed one.
+  // Remembered first: a crash in between can only make SeedHost forget its own value, never claim a typed one.
   if (!theirs && host && host !== before.host) await durableWriteJson(path.join(serverDir, VOICE_FILE), { version: 1, host }, { mode: 0o644 });
   const next = withVoiceSettings(text, { ...(before.port !== port || text === null ? { port } : {}), ...(!theirs && before.host !== host ? { host } : {}) });
   if (next !== (text ?? '')) await durableWriteFile(file, next, { mode: 0o644, ensureDir: true });
 }
 
-/** Voice chat is turned off: drop the address Seed Hosting wrote, then its note. One the person typed stays. */
+/** Voice chat is turned off: drop the address SeedHost wrote, then its note. One the person typed stays. */
 export async function forgetVoiceSettings(serverDir: string, loader: ModLoader | null): Promise<void> {
   const file = voiceConfigFile(serverDir, loader), text = await readSmall(file).catch(() => null), managed = await managedHost(serverDir);
   if (text !== null && managed && parseVoiceSettings(text).host === managed) await durableWriteFile(file, withVoiceSettings(text, { host: '' }), { mode: 0o644 });

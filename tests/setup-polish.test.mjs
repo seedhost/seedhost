@@ -33,7 +33,7 @@ test('Setup opens without the old rail stripe and names the task when creating a
     - document.querySelector('#setup-create').getBoundingClientRect().bottom);
   assert.ok(gap >= 16, `the EULA note is ${gap}px from Create`);
   await page.locator('#setup-back').click();
-  assert.equal(await page.locator('#setup-title').textContent(), 'Welcome to Seed Hosting');
+  assert.equal(await page.locator('#setup-title').textContent(), 'Welcome to SeedHost');
 });
 
 test('themed selects retain native keyboard selection and Hardcore pops without a mouse focus halo', async t => {

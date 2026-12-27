@@ -277,7 +277,7 @@ export async function editOfflinePlayerList(serverDir: string, action: RoutinePl
       uuid,
       name,
       created: minecraftTimestamp(),
-      source: 'Seed Hosting',
+      source: 'SeedHost',
       expires: 'forever',
       reason: sanitizePlayerReason(reason) || 'Banned by an operator.',
     });

@@ -1,4 +1,4 @@
-// Interface sound cues for the Seed Hosting renderer. Every cue is synthesised with Web Audio at play time,
+// Interface sound cues for the SeedHost renderer. Every cue is synthesised with Web Audio at play time,
 // so the app ships no audio asset and the page CSP needs no media source.
 // Deliberately conservative: nothing sounds before the user's first click or key press (so app load is silent),
 // background polls never call in here, one event never sounds twice, and only actions listed in ACTIONS sound.

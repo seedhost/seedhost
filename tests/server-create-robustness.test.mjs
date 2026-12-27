@@ -168,7 +168,7 @@ test('legacy Forge: the old "-<version>" download path and the "-universal.jar" 
 
 // ------------------------------------------------------------------------------------------------ Java
 
-test('a slow first run of the Java that Seed Hosting just installed is waited for, not thrown away', async t => {
+test('a slow first run of the Java that SeedHost just installed is waited for, not thrown away', async t => {
   const dir = await temp(t, 'slow-java-');
   const slow = await readFile(await javaProbeFixture(dir, { version: '21.0.7', server: false, delayMs: 4000 }));
   const platform = mojangRuntimePlatform(), exe = platform.startsWith('windows') ? 'bin/java.exe' : platform.startsWith('mac') ? 'jre.bundle/Contents/Home/bin/java' : 'bin/java';

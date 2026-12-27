@@ -18,7 +18,7 @@ import { readRelayConfig, validAdvertise } from './relay-friends-store.js';
 /*
  * One-click always-on PC.
  *
- * The always-on PC runs the relay inside Seed Hosting itself (no Node.js, terminal or commands) and shows a short
+ * The always-on PC runs the relay inside SeedHost itself (no Node.js, terminal or commands) and shows a short
  * pairing code such as 7KQ4-M2XD-9PRT. A gaming PC types that code; it finds the always-on PC on the local network
  * with a UDP broadcast and joins it through the ordinary invitation path.
  *
@@ -81,7 +81,7 @@ export async function findAlwaysOnPC(code: string, options: { targets?: string[]
   try {
     return await new Promise<FoundAlwaysOn>((resolve, reject) => {
       let resend: NodeJS.Timeout | undefined;
-      const deadline = setTimeout(() => { clearInterval(resend); reject(new Error('No always-on PC answered. Check the code, that Seed Hosting is open on the always-on PC, and that both PCs are on the same network.')); }, options.timeoutMs ?? 6000);
+      const deadline = setTimeout(() => { clearInterval(resend); reject(new Error('No always-on PC answered. Check the code, that SeedHost is open on the always-on PC, and that both PCs are on the same network.')); }, options.timeoutMs ?? 6000);
       socket.on('error', (error) => { clearTimeout(deadline); clearInterval(resend); reject(error); });
       socket.on('message', (message, from) => {
         let reply: Record<string, unknown>;
@@ -147,7 +147,7 @@ export class AlwaysOnHost {
     directory?: AccountEndpoint;
     /** OS-backed vault: lets this PC keep a hosting group's one shared playit key, encrypted at rest. */
     vault?: IdentityVault;
-    /** The Seed Hosting device on this PC: the group address listens only where that device keeps the group online. */
+    /** The SeedHost device on this PC: the group address listens only where that device keeps the group online. */
     localDevice?: () => string | undefined;
     /** Durable storage behind the group's stored world (SeedHost Cloud only). */
     storageTier?: RelayStorageTier } = {}) {
@@ -184,7 +184,7 @@ export class AlwaysOnHost {
       suggestions: port ? this.routes().map(route => ({ ...route, port })) : [],
       advertised, privateRoute: advertised ? isPrivateEndpointHost(advertised.host) : true, reachability: 'unverified' as const,
       directory: this.directoryHost?.status() ?? null,
-      detail: 'Friends connect to this TLS control route directly when they can (same network or VPN). Friends on any other network connect through the SeedHost account directory instead, encrypted end to end, while Seed Hosting is open on this PC. Saving does not test a route. Send a new invitation after changing it.' };
+      detail: 'Friends connect to this TLS control route directly when they can (same network or VPN). Friends on any other network connect through the SeedHost account directory instead, encrypted end to end, while SeedHost is open on this PC. Saving does not test a route. Send a new invitation after changing it.' };
   }
 
   /** Owner-only setting, applied on the helper that holds the group authority. Turning it off revokes members' open invites. */
@@ -386,7 +386,7 @@ export class AlwaysOnHost {
         try { await relay.listen({ host, port, advertise, advertiseHost: this.advertiseHost(), alternateHosts: () => this.alternateHosts() }); listenError = undefined; break; }
         catch (error) { listenError = error; }
       }
-      if (listenError) throw new Error(`Couldn’t open Seed Hosting’s port: ${(listenError as Error).message}`);
+      if (listenError) throw new Error(`Couldn’t open SeedHost’s port: ${(listenError as Error).message}`);
       if (alwaysRole) {
       // A separate gateway player address must not occupy a managed Minecraft server's port.
       let lastError: unknown;

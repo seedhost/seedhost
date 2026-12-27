@@ -75,10 +75,10 @@ test('splash, borderless/fullscreen toggle, page tabs, appearance, minimize, clo
     await page.waitForFunction(() => document.querySelector('#splash')?.hasAttribute('hidden'), undefined, { timeout: 10000 });
     await dismissInitialSetup(page);
 
-    // Seed Hosting brand: window title, sidebar wordmark, Home heading and the fresh default accent.
-    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle()), 'Seed Hosting');
-    assert.equal(await page.locator('.brand-name').textContent(), 'Seed Hosting');
-    assert.equal(await page.locator('.splash-word').textContent(), 'Seed Hosting');
+    // SeedHost brand: window title, sidebar wordmark, Home heading and the fresh default accent.
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle()), 'SeedHost');
+    assert.equal(await page.locator('.brand-name').textContent(), 'SeedHost');
+    assert.equal(await page.locator('.splash-word').textContent(), 'SeedHost');
     assert.equal(await page.locator('#home-panel h1').textContent(), 'Home');
     assert.equal(await page.locator('.marquee, #ticker-track, #join-help').count(), 0, 'recap and join widgets are gone');
     assert.equal(await page.evaluate(() => document.documentElement.dataset.accent), 'sprout', 'Sprout is the standard accent');
