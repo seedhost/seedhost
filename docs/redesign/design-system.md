@@ -25,19 +25,23 @@ token names only: no hex colours, no px font sizes, radii or durations.
 
 | token | dark | light | use |
 |---|---|---|---|
-| `--c-canvas` | `#0B0D0C` | `#F6F7F6` | window, workspace |
-| `--c-sidebar` | `#0E1110` | `#EEF1EF` | sidebar |
-| `--c-surface-1` / `-2` / `-3` | `#121615` / `#181D1C` / `#1F2524` | `#FFF` / `#F2F4F3` / `#E8ECEA` | panels → hovered/raised controls → pressed, selected, menus |
-| `--c-inset` | `#080A0A` | `#F0F3F1` | inputs, wells |
-| `--c-border-subtle` / `--c-border` / `--c-border-strong` | 6 / 10 / 16 % mint-white | 7 / 12 / 20 % ink | dividers / inputs, panels / hover |
-| `--c-text` / `-2` / `-3` | `#ECF1EF` / `#A4AEAB` / `#808A87` | `#111816` / `#4A5451` / `#636D6A` | primary / secondary / meta. **Missing values ("Unavailable", "Not set", "—") always `--c-text-3`.** |
-| `--c-text-disabled` | `#4F5755` | `#A3ABA8` | disabled labels only (never information) |
-| `--c-running` (+`-soft`) | `#3DD68C` | `#0E7F49` | running, success |
+| `--c-canvas` | `#11181B` | `#F6F7F6` | window, workspace |
+| `--c-sidebar` | `#0D1316` | `#EEF1EF` | sidebar |
+| `--c-surface-1` / `-2` / `-3` | `#182124` / `#202B2F` / `#2B383D` | `#FFF` / `#F2F4F3` / `#E8ECEA` | panels → hovered/raised controls → pressed, selected, menus |
+| `--c-inset` | `#0D1417` | `#F0F3F1` | inputs, wells |
+| `--c-border-subtle` / `--c-border` / `--c-border-strong` | 7 / 12 / 22 % slate-white | 7 / 12 / 20 % ink | dividers / inputs, panels / hover |
+| `--c-text` / `-2` / `-3` | `#EDF3F3` / `#B7C4C7` / `#93A3A8` | `#111816` / `#4A5451` / `#636D6A` | primary / secondary / meta. **Missing values ("Unavailable", "Not set", "—") always `--c-text-3`.** |
+| `--c-text-disabled` | `#808D92` | `#A3ABA8` | disabled labels only (never information) |
+| `--c-running` (+`-soft`) | `#4CCB86` | `#0E7F49` | running, success |
 | `--c-attention` (+`-soft`) | `#F2B84B` | `#966000` | starting, warnings |
 | `--c-danger` / `--c-danger-text` (+`-soft`) | `#F0616A` / `#FF8F95` | `#D13B45` / `#B42833` | failed, destructive (fills / text) |
 | `--c-info` (+`-soft`) | `#62A8FF` | `#2366C9` | neutral info, "hosted by a friend" |
-| `--c-overlay` | 72 % | 36 % | dialog backdrop |
+| `--c-overlay` | 68 % | 36 % | dialog backdrop |
+| `--c-selected` / `--c-hover` | text colour at 9 / 5 % | same | where you are (sidebar, guide steps, menus) / pointer over it |
 | `--c-console`, `--c-console-text` | dark in both themes | | console |
+
+The dark palette is taken from the logo: surfaces are the slate of its soil block, the accent is its leaf. Tell layers
+apart by tone; add a border only around something you can operate. No stripes, glows, gradients or capital-letter labels.
 
 **Status colours never follow the accent.** Running is always green, failed red, starting amber, whichever accent
 the user picked (test: `tests/redesign-shell.test.mjs` "tokens").
@@ -47,8 +51,8 @@ the user picked (test: `tests/redesign-shell.test.mjs` "tokens").
 Each palette sets `--a1 --a2 --a-ink --a-light`; the roles derived from it are what rules use:
 `--accent` (fill: `--a1` dark, `--a2` light), `--accent-hover`, `--accent-press`, `--accent-fg` (text on the fill;
 white for light Ocean/Ink), `--accent-text` (accent as text on canvas), `--accent-soft` (12 % selection tint),
-`--accent-ring` (focus, 40 %). The accent fills **one primary button per view**; selection uses
-`--accent-soft` + `--c-text`; links use `--accent-text`.
+`--accent-ring` (focus, 40 %). The accent fills **one primary button per view**; navigation uses
+`--c-selected` + `--c-text` with an accent icon, chosen options (tiles, chips) use `--accent-soft`; links use `--accent-text`.
 
 ### Type
 
@@ -78,8 +82,8 @@ tabular-nums` (`.tabular`).
   (24 px under 1200 px), `--form-max 720px`, `--topbar-h 46px`. **Every page and the world header share one centred
   column**: `max(var(--content-pad), (100% - var(--content-max)) / 2)`.
 - Controls: `--h-sm 28px`, `--h-md 32px` (default), `--h-lg 40px`.
-- Radius: `--r-xs 4` badges/keycaps · `--r-sm 6` buttons/inputs · `--r-md 8` menus/rows/toasts · `--r-lg 12`
-  panels · `--r-xl 16` dialogs/sheets · `--r-full` dots/avatars/switches. (Circles drawn with `50%` stay `50%`.)
+- Radius: `--r-xs 4` badges/keycaps · `--r-sm 6` buttons/inputs · `--r-md 8` menus/rows/toasts · `--r-lg 10`
+  panels · `--r-xl 14` dialogs/sheets · `--r-full` dots/avatars/switches. (Circles drawn with `50%` stay `50%`.)
 - Elevation: `--e-0` none · `--e-1` raised buttons · `--e-2` menus, popovers, toasts · `--e-3` dialogs, sheets,
   palette · `--e-press`, `--e-inset`. Light theme uses the same geometry at about a third of the alpha. Dark theme
   separates with surfaces and borders first; no glows, no large backdrop blur.
@@ -112,7 +116,7 @@ switched off by name. Progress bars still move (width, not animation). The 9 sca
 | Button | `.button` (secondary) · `.button-primary` · `.button-quiet`/`.button-ghost` · `.button-danger`/`.button-stop` · `.button-danger-ghost` · sizes `.button-small` / default / `.button-large` | hover (surface-3), active `scale(.98)`, focus ring, disabled (muted text, no opacity fade), **busy** `.is-busy` (spinner, width kept) |
 | Text button | `.text-button` | accent text, underline on hover |
 | Icon button | `.icon-button` (+`.icon-button-small`) | must have `aria-label` and `title` |
-| Input, textarea, select | native elements | inset fill, hover border, focus = accent border + 3 px ring |
+| Input, textarea, select | native elements | inset fill, hover border, focus = accent border + 1 px ring |
 | Switch | `input.switch` (`role=switch` semantics via checkbox) | spring thumb |
 | Segmented control | `.segmented > .segment` (radio inside) | selected = surface-3 |
 | Checkbox / radio | native, `.check-row` | |
@@ -220,3 +224,12 @@ unchanged.
 - **Toasts** carry a tone icon (`.toast-icon`: check / alert / info) before `.toast-text`; colour is never the only signal.
 - **App settings** categories: Appearance, App, Advanced (`#settings-cat-advanced` → `#settings-advanced`, holds `#advanced-peers`). Scripts that open `#advanced-peers` select the Advanced category first (`revealElement` does it).
 - Labels beside copyable values are sentence case (`.subtle-label` there drops the uppercase transform).
+
+## Setup guide
+
+All its layout is in `guide.css` (form pieces shared with other screens stay in `style.css`).
+
+- The header names the step ("Step 2 of 5 · Recommended", **Public address**), so a panel never repeats it.
+- The landscapes are the colour and are shown sharp; everything around them is quiet. The create form's scene follows the game type.
+- Welcome has one leading choice (**Create a new world**) and three plain rows.
+- `#setup-dialog[data-growth]` (0–4) is the sprout's stage, set by `renderSetup`. It plays only the frames between two stages; with reduced motion it switches at once.

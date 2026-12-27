@@ -506,14 +506,14 @@
       [Boolean(server), server ? `Server: ${server.name}` : 'Server: not created yet — go back to “Your server”.'],
       server?.game === 'rust' ? [setupPrepared(), setupPrepared() ? 'Rust server files: installed.' : 'Rust server files: not downloaded yet. Do that on the server’s Overview.'] : [setupPrepared(), setupPrepared() ? `Runs with ${java ? `Java ${java.major}` : 'your chosen Java'}${memory ? ` and ${formatMemory(memory)} of memory` : ''}.` : server?.modInstallError ? `Java & memory: unavailable until this is repaired — ${server.modInstallError}` : 'Java & memory: not set yet.'],
       server?.game === 'rust' ? [false, 'Join address for friends: turn it on from the server’s Overview (optional).'] : [checks.address === 'complete', checks.address === 'complete' && setupAddressValue() ? `Public address: ${setupAddressValue()}` : checks.address === 'complete' ? 'Public address: playit.gg is connected. New worlds get an address automatically.' : checks.address === 'skipped' ? 'Public address: skipped. Turn it on any time from the server’s Join address card.' : 'Public address: not set up yet (optional).'],
-      [checks.friends === 'complete', setupDraft?.friendsConfigured === 'request-pending' ? 'Friends: request configured — waiting for them to accept.' : setupDraft?.friendsConfigured === 'accepted' ? 'Friends: accepted and confirmed.' : state?.relay ? `Friends: in group “${state.relay.name}”.` : checks.friends === 'skipped' ? 'Friends: skipped — add them any time from the Friends tab.' : 'Friends: not set up yet — finish the step or explicitly skip it.'],
+      [checks.friends === 'complete', setupDraft?.friendsConfigured === 'request-pending' ? 'Friends: request configured — waiting for them to accept.' : setupDraft?.friendsConfigured === 'accepted' ? 'Friends: accepted and confirmed.' : state?.relay ? `Friends: in group “${state.relay.name}”.` : checks.friends === 'skipped' ? 'Friends: skipped — add them any time from the Friends tab.' : 'Friends: not set up yet — finish the step or skip it.'],
 
     ];
     const signature = JSON.stringify(rows);
     if ($('setup-ready-list').dataset.signature === signature) return;
     $('setup-ready-list').dataset.signature = signature;
     $('setup-ready-list').replaceChildren(...rows.map(([done, text]) => { const item = element('li', done ? 'is-done' : '', text); return item; }));
-    $('setup-ready-copy').textContent = setupProgress()?.completed && optional.every(check => check === 'complete' || check === 'skipped') ? 'Setup is complete. You can reopen this guide any time from the sidebar.' : server?.game === 'rust' ? 'Send or accept a friend request, or skip Friends, to finish the guide.' : 'Finish your server and memory, then send or accept a friend request, or skip Friends. Nothing is falsely marked done.';
+    $('setup-ready-copy').textContent = setupProgress()?.completed && optional.every(check => check === 'complete' || check === 'skipped') ? 'Setup is complete. You can reopen this guide any time from the sidebar.' : server?.game === 'rust' ? 'Send or accept a friend request, or skip Friends, to finish the guide.' : 'Finish your server and memory, then send or accept a friend request, or skip Friends.';
   }
   function renderSetup() {
     const blocked = !bridgeReady || isBusy();
@@ -537,10 +537,14 @@
       button.title = { complete: 'Configured', skipped: 'Skipped — you can set this up any time', pending: 'Not set up yet', unavailable: 'Unavailable until the problem is repaired' }[button.dataset.status];
       button.disabled = blocked;
     }
-    $('setup-position').textContent = `Step ${guideSteps().indexOf(step) + 1} of ${guideSteps().length}`;
+    const stepIndex = guideSteps().indexOf(step), stepNote = { address: ' · Recommended', friends: ' · Optional' }[step] ?? '';
+    $('setup-position').textContent = `Step ${stepIndex + 1} of ${guideSteps().length}${stepNote}`;
+    // The sprout beside the steps grows with them: 0 (seed) … 4 (full grown). guide.css maps a stage to its frame.
+    $('setup-dialog').dataset.growth = String(Math.round(4 * stepIndex / (guideSteps().length - 1)));
     const choosingWorld = step === 'server' && !server;
     const titles = { choose: state?.servers?.length ? 'Add a server' : 'Welcome to SeedHost', create: 'Create a new world', modpack: 'Install a modpack', rust: 'Create a Rust server' };
-    $('setup-title').textContent = choosingWorld ? titles[setupMode] : 'Setup guide';
+    const stepTitles = { server: 'Your server is ready', address: 'Public address', runtime: 'Memory', friends: 'Multi-host group', ready: 'Start and play' };
+    $('setup-title').textContent = choosingWorld ? titles[setupMode] : stepTitles[step];
     for (const id of ['setup-back', 'setup-later', 'setup-save-close', 'setup-skip', 'setup-unskip', 'setup-next']) $(id).disabled = blocked;
     $('setup-back').hidden = step === 'server' && (setupMode === 'choose' || Boolean(server));
     $('setup-skip').hidden = !['address', 'friends', 'gateway'].includes(step) || setupChecks()[step] === 'complete';
@@ -1608,7 +1612,7 @@
     const overLimit = st === 'error' && agentLimitHit(status?.detail);
     card.dataset.state = st;
     card.hidden = st === 'unsupported';
-    $('public-title').textContent = live ? 'Your world is open to friends 🎉' : groupShared ? 'Your group’s address' : hostedBy && !remoteJoin ? `Hosted by ${hostedBy}` : parked && !remoteJoin ? 'Resting with the group' : strandedWith && !working ? 'Stored with another group' : remote && !working ? 'Hosted on another PC' : own ? 'Your world’s address' : working ? 'Setting up your address…' : st === 'error' && status?.repairAction === 'approve-new-agent' ? 'playit no longer has this PC’s agent' : overLimit ? 'Your playit.gg account has too many agents' : st === 'error' ? 'Couldn’t set up the address' : 'Let friends join from anywhere';
+    $('public-title').textContent = live ? 'Your world is open to friends' : groupShared ? 'Your group’s address' : hostedBy && !remoteJoin ? `Hosted by ${hostedBy}` : parked && !remoteJoin ? 'Resting with the group' : strandedWith && !working ? 'Stored with another group' : remote && !working ? 'Hosted on another PC' : own ? 'Your world’s address' : working ? 'Setting up your address…' : st === 'error' && status?.repairAction === 'approve-new-agent' ? 'playit no longer has this PC’s agent' : overLimit ? 'Your playit.gg account has too many agents' : st === 'error' ? 'Couldn’t set up the address' : 'Let friends join from anywhere';
     $('public-detail').textContent = live ? (groupShared ? sharedDetail() : status?.nameReady === false && numeric
         ? 'Verified: friends can join now (Minecraft → Multiplayer → Add Server). The name is brand new; if it doesn’t connect for someone yet, they can use the number address below.' + groupOwnNote
         : 'Verified on this PC. Friends put this in Minecraft → Multiplayer → Add Server.' + groupOwnNote)
@@ -2153,7 +2157,7 @@
     $('start-listener').disabled = blocked || Boolean(state?.peerEndpoint);
     $('start-listener').textContent = state?.peerEndpoint ? 'Listener active' : 'Start listener';
     $('copy-peer-details').disabled = !bridgeReady || !state?.peerEndpoint || !state?.deviceId;
-    $('listener-status').textContent = state?.peerEndpoint ? 'LISTENING' : 'NOT LISTENING';
+    $('listener-status').textContent = state?.peerEndpoint ? 'Listening' : 'Not listening';
     $('listener-endpoint').textContent = state?.peerEndpoint ? formatEndpoint(state.peerEndpoint.host, state.peerEndpoint.port) : 'No listener endpoint';
     const localOnly = ['127.0.0.1', '::1', 'localhost'].includes(state?.peerEndpoint?.host);
     $('listener-help').textContent = state?.peerEndpoint ? localOnly ? 'Loopback only: other computers cannot reach this endpoint. No router or firewall configuration is changed.' : 'This is the actual listener endpoint, not proof of public reachability. No automatic NAT traversal.' : 'Start the listener to see the actual endpoint. An endpoint is not proof of public reachability.';
@@ -2394,7 +2398,7 @@
       $('server-mods-help').textContent = isPlugins ? 'Loaded on start. Players use Vanilla.' : 'Loaded on next start.';
       $('server-mods-help').dataset.hint = isPlugins ? 'Loaded by Paper/Purpur on start. Friends join with normal Vanilla Minecraft — no client mods required.' : 'Loaded by the server on its next start. Players usually need the same mods.';
     }
-    if ($('mod-browser-tag')) $('mod-browser-tag').textContent = isPlugins ? 'COMPATIBLE PLUGINS' : 'COMPATIBLE MODS';
+    if ($('mod-browser-tag')) $('mod-browser-tag').textContent = isPlugins ? 'Compatible plugins' : 'Compatible mods';
     if ($('mod-query')) $('mod-query').placeholder = isPlugins ? 'Search plugins, e.g. EssentialsX, LuckPerms, Chunky' : 'Search mods, e.g. Lithium';
     loadModDetails();
     const updates = [...modDetails.values()].filter(mod => mod.update).length;
@@ -3609,7 +3613,7 @@
     const relayFp = state?.relay?.fingerprint ?? null;
     const signature = JSON.stringify([peers, relayFp]);
     $('peers-empty').hidden = peers.length > 0;
-    $('peer-count').textContent = peers.length ? `${peers.length} SAVED` : 'NONE ADDED';
+    $('peer-count').textContent = peers.length ? `${peers.length} saved` : 'None added';
     if (signature !== renderedPeers) {
       renderedPeers = signature;
       reconcileKeyed($('peer-list'), peers.map((peer) => {

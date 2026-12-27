@@ -233,7 +233,7 @@ test('splash, borderless/fullscreen toggle, page tabs, appearance, minimize, clo
     assert.equal(await page.locator('#settings-panel #advanced-peers').isVisible(), true, 'direct listener is an advanced app setting, not username enrollment');
     assert.equal(await page.locator('#listener-led').getAttribute('class'), 'led');
     await page.locator('#start-listener').click();
-    await page.waitForFunction(() => document.querySelector('#listener-status').textContent === 'LISTENING');
+    await page.waitForFunction(() => document.querySelector('#listener-status').textContent === 'Listening');
     await page.waitForFunction(() => document.querySelector('#listener-led').classList.contains('led-info'), undefined, { timeout: 5000 });
     await page.locator('#home-tab').click();
     await page.locator('#settings-tab').click();

@@ -2,33 +2,35 @@
    Reference: docs/redesign/design-system.md. Old names (--bg, --muted, --line…) are aliases defined in style.css
    and point at these tokens, so there is one palette, not two. Status colours never follow the accent. */
 
-/* ---------- Colour: dark (default) ---------- */
+/* ---------- Colour: dark (default) ----------
+   Taken from the logo: the surfaces are the slate of its soil block, the accent is its leaf. Layers are told apart
+   by tone first; borders are only needed around things you can operate. */
 :root {
   color-scheme: dark;
-  --c-canvas: #0B0D0C;
+  --c-canvas: #11181B;
   --c-photo-edge: rgb(255 255 255 / .12);
   --c-landscape-ink: #F3FFFA;
   --c-landscape-shade: rgb(7 21 24 / .88);
   --landscape-blur: 2.35px;
   --c-close: #BD253B;
   --c-on-close: #FFFFFF;
-  --e-key: inset 0 1px 0 rgb(255 255 255 / .18), 0 1px 2px rgb(0 0 0 / .15);
+  --e-key: 0 1px 2px rgb(0 0 0 / .18);
   --t-world: 600 18px/24px var(--font-display);
-  --c-sidebar: #101416;
-  --c-surface-1: #171C1F;
-  --c-surface-2: #20262A;
-  --c-surface-3: #2A3236;
-  --c-inset: #0D1013;
-  --c-border-subtle: rgba(220, 255, 240, .06);
-  --c-border: rgba(220, 255, 240, .10);
-  --c-border-strong: rgba(220, 255, 240, .16);
-  --c-text: #F4F7F6;
-  --c-text-2: #BAC5C7;
-  --c-text-3: #9CA9AE;
+  --c-sidebar: #0D1316;
+  --c-surface-1: #182124;
+  --c-surface-2: #202B2F;
+  --c-surface-3: #2B383D;
+  --c-inset: #0D1417;
+  --c-border-subtle: rgba(205, 230, 236, .07);
+  --c-border: rgba(205, 230, 236, .12);
+  --c-border-strong: rgba(205, 230, 236, .22);
+  --c-text: #EDF3F3;
+  --c-text-2: #B7C4C7;
+  --c-text-3: #93A3A8;
   --c-text-disabled: #808D92;
-  --c-overlay: rgba(3, 5, 4, .72);
-  --c-running: #3DD68C;
-  --c-running-soft: rgba(61, 214, 140, .14);
+  --c-overlay: rgba(5, 10, 12, .68);
+  --c-running: #4CCB86;
+  --c-running-soft: rgba(76, 203, 134, .13);
   --c-attention: #F2B84B;
   --c-attention-soft: rgba(242, 184, 75, .14);
   --c-danger: #EE626E;
@@ -36,9 +38,12 @@
   --c-danger-soft: rgba(240, 97, 106, .14);
   --c-info: #62A8FF;
   --c-info-soft: rgba(98, 168, 255, .14);
-  --c-console: #0D1013;
+  --c-console: #0D1417;
   --c-console-text: #D7E4E0;
   --c-led-off: #738188;
+  /* Where you are (navigation, menus): the text colour at a whisper, so it works on every surface and background. */
+  --c-selected: color-mix(in srgb, var(--c-text) 9%, transparent);
+  --c-hover: color-mix(in srgb, var(--c-text) 5%, transparent);
 
   /* Accent roles, derived from the accent palette (--a1 fill/text on dark, --a2 fill + --a-light text on light). */
   --accent: var(--a1);
@@ -82,14 +87,15 @@
   --content-pad: var(--s-9);
   --form-max: 720px;
   --topbar-h: 46px;
+  --scrollbar-w: 12px;
   --h-sm: 28px; --h-md: 32px; --h-lg: 40px;
 
   /* ---------- Radius ---------- */
-  --r-xs: 4px; --r-sm: 8px; --r-md: 10px; --r-lg: 14px; --r-xl: 18px; --r-full: 999px;
+  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 10px; --r-xl: 14px; --r-full: 999px;
 
   /* ---------- Elevation ---------- */
   --e-0: none;
-  --e-1: inset 0 1px 0 rgba(255, 255, 255, .03), 0 1px 2px rgba(0, 0, 0, .35);
+  --e-1: 0 1px 2px rgba(0, 0, 0, .22);
   --e-2: 0 8px 24px -8px rgba(0, 0, 0, .55), 0 0 0 1px var(--c-border);
   --e-3: 0 24px 64px -16px rgba(0, 0, 0, .7), 0 0 0 1px var(--c-border);
   --e-press: inset 0 1px 2px rgba(0, 0, 0, .45);
@@ -155,15 +161,15 @@
 }
 
 /* ---------- Accent palettes (existing data-accent values; labels Sprout, Lagoon, Ocean, Ink, Ember, Coral) ---------- */
-:root, [data-accent="sprout"] { --a1: #67E8AC; --a2: #30BD80; --a-ink: #031E0E; --a-light: #09663F; }
+:root, [data-accent="sprout"] { --a1: #55CE8B; --a2: #2FA76B; --a-ink: #04200F; --a-light: #0E6B43; }
 [data-accent="teal"] { --a1: #4FDFBE; --a2: #1AA98E; --a-ink: #03231C; --a-light: #0A7563; }
 [data-accent="ocean"] { --a1: #66B2FF; --a2: #2F7FE6; --a-ink: #041A33; --a-light: #1A5FBF; }
 [data-accent="violet"] { --a1: #B19BFF; --a2: #7F5CF0; --a-ink: #170B3D; --a-light: #5F3BD1; }
 [data-accent="amber"] { --a1: #FFC860; --a2: #EC9B17; --a-ink: #2B1B00; --a-light: #8F5300; }
 [data-accent="rose"] { --a1: #FF8AA5; --a2: #E8507A; --a-ink: #3A0615; --a-light: #B51F4C; }
-/* Light Ocean and Ink: the mid fill fails 4.5:1 with both ink and white, so the fill steps down to the darker
-   shade and carries white text. Every accent x theme pair is checked by the contrast probe (design-system.md). */
-:root[data-theme="light"][data-accent="ocean"], :root[data-theme="light"][data-accent="violet"] { --accent: var(--a-light); --accent-fg: #FFFFFF; }
+/* Light Sprout, Ocean and Ink: the fill is the deep shade and carries white text (for Ocean and Ink the mid shade
+   also fails 4.5:1 with both ink and white). Every accent x theme pair is checked by the contrast probe (design-system.md). */
+:root[data-theme="light"]:is([data-accent="sprout"], [data-accent="ocean"], [data-accent="violet"]) { --accent: var(--a-light); --accent-fg: #FFFFFF; }
 
 /* ---------- Density ---------- */
 [data-density="compact"] { --density: .75; --h-md: 30px; --h-sm: 26px; }

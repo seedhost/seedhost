@@ -39,7 +39,7 @@
 .issue-report-dialog :is(input[type="text"], textarea) { padding: 10px 12px; }
 .issue-report-dialog textarea { resize: vertical; min-height: 0; max-height: 220px; }
 .issue-report-dialog :is(input[type="text"], textarea):hover:not(:disabled) { border-color: var(--c-border-strong); }
-.issue-report-dialog :is(input[type="text"], textarea):focus { border-color: var(--accent-text); box-shadow: 0 0 0 3px var(--accent-ring); outline: none; }
+.issue-report-dialog :is(input[type="text"], textarea):focus { border-color: var(--accent-text); box-shadow: 0 0 0 1px var(--accent-text); outline: none; }
 .issue-report-dialog [aria-invalid="true"] { border-color: var(--c-danger); }
 
 .issue-types { margin: 0; padding: 0; border: 0; min-width: 0; }

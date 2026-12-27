@@ -245,7 +245,8 @@ export const STATES = [
   { name: 'dialog-storage-location', mutate: solo, go: async q => {
     await q.page.evaluate(() => { void window.seedLocationDialog.chooseForShared({ groupName: 'Friends SMP', worldBytes: 1.8 * 1024 ** 3, defaultFolder: 'C:\\Users\\you\\AppData\\Roaming\\SeedHost\\managed\\servers', defaultFreeBytes: 120 * 1024 ** 3 }); /* the shape sharedInstallLocation returns */ }); await settle(q, 600);
   } },
-  { name: 'setup-1-create-form', mutate: empty, go: q => setup(q, 'server'), scroll: true },
+  { name: 'setup-1-create-form', mutate: empty, go: async q => { await setup(q, 'server'); await q.page.locator('#setup-choose-create').click(); await settle(q, 600); }, scroll: true },
+  { name: 'setup-1-rust-form', mutate: empty, go: async q => { await setup(q, 'server'); await q.page.locator('#setup-choose-create').click(); await q.page.locator('#setup-choose-rust').click(); await settle(q, 600); }, scroll: true },
   { name: 'setup-1-choose', mutate: empty, go: async q => { await setup(q, 'server'); if (await q.page.locator('#setup-create-form').isVisible()) { await q.page.locator('#setup-back').click(); await settle(q, 500); } }, scroll: true },
   { name: 'setup-1-modpack', mutate: empty, go: async q => { await setup(q, 'server'); if (await q.page.locator('#setup-create-form').isVisible()) { await q.page.locator('#setup-back').click(); await settle(q, 500); } await q.page.locator('#setup-choose-modpack').click(); await settle(q, 600); }, scroll: true },
   { name: 'setup-1-existing-server', mutate: solo, go: q => setup(q, 'server'), scroll: true },

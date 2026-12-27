@@ -34,11 +34,11 @@ test('tokens: one set of design tokens for both themes, old variable names are a
   const read = () => page.evaluate(() => { const s = getComputedStyle(document.documentElement); return Object.fromEntries(['--c-canvas', '--c-text', '--c-text-3', '--c-running', '--accent', '--accent-ring', '--d-base', '--ease-out', '--r-md', '--s-6', '--h-md', '--e-2'].map(k => [k, s.getPropertyValue(k).trim()])); });
   const dark = await read();
   for (const [k, v] of Object.entries(dark)) assert.ok(v, k + ' is defined');
-  assert.equal(dark['--c-canvas'].toLowerCase(), '#0b0d0c');
+  assert.equal(dark['--c-canvas'].toLowerCase(), '#11181b');
   assert.equal(dark['--d-base'], '200ms');
   // The old names still resolve, but to the new token values (no parallel palette).
   const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  assert.equal(bg, 'rgb(11, 13, 12)', 'body paints the canvas token');
+  assert.equal(bg, 'rgb(17, 24, 27)', 'body paints the canvas token');
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
   const light = await read();
   assert.equal(light['--c-canvas'].toLowerCase(), '#f6f7f6');

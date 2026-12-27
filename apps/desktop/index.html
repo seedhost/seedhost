@@ -392,7 +392,7 @@
               <p id="server-action-hint" class="action-hint" hidden></p>
               <div id="publish-pending" class="well publish-pending" role="status" hidden><p id="publish-pending-copy" class="field-help"></p><button id="retry-publish" type="button" class="button button-small">Retry hand-off</button></div>
               <div id="relay-card" class="relay-card well" hidden>
-                <div class="compact-heading"><h3>The group’s world <span id="relay-name" class="section-caption"></span></h3><span id="relay-holder" class="subtle-label">NOT CHECKED</span></div>
+                <div class="compact-heading"><h3>The group’s world <span id="relay-name" class="section-caption"></span></h3><span id="relay-holder" class="subtle-label">Not checked</span></div>
                 <p id="relay-help" class="field-help">Between hosts the group keeps the latest world, so a friend can pick it up even when this PC is off.</p>
                 <p id="relay-join" class="field-help" hidden>Join at <code id="relay-join-value" class="mono"></code><button id="relay-join-copy" type="button" class="button button-small" hidden>Copy</button></p>
                 <p id="relay-join-note" class="field-help" hidden></p>
@@ -591,7 +591,7 @@
                 </div>
               </div>
               <section id="mod-browser" class="mod-browser" aria-labelledby="mod-browser-heading">
-                <div class="compact-heading"><h3 id="mod-browser-heading" data-hint="Search compatible mods or plugins on Modrinth. Choose server or client on install; required dependencies are included.">Browse Modrinth</h3><span id="mod-browser-tag" class="subtle-label">COMPATIBLE MODS</span></div>
+                <div class="compact-heading"><h3 id="mod-browser-heading" data-hint="Search compatible mods or plugins on Modrinth. Choose server or client on install; required dependencies are included.">Browse Modrinth</h3><span id="mod-browser-tag" class="subtle-label">Compatible mods</span></div>
                 <p id="mod-browser-help" class="field-help">Compatible with this world’s version.</p>
                 <div class="mod-toolbar">
                   <form id="mod-search-form" class="mod-search-form" role="search">
@@ -933,10 +933,10 @@
               <div class="peers-grid">
                 <div class="peers-col">
                   <div class="identity-block well"><div class="compact-heading"><label for="device-fingerprint">Your device fingerprint</label><button id="copy-fingerprint" type="button" class="text-button" disabled>Copy</button></div><textarea id="device-fingerprint" class="fingerprint mono" readonly rows="2" spellcheck="false" aria-describedby="fingerprint-help"></textarea><p id="fingerprint-help" class="field-help">Share this fingerprint through a separate, trusted channel. Both peers must trust each other.</p></div>
-                  <div class="listener-block well"><div class="compact-heading"><h3>Receive snapshots</h3><span class="listener-state"><span id="listener-led" class="led" aria-hidden="true"></span><span id="listener-status" class="subtle-label">NOT LISTENING</span></span></div><code id="listener-endpoint" class="listener-endpoint">No listener endpoint</code><p id="listener-help" class="field-help">Start the listener to see the actual endpoint. An endpoint is not proof of public reachability.</p><div class="listener-actions"><button id="start-listener" type="button" class="button button-small" disabled>Start listener</button><button id="copy-peer-details" type="button" class="text-button" disabled>Copy share details</button></div></div>
+                  <div class="listener-block well"><div class="compact-heading"><h3>Receive snapshots</h3><span class="listener-state"><span id="listener-led" class="led" aria-hidden="true"></span><span id="listener-status" class="subtle-label">Not listening</span></span></div><code id="listener-endpoint" class="listener-endpoint">No listener endpoint</code><p id="listener-help" class="field-help">Start the listener to see the actual endpoint. An endpoint is not proof of public reachability.</p><div class="listener-actions"><button id="start-listener" type="button" class="button button-small" disabled>Start listener</button><button id="copy-peer-details" type="button" class="text-button" disabled>Copy share details</button></div></div>
                 </div>
                 <div class="peers-col">
-                  <div class="compact-heading peer-list-heading"><h3>Trusted peers</h3><span id="peer-count" class="subtle-label">NONE ADDED</span></div>
+                  <div class="compact-heading peer-list-heading"><h3>Trusted peers</h3><span id="peer-count" class="subtle-label">None added</span></div>
                   <div id="peers-empty" class="peers-empty well"><p>No trusted peers yet.</p><span>Exchange fingerprints and listener endpoints first. Adding a peer does not establish a connection.</span></div>
                   <ul id="peer-list" class="peer-list" aria-label="Trusted peers"></ul>
                   <p id="peer-offer-note" class="field-help" role="status" hidden></p>
@@ -1118,15 +1118,15 @@
           <form id="setup-create-form" class="setup-create-form" novalidate hidden>
             <div class="world-preview">
               <div class="world-preview-art" aria-hidden="true"><img class="logo" src="icon.png" alt=""></div>
-              <div class="world-preview-copy"><p class="eyebrow">YOUR NEW WORLD</p><p id="world-preview-name" class="world-preview-name">My Minecraft server</p><p id="world-preview-meta" class="world-preview-meta">Vanilla</p></div>
+              <div class="world-preview-copy"><p class="eyebrow">Your new world</p><p id="world-preview-name" class="world-preview-name">My Minecraft server</p><p id="world-preview-meta" class="world-preview-meta">Vanilla</p></div>
               <p id="world-preview-ready" class="world-preview-ready" role="status" aria-live="polite"></p>
             </div>
             <div class="form-section">
-              <div class="form-section-head"><span class="section-num" aria-hidden="true">1</span><div><label for="setup-name" class="section-title">Name your world</label><p class="field-help">Friends see this name. You can change it later in the server files.</p></div></div>
+              <div class="form-section-head"><div><label for="setup-name" class="section-title">Name your world</label><p class="field-help">Friends see this name. You can change it later in the server files.</p></div></div>
               <div class="name-row"><input id="setup-name" class="input-large" type="text" maxlength="80" autocomplete="off"><button id="setup-random-name" type="button" class="button dice-button" data-hint="Suggest a world name"><svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg>Surprise me</button></div>
             </div>
             <fieldset class="form-section">
-              <legend class="form-section-head"><span class="section-num" aria-hidden="true">2</span><span><span class="section-title">Game type</span><span class="field-help">Not sure? Choose Vanilla for standard play, Paper for fast plugin servers, or Fabric for mods.</span></span></legend>
+              <legend class="form-section-head"><span><span class="section-title">Game type</span><span class="field-help">Not sure? Choose Vanilla for standard play, Paper for fast plugin servers, or Fabric for mods.</span></span></legend>
               <div class="option-tiles option-tiles-loaders" data-bridge="setup-loader">
                 <label class="option-tile"><input type="radio" name="setup-loader-choice" value="vanilla"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-cube"/></svg></span><span class="tile-copy"><strong>Vanilla</strong><span>Standard Minecraft, exactly as Mojang ships it.</span></span></label>
                 <label class="option-tile"><input type="radio" name="setup-loader-choice" value="fabric"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>Fabric</strong><span>Lightweight modern mod loader on Modrinth.</span></span></label>
@@ -1138,7 +1138,7 @@
               <select id="setup-loader" class="select-bridge" tabindex="-1" aria-hidden="true"><option value="vanilla">Vanilla · the normal game</option><option value="fabric">Fabric · lightweight mods</option><option value="paper">Paper · fast plugins</option><option value="neoforge">NeoForge · modern Forge mods</option><option value="forge">Forge · classic mods</option></select>
             </fieldset>
             <div class="form-section">
-              <div class="form-section-head"><span class="section-num" aria-hidden="true">3</span><div><label for="setup-version" class="section-title">Minecraft version</label><p class="field-help">Match the version in your players’ launcher. The right Java is set up for you.</p></div></div>
+              <div class="form-section-head"><div><label for="setup-version" class="section-title">Minecraft version</label><p class="field-help">Match the version in your players’ launcher. The right Java is set up for you.</p></div></div>
               <select id="setup-version" class="select-large"><option value="">Loading versions…</option></select>
               <button id="setup-versions-retry" type="button" class="button button-small" hidden>Couldn’t load the versions · Try again</button>
               <label class="inline-check small-check"><input id="setup-all-versions" type="checkbox"> Show older versions</label>
@@ -1148,7 +1148,7 @@
               <label for="setup-type">World type<select id="setup-type"><option value="normal">Normal</option><option value="flat">Flat</option><option value="amplified" data-since="7">Amplified</option><option value="large_biomes" data-since="3">Large biomes</option></select></label>
             </div>
             <fieldset id="setup-world-rules" class="form-section setup-world-rules">
-              <legend class="form-section-head"><span class="section-num" aria-hidden="true">4</span><span><span class="section-title">Difficulty</span><span class="field-help">You can change this later in the server’s Settings.</span></span></legend>
+              <legend class="form-section-head"><span><span class="section-title">Difficulty</span><span class="field-help">You can change this later in the server’s Settings.</span></span></legend>
               <div class="setup-rules-row">
                 <label class="setup-rule-field" for="setup-difficulty"><select id="setup-difficulty" class="select-large" aria-label="Difficulty" aria-describedby="setup-difficulty-lock"><option value="peaceful">Peaceful · no monsters</option><option value="easy" selected>Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select></label>
                 <label class="inline-check setup-hardcore-check" for="setup-hardcore"><input id="setup-hardcore" type="checkbox"><span><strong>Hardcore</strong> · one life: players who die can only watch</span></label>
@@ -1157,7 +1157,7 @@
             </fieldset>
             <p class="field-help">Starts with 2 GB of memory. You can adjust it on the Memory step next.</p>
             <fieldset id="setup-mods" class="form-section setup-mods" hidden>
-              <legend class="form-section-head"><span class="section-num" aria-hidden="true">5</span><span><span class="section-title"><span id="setup-mods-title">Mods</span> <span class="optional-tag">optional</span></span><span id="setup-mods-help" class="field-help">Pick any mods from Modrinth. Only ones that work with your version are shown; required extras (like Fabric API) are added for you.</span></span></legend>
+              <legend class="form-section-head"><span><span class="section-title"><span id="setup-mods-title">Mods</span> <span class="optional-tag">optional</span></span><span id="setup-mods-help" class="field-help">Pick any mods from Modrinth. Only ones that work with your version are shown; required extras (like Fabric API) are added for you.</span></span></legend>
               <div class="setup-mods-search mod-toolbar">
                 <input id="setup-mod-query" type="search" maxlength="200" placeholder="Search mods — e.g. Sodium, Lithium, Waystones" autocomplete="off" spellcheck="false" aria-label="Search mods">
                 <div id="setup-mod-layout" role="group" aria-label="Results layout">
@@ -1184,7 +1184,7 @@
             <button type="button" data-setup-link="fabric" class="text-button" hidden>About Fabric ↗</button>
           </form>
           <form id="setup-modpack-form" class="setup-create-form setup-modpack-form" novalidate hidden>
-            <div class="compact-heading"><div><h3 class="section-title">Install a Modrinth modpack (.mrpack)</h3><p class="field-help">Search Modrinth modpacks or import a .mrpack file from your PC. SeedHost sets up the right loader, Java, and mods automatically.</p></div><button id="setup-modpack-back" type="button" class="text-button">← Back</button></div>
+            <div class="compact-heading"><div><p class="setup-lead">Search Modrinth or open a .mrpack file. The right loader, Java and mods are set up for you.</p></div><button id="setup-modpack-back" type="button" class="text-button">← Back</button></div>
             <div class="setup-modpack-toolbar">
               <div class="setup-mods-search"><input id="setup-modpack-query" type="search" maxlength="200" placeholder="Search modpacks — e.g. Fabulously Optimized, Better MC, Cobblemon" autocomplete="off" spellcheck="false" aria-label="Search Modrinth modpacks"><button id="setup-modpack-search" type="button" class="button">Search</button></div>
               <button id="setup-mrpack-pick" type="button" class="button">Pick local .mrpack…</button>
@@ -1193,7 +1193,7 @@
             <p id="setup-modpack-status" class="field-help" role="status"></p>
             <div class="mod-pagination"><button id="setup-modpack-previous" type="button" class="button button-small" disabled>Previous</button><span id="setup-modpack-page" class="field-help">No modpacks loaded</span><button id="setup-modpack-next" type="button" class="button button-small" disabled>Next</button></div>
             <div id="setup-modpack-selected" class="setup-modpack-selected card" hidden>
-              <div class="compact-heading"><div><span class="subtle-label">SELECTED MODPACK</span><h4 id="setup-modpack-selected-title">—</h4><p id="setup-modpack-selected-meta" class="field-help"></p></div><button id="setup-modpack-clear" type="button" class="text-button">Change</button></div>
+              <div class="compact-heading"><div><span class="subtle-label">Selected modpack</span><h4 id="setup-modpack-selected-title">—</h4><p id="setup-modpack-selected-meta" class="field-help"></p></div><button id="setup-modpack-clear" type="button" class="text-button">Change</button></div>
               <div class="form-section"><label for="setup-modpack-name" class="section-title">Name your world</label><input id="setup-modpack-name" class="input-large" type="text" maxlength="80" autocomplete="off"></div>
               <div class="setup-create-actions"><button id="setup-modpack-create" type="submit" class="button button-primary button-large">Install &amp; create world</button><span class="field-help">Downloads verified server files, loader, Java, and pack mods (starts with 4 GB RAM).</span></div>
               <p class="field-help eula-note">By creating a world you agree to the <button type="button" data-setup-link="eula" class="text-button inline-link">Minecraft EULA</button>.</p>
@@ -1203,7 +1203,7 @@
             <div class="world-preview rust-preview-card">
               <div class="world-preview-art rust-preview-art" aria-hidden="true"><img class="rust-preview-img" src="rust.png" alt=""></div>
               <div class="world-preview-copy">
-                <p class="eyebrow">YOUR NEW RUST SERVER</p>
+                <p class="eyebrow">Your new Rust server</p>
                 <p id="setup-rust-preview-name" class="world-preview-name">My Rust Island</p>
                 <p id="setup-rust-preview-meta" class="world-preview-meta">Standard (Vanilla) · Medium island · Up to 50 players</p>
               </div>
@@ -1211,7 +1211,7 @@
             </div>
 
             <div class="form-section">
-              <div class="form-section-head"><span class="section-num" aria-hidden="true">1</span><div><label for="setup-rust-name" class="section-title">Name your Rust server</label><p class="field-help">Friends see this name when connecting. You can rename it anytime.</p></div></div>
+              <div class="form-section-head"><div><label for="setup-rust-name" class="section-title">Name your Rust server</label><p class="field-help">Friends see this name when connecting. You can rename it anytime.</p></div></div>
               <div class="name-row">
                 <input id="setup-rust-name" class="input-large" type="text" maxlength="100" value="My Rust Island" autocomplete="off" required>
                 <button id="setup-rust-random-name" type="button" class="button dice-button" data-hint="Suggest a Rust island name"><svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg>Surprise me</button>
@@ -1219,7 +1219,7 @@
             </div>
 
             <fieldset class="form-section">
-              <legend class="form-section-head"><span class="section-num" aria-hidden="true">2</span><span><span class="section-title">Game style</span><span class="field-help">Not sure? Pick Standard for classic Rust — you can turn on plugins anytime later.</span></span></legend>
+              <legend class="form-section-head"><span><span class="section-title">Game style</span><span class="field-help">Not sure? Pick Standard for classic Rust — you can turn on plugins anytime later.</span></span></legend>
               <div class="option-tiles rust-style-tiles">
                 <label class="option-tile"><input type="radio" name="setup-rust-style" value="vanilla" checked><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span><span class="tile-copy"><strong>Standard (Vanilla)</strong><span>Classic Rust survival, straight from Facepunch.</span></span></label>
                 <label class="option-tile"><input type="radio" name="setup-rust-style" value="oxide"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>Modded (Plugins)</strong><span>Adds Oxide / uMod for 2x gather, kits &amp; custom plugins.</span></span></label>
@@ -1228,7 +1228,7 @@
             </fieldset>
 
             <fieldset class="form-section">
-              <legend class="form-section-head"><span class="section-num" aria-hidden="true">3</span><span><span class="section-title">Rust island size</span><span class="field-help">Unlike Minecraft’s infinite worlds, Rust generates a circular ocean island. Standard (3500m) fits most groups, and smaller islands use less RAM.</span></span></legend>
+              <legend class="form-section-head"><span><span class="section-title">Rust island size</span><span class="field-help">Unlike Minecraft’s infinite worlds, Rust generates a circular ocean island. Standard (3500m) fits most groups, and smaller islands use less RAM.</span></span></legend>
               <div class="option-tiles rust-size-tiles">
                 <label class="option-tile"><input type="radio" name="setup-rust-preset" value="small"><span class="tile-copy"><strong>Cozy Friends</strong><span>Small map · up to 16 players · fastest load</span></span></label>
                 <label class="option-tile"><input type="radio" name="setup-rust-preset" value="medium" checked><span class="tile-copy"><strong>Standard Squad</strong><span>Medium map · up to 50 players · balanced monuments</span></span></label>
@@ -1261,7 +1261,6 @@
           </form>
         </section>
         <section id="setup-address" data-setup-panel="address" hidden>
-          <h3>Public address <span class="optional-tag">recommended</span></h3>
           <p class="setup-lead">Give every world an address anyone can type into Minecraft. No router setup, no VPN, and nothing for your friends to install.</p>
           <div id="setup-address-card" class="setup-address-card" data-state="off" aria-live="polite">
             <div class="setup-address-orb" aria-hidden="true"><svg class="icon"><use href="#i-globe"/></svg></div>
@@ -1281,20 +1280,10 @@
           <div id="setup-bedrock-slot" class="setup-bedrock"></div>
           <p class="field-help setup-address-fine">Free playit addresses can be a little slower than a direct connection and have no uptime guarantee. Minecraft’s online-mode stays on, so only real Minecraft accounts can join; add a whitelist any time under Players.</p>
         </section>
-        <section id="setup-runtime" data-setup-panel="runtime" hidden><h3>Memory</h3><p class="setup-lead">New worlds start with 2 GB. Adjust memory here, leaving enough for your own game. Existing launch settings stay unchanged until you save.</p>
+        <section id="setup-runtime" data-setup-panel="runtime" hidden><p class="setup-lead">New worlds start with 2 GB. Adjust memory here, leaving enough for your own game. Existing launch settings stay unchanged until you save.</p>
           <form id="setup-runtime-form" novalidate>
-            <details id="setup-java-advanced" class="setup-more"><summary>Advanced: Java and custom arguments</summary>
-            <div class="form-section">
-              <div class="form-section-head"><span class="section-num" aria-hidden="true">1</span><div><label for="setup-runtime-java" class="section-title">Java</label><p class="field-help">The runtime that starts your server.</p></div></div>
-              <select id="setup-runtime-java" class="select-large"><option value="">Select Java</option></select>
-              <div class="setup-inline-actions"><button id="setup-runtime-pick" type="button" class="text-button">Choose another…</button><button type="button" data-setup-link="java" class="text-button">Java downloads ↗</button></div>
-            </div>
-            <label for="setup-custom-java-args">Custom Java arguments (JSON array)</label>
-            <textarea id="setup-custom-java-args" class="mono" rows="4" maxlength="16384" spellcheck="false" aria-describedby="setup-custom-java-help">[]</textarea>
-            <p id="setup-custom-java-help" class="field-help">Example: ["-XX:+UseG1GC", "-XX:MaxGCPauseMillis=200", "-Dmy.setting=value"]. Each string is one JVM argument, never a shell command. Heap, launcher, classpath, argument files, agents and executable hooks are blocked. Unsupported imported options are retained; use advanced launch settings to change those. RAM-only saves keep your existing arguments.</p>
-            </details>
             <fieldset class="form-section">
-              <legend class="form-section-head"><span class="section-num" aria-hidden="true">2</span><span><span class="section-title">Memory (RAM)</span><span class="field-help">More memory helps big worlds and modpacks.</span></span></legend>
+              <legend class="form-section-head sr-only"><span><span class="section-title">Memory (RAM)</span><span class="field-help">More memory helps big worlds and modpacks.</span></span></legend>
               <label for="setup-runtime-memory">Server memory <output id="setup-memory-value" for="setup-runtime-memory">2 GB (2,048 MiB)</output></label>
               <input id="setup-runtime-memory" class="ram-slider" type="range" min="512" max="65536" step="512" value="2048" aria-describedby="setup-memory-help setup-memory-zone">
               <p id="setup-memory-zone" class="ram-zone" hidden></p>
@@ -1307,13 +1296,22 @@
               </div>
               <p id="setup-memory-help" class="field-help">512 MiB–64 GB · 2–4 GB suits most small groups. Save changes to apply; nothing starts automatically.</p>
             </fieldset>
-            <button id="setup-profile-save" type="submit" class="button button-primary">Save changes</button>
+            <details id="setup-java-advanced" class="setup-more"><summary>Advanced: Java and custom arguments</summary>
+            <div class="form-section">
+              <div class="form-section-head"><div><label for="setup-runtime-java" class="section-title">Java</label><p class="field-help">The runtime that starts your server.</p></div></div>
+              <select id="setup-runtime-java" class="select-large"><option value="">Select Java</option></select>
+              <div class="setup-inline-actions"><button id="setup-runtime-pick" type="button" class="text-button">Choose another…</button><button type="button" data-setup-link="java" class="text-button">Java downloads ↗</button></div>
+            </div>
+            <label for="setup-custom-java-args">Custom Java arguments (JSON array)</label>
+            <textarea id="setup-custom-java-args" class="mono" rows="4" maxlength="16384" spellcheck="false" aria-describedby="setup-custom-java-help">[]</textarea>
+            <p id="setup-custom-java-help" class="field-help">Example: ["-XX:+UseG1GC", "-XX:MaxGCPauseMillis=200", "-Dmy.setting=value"]. Each string is one JVM argument, never a shell command. Heap, launcher, classpath, argument files, agents and executable hooks are blocked. Unsupported imported options are retained; use advanced launch settings to change those. RAM-only saves keep your existing arguments.</p>
+            </details>
+            <button id="setup-profile-save" type="submit" class="button">Save changes</button>
           </form>
           <p id="setup-runtime-feedback" class="field-help" role="status"></p>
           <details class="setup-more"><summary>Using a modpack or custom start command?</summary><p>Modpack start files and arguments are kept as they are. For anything unusual, edit the full command yourself.</p><button id="setup-advanced" type="button" class="text-button">Open advanced launch settings</button></details>
         </section>
         <section id="setup-friends" data-setup-panel="friends" hidden>
-          <h3>Multi-host group <span class="optional-tag">optional</span></h3>
           <div id="setup-group-choice" class="card">
             <h4>Share hosting with friends?</h4>
             <p class="field-help">Members can host and change your world.</p>
@@ -1444,7 +1442,7 @@
   <dialog id="server-location-dialog" class="account-dialog location-dialog" aria-labelledby="location-dialog-title">
     <div class="compact-heading">
       <div>
-        <p id="location-dialog-eyebrow" class="eyebrow">SERVER STORAGE</p>
+        <p id="location-dialog-eyebrow" class="eyebrow">Server storage</p>
         <h2 id="location-dialog-title">Choose where to store this server</h2>
       </div>
       <button id="location-dialog-close" type="button" class="icon-button" aria-label="Close location dialog" data-hint="Close">✕</button>
@@ -1453,7 +1451,7 @@
     <div id="location-dialog-size" class="location-size-bar" hidden></div>
     <div class="location-choice-box well">
       <div class="location-choice-head">
-        <span id="location-choice-label" class="subtle-label">DESTINATION FOLDER</span>
+        <span id="location-choice-label" class="subtle-label">Destination folder</span>
         <span id="location-choice-badge" class="badge">Default folder</span>
       </div>
       <code id="location-choice-path" class="mono location-path">—</code>

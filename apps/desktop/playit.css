@@ -1,5 +1,5 @@
-#playit-panel { margin-top: 16px; padding: 16px; }
-#playit-panel summary { cursor: pointer; font-weight: 600; }
+#playit-panel { margin-top: var(--s-6); padding: var(--s-6) var(--s-7); border: 1px solid var(--c-border); background: var(--c-surface-1); box-shadow: none; }
+#playit-panel summary { padding: 0; cursor: pointer; font-weight: 600; }
 #playit-panel p { margin-top: 12px; }
 #playit-panel .playit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 #playit-address { user-select: text; overflow-wrap: anywhere; font-weight: 600; }

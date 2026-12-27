@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A calmer look:** Colours now come from the logo: slate from its soil, green from its leaf. Stripes, glows, capital-letter labels and extra boxes are gone, so your worlds and the one main button stand out. The logo and icons are the same.
+- **Setup guide:** Rebuilt to be easier to follow. Each step has its own title, **Create a new world** leads with a clear picture, and the create form shows a scene that changes with the game type. The sprout grows from a seed to a full plant as you go through the steps.
+- **Memory step:** The slider comes first. Java and custom arguments are below it, under **Advanced**.
+
 ## 1.1.8
 
 Stable release for Windows and Linux x64. Both portable builds are unsigned. The app is now called SeedHost everywhere, the same name as the website and the downloads. It used to call itself Seed Hosting. Nothing else changes, and PCs on 1.1.7 and 1.1.8 can share a hosting group.

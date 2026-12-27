@@ -36,7 +36,7 @@
       : (typeof info.requiredBytes === 'number' && Number.isFinite(info.requiredBytes) ? info.requiredBytes
         : typeof info.worldBytes === 'number' && Number.isFinite(info.worldBytes) ? info.worldBytes * 2 : 0);
 
-    $('location-dialog-eyebrow').textContent = isMove ? 'MOVE SERVER FILES' : 'SHARED WORLD STORAGE';
+    $('location-dialog-eyebrow').textContent = isMove ? 'Move server files' : 'Shared world storage';
     $('location-dialog-title').textContent = isMove
       ? `Move “${info.serverName || 'this server'}”`
       : `Choose where to save “${info.groupName || 'this shared world'}”`;
@@ -57,7 +57,7 @@
         : 'World size will be checked when downloading.';
     }
 
-    $('location-choice-label').textContent = isMove ? 'NEW LOCATION' : 'DOWNLOAD LOCATION';
+    $('location-choice-label').textContent = isMove ? 'New location' : 'Download location';
     $('location-confirm').textContent = isMove ? 'Move files here' : 'Download & start';
 
     let blocked = browsing;
