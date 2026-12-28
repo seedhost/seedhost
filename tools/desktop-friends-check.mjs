@@ -312,7 +312,8 @@ const cases = {
     const { page } = await launch('guide', true);
     await click(page, '#nav-setup'); await click(page, '[data-setup-step="friends"]'); await idle(page);
     const text = await page.locator('#setup-friends').textContent();
-    assert.match(text, /Multi-host group/);
+    assert.equal(await page.locator('#setup-title').textContent(), 'Multi-host group');
+    assert.match(text, /Share hosting with friends\?/);
     assert.equal(await page.locator('#setup-create-group').isVisible(), false, 'no world to group yet');
     assert.equal(await page.locator('#setup-open-friends').isVisible(), true, 'account setup is available without a world');
     assert.doesNotMatch(text, /Invitation code|invitation code|friend code/i);
