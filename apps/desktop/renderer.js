@@ -4591,7 +4591,7 @@
     theme: ['dark', 'light', 'system'], accent: ['sprout', 'teal', 'ocean', 'violet', 'amber', 'rose'], background: ['moss', 'slate', 'ink', 'sand'], depth: ['soft', 'tactile'],
     density: ['comfortable', 'compact'], motion: ['full', 'reduced'], close: ['tray', 'quit'],
   };
-  const appearanceDefaults = { theme: 'dark', accent: 'sprout', background: 'moss', depth: 'soft', density: 'comfortable', motion: 'full', close: 'tray' };
+  const appearanceDefaults = { theme: 'dark', accent: 'amber', background: 'moss', depth: 'soft', density: 'comfortable', motion: 'full', close: 'tray' };
   const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
   const appearance = { ...appearanceDefaults };
   try {

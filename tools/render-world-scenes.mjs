@@ -1,6 +1,7 @@
 // Offline, self-contained voxel painter. Run with `node tools/render-world-scenes.mjs`.
 import { writeFileSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
+import { pathToFileURL } from 'node:url';
 
 const W = 960, H = 312, focal = 434, sea = 18;
 const { abs, sin, cos, floor, max, min, hypot } = Math;
@@ -563,8 +564,12 @@ function png(pixels) {
     chunk('IDAT', deflateSync(rows, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
+// render-world-panoramas.mjs draws the same worlds at window size.
+export { build, volume, cover, scenes, id, rgb, rand, noise, ground, leaves, stride, layer, sea, C, S, reed, sand, redSand, snow, silver, bark, pineLog, cherryLog, cactus, turf, olive, dirt };
+
 const requested = process.argv.slice(2);
-const targets = requested.length ? requested.filter((k) => k in scenes) : Object.keys(scenes);
+const main = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const targets = !main ? [] : requested.length ? requested.filter((k) => k in scenes) : Object.keys(scenes);
 for (const name of targets) {
   build(name);
   const data = png(render(name));
