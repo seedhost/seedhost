@@ -2398,7 +2398,6 @@
       $('server-mods-help').textContent = isPlugins ? 'Loaded on start. Players use Vanilla.' : 'Loaded on next start.';
       $('server-mods-help').dataset.hint = isPlugins ? 'Loaded by Paper/Purpur on start. Friends join with normal Vanilla Minecraft — no client mods required.' : 'Loaded by the server on its next start. Players usually need the same mods.';
     }
-    if ($('mod-browser-tag')) $('mod-browser-tag').textContent = isPlugins ? 'Compatible plugins' : 'Compatible mods';
     if ($('mod-query')) $('mod-query').placeholder = isPlugins ? 'Search plugins, e.g. EssentialsX, LuckPerms, Chunky' : 'Search mods, e.g. Lithium';
     loadModDetails();
     const updates = [...modDetails.values()].filter(mod => mod.update).length;
@@ -2519,7 +2518,7 @@
     const extWord = isPlugins ? 'plugins' : 'mods';
     const extCap = isPlugins ? 'Plugins' : 'Mods';
     $('mod-target-open').hidden = !state?.server || Boolean(state.server.modsError) || targetReady() && !modTargetDirty;
-    $('mod-target-feedback').textContent = state?.server?.modsError ? `${extCap} unavailable: ${state.server.modsError} Actions are blocked until metadata can be read safely.` : !state?.server ? 'Import a modded server to browse compatible mods.' : modTargetDirty ? 'Unsaved compatibility · save to update results. This does not install or change the loader.' : targetReady() ? `Showing ${extWord} for ${target.loader} ${target.gameVersion}${target.detected ? ' · detected from server' : ' · saved target'}.` : 'Loader or version could not be detected. Set both under Filters → Game version; this does not install the loader.';
+    $('mod-target-feedback').textContent = state?.server?.modsError ? `${extCap} unavailable: ${state.server.modsError} Actions are blocked until metadata can be read safely.` : !state?.server ? 'Import a modded server to browse compatible mods.' : modTargetDirty ? 'Unsaved compatibility · save to update results. This does not install or change the loader.' : targetReady() ? `Showing ${extWord} for ${LOADER_NAMES[target.loader] || target.loader} ${target.gameVersion}.` : 'Loader or version could not be detected. Set both under Filters → Game version; this does not install the loader.';
     const searchable = bridgeReady && targetReady() && !modTargetDirty;
     $('mod-query').disabled = !searchable;
     $('mod-sort').disabled = !searchable;

@@ -112,9 +112,9 @@
   border-color: color-mix(in srgb, var(--c-info) 42%, var(--c-border));
   background: var(--c-info-soft);
 }
-.keep-online-banner-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: #e5484d; box-shadow: 0 0 0 3px rgba(229, 72, 77, .22); }
-:root[data-theme="light"] .keep-online-banner-dot { background: #c8102e; box-shadow: 0 0 0 3px rgba(200, 16, 46, .16); }
-.keep-online-banner[data-role="requester"] .keep-online-banner-dot { background: var(--c-info); box-shadow: 0 0 0 3px var(--c-info-soft); }
+.keep-online-banner-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: #e5484d; }
+:root[data-theme="light"] .keep-online-banner-dot { background: #c8102e; }
+.keep-online-banner[data-role="requester"] .keep-online-banner-dot { background: var(--c-info); }
 .keep-online-banner-text { flex: 1 1 240px; min-width: 0; margin: 0; color: var(--c-text); font: var(--t-label); font-weight: 600; }
 .keep-online-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
 .keep-online-banner-actions button[hidden] { display: none; }

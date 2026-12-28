@@ -416,7 +416,7 @@
   padding: var(--s-5, 12px);
   border-radius: var(--r-sm, 8px);
   background: var(--c-surface-2);
-  border: 1px dashed var(--c-border-strong);
+  border: 1px solid var(--c-border-strong);
   font: var(--t-small);
   color: var(--c-text-3);
   text-align: center;

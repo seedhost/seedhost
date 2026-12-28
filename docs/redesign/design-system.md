@@ -117,9 +117,9 @@ switched off by name. Progress bars still move (width, not animation). The 9 sca
 | Text button | `.text-button` | accent text, underline on hover |
 | Icon button | `.icon-button` (+`.icon-button-small`) | must have `aria-label` and `title` |
 | Input, textarea, select | native elements | inset fill, hover border, focus = accent border + 1 px ring |
-| Switch | `input.switch` (`role=switch` semantics via checkbox) | spring thumb |
+| Switch | `input.switch` or a checkbox with `role="switch"` | one size (38×22). Off is an outline with a grey knob; only “on” is filled |
 | Segmented control | `.segmented > .segment` (radio inside) | selected = surface-3 |
-| Checkbox / radio | native, `.check-row` | |
+| Checkbox / radio | native element, drawn by `components.css`; `.check-row`, `.inline-check` | 18 px box, outline when off, accent when on; system look in forced colours |
 | Menu | `.menu`, `.card-menu > summary + .card-menu-list` | surface-3, `--e-2`, pop-in from the trigger corner |
 | Tooltip | `[data-tooltip="…"]` | 500 ms delay, CSS only; icon buttons also keep `title` |
 | Dialog | `<dialog class="account-dialog">` | `--r-xl`, `--e-3`, scale .97→1 |

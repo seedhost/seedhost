@@ -113,8 +113,6 @@
 .crash-diagnosis-card h2 { margin: 4px 0 0; font-size: var(--fs-heading); }
 .crash-suggestion { margin: 8px 0 4px; color: var(--text); font-size: var(--fs-body); line-height: 1.5; }
 .crash-reports-card { margin-top: 14px; }
-.crash-reports-summary { justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
-.crash-reports-summary .field-help { margin: 0; font-weight: 500; }
 .crash-reports-body { padding: 14px 18px 18px; }
 .crash-report-detail { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .crash-report-detail h3 { margin: 0; font-size: var(--fs-body-lg); font-family: var(--font-mono); }

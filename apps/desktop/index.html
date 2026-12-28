@@ -363,7 +363,7 @@
               </section>
               <div id="group-address-kept" class="well keep-online-pointer" hidden><p id="group-address-kept-text" class="field-help"></p><button id="group-address-kept-open" type="button" class="text-button">Open Sharing → Group</button></div>
               <details class="well" id="playit-panel">
-                <summary>Advanced: use your own playit.gg agent</summary>
+                <summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Advanced: use your own playit.gg agent</span></summary>
                 <p>Give friends one Minecraft Java address, without a VPN or router changes.</p>
                 <p class="field-help">First install and approve the free playit agent, then connect its secret file here. This integration uses an existing agent; it does not install or start one. For a group, Keep this group online (Sharing → Group) gives one address instead.</p>
                 <div class="playit-actions"><button id="playit-setup" type="button" class="button">Get playit agent</button><button id="playit-connect" type="button" class="button">Connect existing agent…</button><button id="playit-create" type="button" class="button" disabled>Create public address</button><button id="playit-check" type="button" class="button">Check address</button></div>
@@ -591,8 +591,7 @@
                 </div>
               </div>
               <section id="mod-browser" class="mod-browser" aria-labelledby="mod-browser-heading">
-                <div class="compact-heading"><h3 id="mod-browser-heading" data-hint="Search compatible mods or plugins on Modrinth. Choose server or client on install; required dependencies are included.">Browse Modrinth</h3><span id="mod-browser-tag" class="subtle-label">Compatible mods</span></div>
-                <p id="mod-browser-help" class="field-help">Compatible with this world’s version.</p>
+                <div class="compact-heading"><h3 id="mod-browser-heading" data-hint="Search compatible mods or plugins on Modrinth. Choose server or client on install; required dependencies are included.">Browse Modrinth</h3></div>
                 <div class="mod-toolbar">
                   <form id="mod-search-form" class="mod-search-form" role="search">
                     <label class="sr-only" for="mod-query">Search Modrinth mods</label><input id="mod-query" type="search" maxlength="200" placeholder="Search mods, e.g. Lithium" autocomplete="off" disabled>
@@ -1008,7 +1007,7 @@
             <div class="card settings-card">
               <div class="settings-card-head"><div><h2 data-hint="Short cues for your own actions. Nothing plays on load or background refreshes.">Sound</h2></div></div>
               <label class="setting-row switch-row" for="sound-enabled" data-hint="Remembered on this PC. Off silences every interface cue."><span class="setting-label">Interface sounds</span><input id="sound-enabled" class="switch" type="checkbox" checked></label>
-              <div class="setting-block"><label for="sound-volume" data-hint="Generated locally with no audio downloads. Quiet by default; applies to the next cue.">Volume<span id="sound-volume-value" class="ram-value-readout">40%</span></label><input id="sound-volume" class="ram-slider" type="range" min="0" max="100" step="5" value="40" aria-describedby="sound-help"><p id="sound-help" class="field-help">Generated locally; applies to next cue.</p></div>
+              <div class="setting-block"><label for="sound-volume" data-hint="Generated locally with no audio downloads. Quiet by default; applies to the next cue.">Volume<span id="sound-volume-value" class="ram-value-readout">40%</span></label><input id="sound-volume" class="ram-slider" type="range" min="0" max="100" step="5" value="40" aria-describedby="sound-help"><p id="sound-help" class="field-help">You’ll hear the change on the next sound.</p></div>
             </div>
             <div class="card settings-card">
               <div class="settings-card-head"><div><h2 data-hint="Only things that need you: requests, invitations, crashes, failed backups and group hosting changes.">Notifications</h2></div></div>
@@ -1045,7 +1044,7 @@
           </form>
           <!-- Advanced: direct PC-to-PC transfers (#advanced-peers) are moved in here by dashboard.js. -->
           <div id="settings-advanced" class="category" role="tabpanel" aria-labelledby="settings-cat-advanced" hidden>
-            <p class="field-help settings-advanced-lead" data-hint="For moving worlds between your own PCs by hand. Hosting groups and friends never need anything here.">Manual PC-to-PC transfers only.</p>
+            <p class="field-help settings-advanced-lead" data-hint="For moving worlds between your own PCs by hand. Hosting groups and friends never need anything here.">For moving a world between your own PCs by hand.</p>
           </div>
           <div id="settings-storage" class="category" role="tabpanel" aria-labelledby="settings-cat-storage" hidden>
             <div id="settings-storage-card" class="card settings-card">
@@ -1435,7 +1434,7 @@
     <p class="palette-foot" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></p>
   </dialog>
   <dialog id="shortcuts-dialog" class="account-dialog shortcuts-dialog" aria-labelledby="shortcuts-title">
-    <div class="compact-heading"><h1 id="shortcuts-title">Keyboard shortcuts</h1><button id="shortcuts-close" type="button" class="text-button" aria-label="Close keyboard shortcuts">Close</button></div>
+    <div class="compact-heading"><h1 id="shortcuts-title">Keyboard shortcuts</h1><button id="shortcuts-close" type="button" class="icon-button" aria-label="Close keyboard shortcuts"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <p class="field-help">Shortcuts never fire while you type in a field, except Esc and Ctrl K.</p>
     <dl class="shortcut-list"><div class="shortcut-row"><dt>Search worlds, pages and actions</dt><dd><kbd>Ctrl K</kbd></dd></div><div class="shortcut-row"><dt>Home · Friends</dt><dd><kbd>Ctrl 1</kbd><kbd>Ctrl 2</kbd></dd></div><div class="shortcut-row"><dt>App settings</dt><dd><kbd>Ctrl ,</kbd></dd></div><div class="shortcut-row"><dt>New server</dt><dd><kbd>Ctrl N</kbd></dd></div><div class="shortcut-row"><dt>Import a server folder</dt><dd><kbd>Ctrl Shift O</kbd></dd></div><div class="shortcut-row"><dt>Previous · next world</dt><dd><kbd>Alt ↑</kbd><kbd>Alt ↓</kbd></dd></div><div class="shortcut-row"><dt>World tabs: Overview … Settings</dt><dd><kbd>Alt 1 … Alt 7</kbd></dd></div><div class="shortcut-row"><dt>Start the open world</dt><dd><kbd>Ctrl Enter</kbd></dd></div><div class="shortcut-row"><dt>Copy the open world’s join address</dt><dd><kbd>Ctrl Shift C</kbd></dd></div><div class="shortcut-row"><dt>Filter the page (console, mods, friends)</dt><dd><kbd>Ctrl F</kbd></dd></div><div class="shortcut-row"><dt>Search Modrinth on the Mods tab</dt><dd><kbd>/</kbd></dd></div><div class="shortcut-row"><dt>Back · forward</dt><dd><kbd>Alt ←</kbd><kbd>Alt →</kbd></dd></div><div class="shortcut-row"><dt>Collapse or expand the sidebar</dt><dd><kbd>Ctrl \</kbd></dd></div><div class="shortcut-row"><dt>This list</dt><dd><kbd>?</kbd></dd></div><div class="shortcut-row"><dt>Close a menu, dialog or fullscreen</dt><dd><kbd>Esc</kbd></dd></div><div class="shortcut-row"><dt>Fullscreen</dt><dd><kbd>F11</kbd></dd></div></dl>
   </dialog>

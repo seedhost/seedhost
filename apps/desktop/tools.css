@@ -10,13 +10,13 @@
 
 /* ---------------------------------------------------------------- Settings → Server: properties */
 .properties-form { display: block; margin-top: var(--s-6); }
-.property-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 220px); align-items: center; gap: var(--s-3) var(--s-8); margin: 0; padding: var(--s-5) 0; border: 0; border-top: 1px solid var(--c-border-subtle); border-radius: 0; background: none; box-shadow: none; cursor: default; }
+.property-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 220px); align-items: center; gap: var(--s-3) var(--s-8); min-height: 57px; margin: 0; padding: var(--s-5) 0; border: 0; border-top: 1px solid var(--c-border-subtle); border-radius: 0; background: none; box-shadow: none; cursor: default; }
 .settings-group-title + .property-row { border-top: 0; }
 .property-row.is-wide { grid-template-columns: minmax(0, 1fr) minmax(220px, 340px); }
 .property-row.switch-row { grid-template-columns: minmax(0, 1fr) auto; }
 .property-copy { display: grid; gap: var(--s-1); min-width: 0; }
 .property-row .setting-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s-2) var(--s-4); margin: 0; color: var(--c-text); font: var(--t-label); }
-.property-row .setting-key { display: inline; margin: 0; color: var(--c-text-3); font: var(--t-micro); font-family: var(--font-mono); font-weight: 400; }
+.property-row .setting-key { display: inline; margin: 0; color: var(--c-text-3); font: var(--t-small); font-family: var(--font-mono); font-weight: 400; }
 .property-row .setting-help, .property-row .setting-lock { margin: 0; color: var(--c-text-3); }
 .property-row .setting-lock { color: var(--c-attention); }
 .property-row > input:not([type="checkbox"]), .property-row > select { width: 100%; min-width: 0; }
@@ -65,6 +65,8 @@
 
 /* ---------------------------------------------------------------- Players and Automation: flat rows, not boxes */
 #players-list, #schedule-list { gap: 0; }
+#schedule-list { margin: var(--s-3) 0 var(--s-7); }
+#schedule-list > .empty-line { padding: 0; }
 #players-list > .dashboard-list-row, #schedule-list > .dashboard-list-row { padding: var(--s-4) 0; border: 0; border-top: 1px solid var(--c-border-subtle); border-radius: 0; background: none; }
 #players-list > .dashboard-list-row:first-child, #schedule-list > .dashboard-list-row:first-child { border-top: 0; }
 #players-list > .dashboard-list-row strong { font: var(--t-label); }

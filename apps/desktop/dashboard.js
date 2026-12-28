@@ -1106,7 +1106,7 @@
       setResetDialogError(failure || 'Could not reset the world. Nothing was lost.');
     }
   });
-  settingsBody.append(el('p', 'warning-copy', 'The launch profile (Java path and arguments) is unchanged and remains the only way to change how the server starts. Memory and Java are also reachable from the setup guide.'));
+  settingsBody.append(el('p', 'field-help', 'The setup guide can also change memory and Java.'));
 
   const filesBody = addPage('server-files', 'Files', 'Folder & storage location', 'i-folder');
   filesBody.insertAdjacentHTML('beforeend',
@@ -1122,7 +1122,7 @@
       '</dl>' +
       '<div class="page-actions location-card-actions">' +
         '<button id="file-open-folder" type="button" class="button">Open folder</button>' +
-        '<button id="file-change-location" type="button" class="button button-primary">Change location…</button>' +
+        '<button id="file-change-location" type="button" class="button">Change location…</button>' +
         '<button id="file-move-default" type="button" class="text-button" hidden>Move back to default</button>' +
       '</div>' +
       '<p id="file-move-hint" class="field-help" hidden></p>' +
@@ -1309,7 +1309,7 @@
   const multiBody = $('peers-panel').querySelector('.page-inner');
   $('peers-tab').querySelector('.nav-text').textContent = 'Group'; $('peers-tab').querySelector('.nav-sub').textContent = 'Hosting group & world hand-off';
   multiBody.querySelector('h1').textContent = 'Group';
-  const multiScope = el('p', 'field-help multi-host-scope', 'This is this world’s group. Invite via Friends page.'); multiScope.id = 'multi-host-scope'; multiScope.dataset.hint = 'Add friends on the Friends page, then invite them to host this world here.';
+  const multiScope = el('p', 'field-help multi-host-scope', 'This is this world’s group. Invite from the Friends page.'); multiScope.id = 'multi-host-scope'; multiScope.dataset.hint = 'Add friends on the Friends page, then invite them to host this world here.';
   multiBody.querySelector('.page-header').after(multiScope, $('relay-card'));
   const groupDanger = el('section', 'card dashboard-card group-danger'); groupDanger.id = 'group-danger'; groupDanger.innerHTML = '<h2 data-hint="Owner only, with the world stopped. If the group is keeping the world, it comes back to this PC first. Older versions of SeedHost can’t confirm disbanding. Worlds, backups, and friendships stay; disbanding can’t be undone.">Disband hosting group</h2><p class="field-help">Ends this group for everyone. Worlds stay safe.</p><button id="disband-group" type="button" class="button button-danger">Disband group…</button><p id="disband-feedback" class="field-help" role="status"></p>'; multiBody.append(groupDanger);
   let groupMembership = null;
@@ -1434,7 +1434,7 @@
 
   const schedulerBody = addPage('scheduler', 'Scheduler', 'Jobs while app is open', 'i-settings');
   schedulerBody.innerHTML += '<section class="card dashboard-card"><p id="scheduler-help" class="field-help">Schedules run only while this app is open on this PC. Restart, stop and command schedules need the world running here.</p><ul id="schedule-list" class="dashboard-list" aria-label="Server schedules"></ul><h2 id="schedule-form-title">New schedule</h2><form id="schedule-form" class="dashboard-form"><div><label for="schedule-name">Name</label><input type="text" id="schedule-name" maxlength="80" required autocomplete="off"></div><div><label for="schedule-action">Action</label><select id="schedule-action"><option value="backup">Save backup</option><option value="restart">Restart server (with countdown)</option><option value="stop">Stop server</option><option value="command">Console command</option><option value="announce">Announcement</option><option value="welcome">Welcome players</option><option value="idle">Stop when empty</option></select></div><div id="schedule-warn-field" hidden><label for="schedule-warn">In-game warning before restart</label><select id="schedule-warn"><option value="600">10 minutes before</option><option value="300">5 minutes before</option><option value="60" selected>1 minute before</option><option value="30">30 seconds before</option><option value="0">No countdown</option></select></div><div id="schedule-command-field" hidden><label id="schedule-label" for="schedule-command">One console command</label><input type="text" id="schedule-command" maxlength="4096" autocomplete="off" spellcheck="false"></div><div><label for="schedule-cadence">Timing</label><select id="schedule-cadence"><option value="interval">Every N minutes</option><option value="daily">Daily at clock time</option></select></div><div id="schedule-interval-field"><label id="schedule-mins" for="schedule-interval">Interval (minutes)</label><input id="schedule-interval" type="number" min="1" step="1" value="60" required></div><div id="schedule-daily-field" hidden><label for="schedule-daily-time">Daily time (24h local)</label><input id="schedule-daily-time" type="time" value="04:00"></div><label id="restart-copy" hidden>Countdown message<input id="warn-copy" type="text" maxlength="160" placeholder="Restarting in {time}"></label><label id="restart-skip" class="inline-check" hidden><input id="schedule-skip" type="checkbox"> Skip if empty</label><label id="first-join" class="inline-check" hidden><input id="schedule-first" type="checkbox"> First welcome only on this PC</label><label class="inline-check"><input id="schedule-enabled" type="checkbox" checked> Enabled</label><div class="page-actions"><button id="schedule-save" type="submit" class="button button-primary">Save schedule</button><button id="schedule-cancel" type="button" class="button" hidden>Cancel edit</button></div></form><p id="schedule-feedback" class="field-help" role="status"></p></section>';
-  schedulerBody.insertAdjacentHTML('afterbegin', `<section class="card dashboard-card" id="auto-presets">
+  schedulerBody.querySelector('.page-header').insertAdjacentHTML('afterend', `<section class="card dashboard-card" id="auto-presets">
     <div class="compact-heading"><h2>Quick setup</h2><span class="field-help">Edit before saving</span></div>
     <div class="auto-presets">
       <button class="button" type="button" data-preset="restart"><strong>Nightly restart</strong><small>04:00 · 5 min warning</small></button>
@@ -1733,7 +1733,7 @@
   const consoleInner = $('console-panel')?.querySelector('.page-inner');
   if (consoleInner) {
     const crashDetails = el('details', 'card dashboard-card crash-reports-card'); crashDetails.id = 'crash-reports-details';
-    crashDetails.innerHTML = '<summary class="crash-reports-summary"><strong>Crash reports &amp; plain-English diagnostics</strong><span class="field-help">Reads crash-reports/*.txt from this server folder</span></summary><div class="crash-reports-body"><div class="page-actions"><button id="crash-reports-refresh" type="button" class="button button-small">Refresh reports</button><span id="crash-reports-status" class="field-help" role="status"></span></div><ul id="crash-reports-list" class="dashboard-list compact-list" aria-label="Crash reports"></ul><div id="crash-report-detail" class="crash-report-detail" hidden><div class="compact-heading"><div><h3 id="crash-report-title"></h3><p id="crash-report-diagnosis" class="field-help"></p></div><button id="crash-report-copy" type="button" class="button button-small">Copy report</button></div><pre id="crash-report-text" class="crash-report-text"></pre></div></div>';
+    crashDetails.innerHTML = '<summary class="crash-reports-summary"><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Crash reports</span><span class="summary-meta">What went wrong, in plain words</span></summary><div class="crash-reports-body"><div class="page-actions"><button id="crash-reports-refresh" type="button" class="button button-small">Refresh reports</button><span id="crash-reports-status" class="field-help" role="status"></span></div><ul id="crash-reports-list" class="dashboard-list compact-list" aria-label="Crash reports"></ul><div id="crash-report-detail" class="crash-report-detail" hidden><div class="compact-heading"><div><h3 id="crash-report-title"></h3><p id="crash-report-diagnosis" class="field-help"></p></div><button id="crash-report-copy" type="button" class="button button-small">Copy report</button></div><pre id="crash-report-text" class="crash-report-text"></pre></div></div>';
     consoleInner.append(crashDetails);
   }
   let crashReportsLoadedFor = null;
@@ -1760,7 +1760,7 @@
         copy.append(el('span', 'field-help', `${rep.filename} · ${new Date(rep.timestampMs).toLocaleString()} · ${rep.suggestion}`));
         const open = button('Inspect'); open.dataset.crashFile = rep.filename;
         li.append(copy, open); return li;
-      }) : [el('li', 'field-help', 'Good news — no crash-reports/*.txt files exist for this server.')]));
+      }) : [el('li', 'field-help', 'No crashes recorded for this server.')]));
     } catch (error) {
       if (selectedId() === id && generation === selectionGeneration) $('crash-reports-status').textContent = `Couldn’t read crash reports: ${reason(error)}`;
     }

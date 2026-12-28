@@ -38,7 +38,9 @@
 .bedrock-address-row .bedrock-address, .bedrock-address-row .bedrock-port { color: var(--c-text); font: var(--t-mono); font-weight: 600; }
 
 /* ------------------------------------------------------------------ Bedrock players on Sharing → Addresses */
-.addresses-bedrock { margin: 0 0 var(--s-6); }
+/* The page spaces its cards; none adds a gap of its own. */
+#tunnels-panel .page-inner > :not(.page-header) { margin-block: 0; }
+#tunnels-panel .page-inner > .page-header { margin-bottom: calc(var(--s-5) * -1); }
 .addresses-bedrock[hidden] { display: none; }
 .addresses-bedrock-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); }
 .addresses-bedrock-head h2 { margin: 0; font: var(--t-heading); }
@@ -49,7 +51,7 @@
 /* ------------------------------------------------------------------ setup step 2 */
 
 /* ------------------------------------------------------------------ App settings → Advanced */
-.settings-advanced-lead { margin: 0 0 var(--s-6); max-width: 68ch; }
+.settings-advanced-lead { margin: 0; max-width: 68ch; }
 #settings-advanced .advanced-peers { margin-top: 0; }
 
 /* ------------------------------------------------------------------ updates: one sidebar cue, visible progress */

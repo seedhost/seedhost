@@ -52,6 +52,7 @@
 #setup-mod-list [data-setup-mod]:enabled:hover { border-color: var(--accent-ring); background: var(--accent-soft); }
 
 .mod-filters { flex: 0 0 auto; }
+.mod-toolbar .button { min-height: var(--h-md); }
 .mod-filters-button { gap: 7px; }
 .mod-filters-button .icon { width: 15px; height: 15px; }
 .mod-filters-button.has-filters { border-color: color-mix(in srgb, var(--a1) 55%, var(--line-strong)); }

@@ -66,7 +66,7 @@
       '  <div class="optimize-head-actions">',
       '    <span id="optimize-done-badge" class="badge is-running optimize-done-badge" hidden>Optimized</span>',
       '    <button id="optimize-undo-btn" type="button" class="button button-small button-quiet" hidden>Undo optimization</button>',
-      '    <button id="optimize-preview-btn" type="button" class="button button-small button-primary">Optimize server</button>',
+      '    <button id="optimize-preview-btn" type="button" class="button button-small">Optimize server</button>',
       '  </div>',
       '</div>',
       '<div id="optimize-undo-confirm" class="inline-confirm optimize-undo-confirm" role="group" aria-label="Confirm undo optimization" hidden>',

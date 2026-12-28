@@ -99,7 +99,7 @@ if (process.argv.includes('--static')) {
     await a.page.locator('[data-bridge="mod-loader"] input[value="fabric"]').check();
     await a.page.locator('#mod-game-version').fill('1.21.1');
     await click(a.page, '#save-mod-target');
-    await wait(a.page, () => document.querySelector('#mod-target-feedback').textContent.includes('fabric 1.21.1'));
+    await wait(a.page, () => document.querySelector('#mod-target-feedback').textContent.includes('Fabric 1.21.1'));
     await wait(a.page, () => document.querySelectorAll('#mod-results .mod-project').length > 0 && document.querySelector('#mod-results').getAttribute('aria-busy') === 'false');
     const first = await a.page.locator('#mod-results .mod-project').first().getAttribute('data-project-id');
     await click(a.page, '#mod-next');

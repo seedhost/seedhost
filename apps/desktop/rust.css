@@ -263,7 +263,7 @@
   padding: var(--s-5, 12px);
   border-radius: var(--r-md, 10px);
   background: var(--c-surface-2);
-  border: 1px dashed var(--c-border-strong);
+  border: 1px solid var(--c-border-strong);
 }
 
 .rust-wipe-grid {

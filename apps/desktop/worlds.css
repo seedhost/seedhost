@@ -61,7 +61,7 @@
 .home-library .server-card-address:has(.server-address-missing) { padding: 0; border: 0; background: none; }
 .home-library .server-card-address .server-address-missing { color: var(--c-text-3); font: var(--t-small); }
 .home-library .server-row-actions { justify-content: flex-end; padding-top: 0; border-top: 0; margin-top: auto; }
-.home-library .server-row-actions .button-danger { min-height: var(--h-sm); border-color: transparent; background: none; box-shadow: none; color: var(--c-text-3); }
+.home-library .server-row-actions .button-danger { margin-right: calc(var(--s-5) * -1); min-height: var(--h-sm); border-color: transparent; background: none; box-shadow: none; color: var(--c-text-3); }
 .home-library .server-row-actions .button-danger:hover:not(:disabled) { color: var(--c-danger-text); background: var(--c-danger-soft); }
 .home-library .server-row-actions .button-danger[aria-expanded="true"] { color: var(--c-danger-text); }
 
@@ -138,7 +138,7 @@ body:not(.sidebar-collapsed) .rail-server-state { flex: none; margin-left: auto;
 body.sidebar-collapsed .rail-server-icon { display: none; }
 .rail-server-icon { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; overflow: hidden; flex: none; }
 /* Top-right public address bubble. */
-.header-address-bubble { display: inline-flex; align-items: center; gap: var(--s-3); min-height: 36px; max-width: min(460px, 100%); padding: 4px var(--s-4); border-radius: var(--r-full); border: 1px solid var(--c-border); background: var(--c-surface-2); color: var(--c-text); cursor: pointer; text-align: left; transition: border-color var(--d-fast) var(--ease-standard), background-color var(--d-fast) var(--ease-standard); }
+.header-address-bubble { display: inline-flex; align-items: center; gap: var(--s-3); min-height: var(--h-md); max-width: min(460px, 100%); padding: 4px var(--s-4); border-radius: var(--r-full); border: 1px solid var(--c-border); background: var(--c-surface-2); color: var(--c-text); cursor: pointer; text-align: left; transition: border-color var(--d-fast) var(--ease-standard), background-color var(--d-fast) var(--ease-standard); }
 .header-address-bubble[hidden] { display: none; }
 .header-address-bubble:hover { border-color: var(--c-border-strong); background: var(--c-surface-3); }
 .header-address-bubble:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
@@ -185,7 +185,7 @@ dialog#server-photo-dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
 /* A friend hosts this group world: no disabled Start floats on its own; the hint says why. */
 .power-switch[data-mode="elsewhere"] { display: none; }
 .server-workspace-header .action-hint { margin-top: var(--s-4); color: var(--c-text-2); font: var(--t-small); }
-.server-workspace-header .dashboard-bar #reset-world-btn { background: transparent; border-color: transparent; box-shadow: none; color: var(--c-text-2); }
+.server-workspace-header .dashboard-bar #reset-world-btn { margin-right: calc(var(--s-5) * -1); /* its text ends on the page edge */ background: transparent; border-color: transparent; box-shadow: none; color: var(--c-text-2); }
 .server-workspace-header .dashboard-bar #reset-world-btn:hover:not(:disabled) { background: var(--c-danger-soft); color: var(--c-danger-text); }
 .server-workspace-header .dashboard-bar #reset-world-btn:disabled { opacity: .5; }
 .server-workspace-header .dashboard-bar #dashboard-status { color: var(--c-text-3); font: var(--t-small); }
@@ -232,12 +232,12 @@ body:has(#operate-panel:not([hidden])) .hosted-elsewhere-stats { display: none; 
 .overview-fact { gap: var(--s-3); padding: var(--s-5) var(--s-6); background: var(--c-surface-1); }
 .overview-fact dt { color: var(--c-text-3); font: var(--t-small); letter-spacing: 0; text-transform: none; }
 .overview-fact dd { color: var(--c-text); font: var(--t-heading); font-family: var(--font-display); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.overview-fact dd.is-missing, .overview-fact dd .overview-missing { color: var(--c-text-3); font: var(--t-body); font-weight: 500; }
+.overview-fact dd.is-missing, .overview-fact dd .overview-missing { color: var(--c-text-3); font: var(--t-body); font-weight: 500; line-height: 24px; /* the height of a value, so the row stays on one line */ }
 
 /* ======================================================================== Players tab redesign */
 .players-heading-copy { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-4); min-width: 0; }
 .players-heading-copy h2 { margin: 0; }
-.whitelist-state { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-full); font: var(--t-micro); color: var(--c-text-3); background: var(--c-surface-2); border: 1px solid var(--c-border-subtle); }
+.whitelist-state { margin: 0; display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-full); font: var(--t-micro); color: var(--c-text-3); background: var(--c-surface-2); border: 1px solid var(--c-border-subtle); }
 .whitelist-state:empty { display: none; }
 .whitelist-state[data-state="on"] { color: var(--c-running); background: var(--c-running-soft); border-color: color-mix(in srgb, var(--c-running) 30%, transparent); }
 .player-rows { list-style: none; margin: var(--s-4) 0 0; padding: 0; display: flex; flex-direction: column; }

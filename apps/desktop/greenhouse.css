@@ -116,8 +116,9 @@ body:not(.sidebar-collapsed) .footer-meta .sidebar-update-pill { width: auto; ma
 .header-address-bubble { background: var(--c-surface-1); padding-inline: var(--s-5); border-radius: var(--r-md); }
 .header-address-bubble:focus-visible { outline-color: var(--accent-text); }
 .server-tabs .nav-tab { gap: var(--s-3); padding-inline: var(--s-4); }
-.server-tabs .nav-tab .nav-text { font: var(--t-body); }
-.server-tabs .nav-tab.is-active .nav-text { color: var(--c-text); font-weight: 600; }
+/* One weight for every tab: a heavier open tab would push its neighbours sideways. */
+.server-tabs .nav-tab .nav-text { font: var(--t-body); font-weight: 500; }
+.server-tabs .nav-tab.is-active .nav-text { color: var(--c-text); }
 @media (min-width: 1100px) {
   .server-tabs .nav-tab .nav-icon { display: inline-grid; place-items: center; }
   .server-tabs .nav-icon .icon { width: 16px; height: 16px; }

@@ -52,7 +52,7 @@
 #friends-panel .account-strip-copy { flex: 1; min-width: 0; }
 #friends-panel .account-strip-copy h2 { margin: 0; color: var(--c-text); font: var(--t-label); font-weight: 600; overflow-wrap: anywhere; }
 #friends-panel #account-status { margin: var(--s-1) 0 0; color: var(--c-text-3); font: var(--t-small); }
-#friends-panel[data-signed-in="false"] .account-strip { padding: var(--s-8); border: 1px dashed var(--c-border); border-radius: var(--r-lg); }
+#friends-panel[data-signed-in="false"] .account-strip { padding: var(--s-8); border: 1px solid var(--c-border); border-radius: var(--r-lg); }
 #friends-panel[data-signed-in="false"] .account-strip-copy h2 { font: var(--t-heading); }
 #friends-panel[data-signed-in="false"] #account-status { color: var(--c-text-2); }
 #friends-panel #account-directory-note { margin: var(--s-4) 0 0; color: var(--c-text-2); font: var(--t-small); max-width: 68ch; }
@@ -174,7 +174,8 @@
 /* ======================================================================== Sharing → Group */
 #peers-panel .page-inner { display: flex; flex-direction: column; gap: var(--s-8); }
 #peers-panel .page-inner > .page-header { margin-bottom: calc(var(--s-5) * -1); }
-#multi-host-scope { margin: 0; color: var(--c-text-3); font: var(--t-small); }
+#peers-panel .page-inner > #relay-card { margin-top: 0; }
+#multi-host-scope { margin: calc(var(--s-3) * -1) 0 0; color: var(--c-text-3); font: var(--t-small); }
 #peers-panel .hosting-card { gap: var(--s-6); }
 #peers-panel .hosting-card > .field-help { margin: 0; color: var(--c-text-2); font: var(--t-body); }
 #hosting-intro[hidden], #hosting-status[hidden] { display: none; }
@@ -183,7 +184,7 @@
 #group-settings-open .icon { width: 14px; height: 14px; }
 
 /* No group yet: what a group lets friends do, then one clear button. */
-#hosting-create-group:not([hidden]) { display: grid; justify-items: start; gap: var(--s-5); padding: var(--s-8); border: 1px dashed var(--c-border); border-radius: var(--r-lg); background: none; }
+#hosting-create-group:not([hidden]) { display: grid; justify-items: start; gap: var(--s-5); padding: var(--s-8); border: 1px solid var(--c-border); border-radius: var(--r-lg); background: none; }
 #hosting-create-group .field-help { margin: 0; color: var(--c-text); font: var(--t-body-lg); }
 .group-perks { display: grid; gap: var(--s-4); margin: 0; padding: 0; list-style: none; color: var(--c-text-2); font: var(--t-body); }
 .group-perks li { display: flex; align-items: center; gap: var(--s-4); }
@@ -324,8 +325,8 @@ body.sidebar-collapsed dialog.notifications-popover { left: calc(var(--sidebar-r
 #notifications-list > li .field-help { margin: var(--s-1) 0 0; color: var(--c-text-3); font: var(--t-small); }
 #notifications-list > li.field-help { padding: var(--s-5) var(--s-6); color: var(--c-text-2); }
 /* Two levels: what needs you is marked red and stays bold until seen; quiet entries read as history. */
-#notifications-list > li.notification-important::before { background: #e5484d; box-shadow: 0 0 0 3px rgba(229, 72, 77, .22); }
-:root[data-theme="light"] #notifications-list > li.notification-important::before { background: #c8102e; box-shadow: 0 0 0 3px rgba(200, 16, 46, .16); }
+#notifications-list > li.notification-important::before { background: #e5484d; }
+:root[data-theme="light"] #notifications-list > li.notification-important::before { background: #c8102e; }
 #notifications-list > li[data-level="quiet"] .text-button { color: var(--c-text-2); }
 #notifications-list > li[data-level="quiet"].notification-unread .text-button { font-weight: 500; }
 /* The bell's count only shows what needs you, in red. */

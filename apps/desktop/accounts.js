@@ -164,7 +164,7 @@
             const item=element('li','group-member');
             const avatar=element('span','profile-avatar');avatar.setAttribute('aria-hidden','true');
             withLook(avatar,m.you&&status?.username?status.username:m.name);
-            const name=element('span','group-member-name',m.you?`${m.name} (you)`:m.name);
+            const name=element('span','group-member-name',m.you&&m.name!=='You'?`${m.name} (you)`:m.name);
             item.append(avatar,name);
             if(m.owner)item.append(element('span','group-member-role','Owner'));
             if(presence.supported){
