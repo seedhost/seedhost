@@ -117,7 +117,7 @@ test('Server settings: grouped sections with plain labels; edits autosave and cl
   assert.equal(await page.locator('#properties-dirty').textContent(), '');
   await page.locator('#property-max-players').fill('12');
   await page.locator('#property-pvp').uncheck();
-  await page.waitForFunction(() => document.querySelector('#properties-feedback').textContent.startsWith('Verified') && document.querySelector('#properties-status').textContent === 'Saved');
+  await page.waitForFunction(() => document.querySelector('#properties-feedback').textContent === '' && document.querySelector('#properties-status').textContent === 'Saved');
   const merged = Object.assign({}, ...(await calls('saveServerSettings')).map(c => c.payload.settings));
   assert.deepEqual(merged, { 'max-players': 12, pvp: false });
   assert.equal(await page.locator('#properties-dirty').textContent(), '');

@@ -506,8 +506,8 @@ test('Performance renders authoritative samples, never invented zeros, with sele
 
 test('every per-server section lays out at the minimum window size without clipping or overlap', async () => {
   await reset(); await click('#server-list [data-action="open"][data-id="alpha"]');
-  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.unmaximize(); w.setFullScreen(false); w.setContentSize(1000, 700); });
-  await page.waitForFunction(() => innerWidth <= 1000);
+  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.unmaximize(); w.setFullScreen(false); w.setSize(960, 660); });
+  await page.waitForFunction(() => innerWidth <= 1000 && innerHeight <= 700);
   const audit = () => page.evaluate(() => {
     const problems = [];
     const describe = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '');
@@ -517,11 +517,20 @@ test('every per-server section lays out at the minimum window size without clipp
     for (const scroller of document.querySelectorAll('.page:not([hidden]), .sidebar')) if (scroller.scrollWidth > scroller.clientWidth + 1) problems.push('horizontal overflow in ' + describe(scroller));
     const nodes = [...document.querySelectorAll('button,input:not([type=radio]),textarea,select,.badge,h1,h2,h3,summary,label,.chip,.led,.kbd,.metric dd')].filter((e) => visible(e) && !e.closest('dialog'));
     for (const e of nodes) { const r = e.getBoundingClientRect(); if (r.right > innerWidth + 1 || r.left < -1) problems.push('outside viewport: ' + describe(e)); }
+    // A scrolled-out field is not painted through the dock. Keep checking horizontal
+    // overflow on the raw bounds, and test the painted area at both ends of each page.
+    const bounds = nodes.map(e => {
+      const {left, right, top, bottom} = e.getBoundingClientRect();
+      const page = e.closest('.page');
+      if (!page || !/auto|scroll/.test(getComputedStyle(page).overflowY)) return {left,right,top,bottom};
+      const clip = page.getBoundingClientRect();
+      return { left, right, top: Math.max(top,clip.top), bottom: Math.min(bottom,clip.bottom) };
+    });
     for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
       const a = nodes[i], b = nodes[j];
       if (a.contains(b) || b.contains(a)) continue;
       if ((a.tagName === 'LABEL' && a.control === b) || (b.tagName === 'LABEL' && b.control === a)) continue;
-      const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+      const x = bounds[i], y = bounds[j];
       const w = Math.min(x.right, y.right) - Math.max(x.left, y.left), h = Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top);
       if (w > 1.5 && h > 1.5) problems.push('overlap: ' + describe(a) + ' × ' + describe(b));
     }
@@ -535,6 +544,16 @@ test('every per-server section lays out at the minimum window size without clipp
     await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
     assert.deepEqual(await audit(), [], 'layout problems in ' + name);
     await page.screenshot({ path: path.join(root, 'section-' + name + '.png') });
+    const scroll = async bottom => page.evaluate(bottom => {
+      const panel = document.querySelector('.page:not([hidden])');
+      if (!panel || panel.scrollHeight <= panel.clientHeight) return false;
+      panel.scrollTo({ top: bottom ? panel.scrollHeight : 0, behavior: 'instant' });
+      return true;
+    }, bottom);
+    if (await scroll(true)) {
+      assert.deepEqual(await audit(), [], 'layout at end of ' + name);
+      await scroll(false);
+    }
   }
   console.log('TEST-ONLY Electron layout screenshots: ' + root);
 });

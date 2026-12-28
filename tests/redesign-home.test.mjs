@@ -71,7 +71,7 @@ test('world cards: plain labels, a muted missing address, no "unknown" owner, an
   assert.doesNotMatch(await alpha.textContent(), /PLAYIT ADDRESS/);
   const bravo = page.locator('#server-list [data-address-for="bravo"]');
   assert.match(await bravo.textContent(), /No public address yet/);
-  assert.equal(await colour('#server-list [data-address-for="bravo"] .server-address-missing'), await token('--c-text-3'), 'a missing value is muted, never accent');
+  assert.equal(await colour('#server-list [data-address-for="bravo"] .server-address-missing'), await token('--stage-ink-3'), 'a missing value is muted, never accent');
   const meta = await page.locator('#server-list .server-row[data-server-id="bravo"] .server-card-meta').textContent();
   assert.doesNotMatch(meta, /unknown/i, 'no "Hosted by unknown"');
   // Every card says its state with the shared status model (seed = stopped).

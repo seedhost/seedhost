@@ -28,9 +28,11 @@ export async function readBackupNotes(root: string): Promise<BackupNotes> {
   return out;
 }
 
-export async function saveBackupNote(root: string, serverId: string, snapshotId: string, note: string): Promise<void> {
+/** An empty note removes it. `existing` are the backups that are still there: names of others are dropped first. */
+export async function saveBackupNote(root: string, serverId: string, snapshotId: string, note: string, existing?: readonly string[]): Promise<void> {
   const notes = await readBackupNotes(root);
-  const forServer = Object.entries({ ...(notes[serverId] ?? {}), [snapshotId]: note.slice(0, 120) }).slice(-MAX_PER_SERVER);
+  const { [snapshotId]: _old, ...others } = notes[serverId] ?? {};
+  const forServer = Object.entries({ ...others, ...(note ? { [snapshotId]: note.slice(0, 120) } : {}) }).filter(([id]) => !existing || existing.includes(id)).slice(-MAX_PER_SERVER);
   notes[serverId] = Object.fromEntries(forServer);
   await mkdir(root, { recursive: true });
   const temp = path.join(root, `${FILE}.${randomUUID()}.tmp`);

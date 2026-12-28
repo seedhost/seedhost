@@ -26,7 +26,7 @@
 }
 
 /* ======================================================================== the stage */
-html, body { background: #070A12; }
+html, body { background: var(--c-canvas); }
 #stage { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: #070A12; }
 .stage-drift { position: absolute; inset: -22px; will-change: transform; }
 .stage-view { position: absolute; inset: 0; transition: transform 1.1s var(--ease-out), opacity .7s linear; }
@@ -47,7 +47,7 @@ html, body { background: #070A12; }
   linear-gradient(0deg, rgb(6 9 17 / .9), rgb(6 9 17 / .62) 34%, transparent 74%); }
 body[data-stage="world"] .stage-shade { background:
   linear-gradient(180deg, rgb(6 9 17 / .82), rgb(6 9 17 / .5) 60px, transparent 150px),
-  radial-gradient(64% 58% at 0% 58%, rgb(6 9 17 / .6), transparent),
+  radial-gradient(61% 65% at 2% 39%, rgb(6 9 17 / .69), transparent),
   linear-gradient(0deg, rgb(6 9 17 / .86), rgb(6 9 17 / .4) 34%, transparent 62%); }
 body[data-stage="home"] #stage:has(.stage-view[data-light="day"]) .stage-shade { background:
   linear-gradient(180deg, rgb(6 9 17 / .82), rgb(6 9 17 / .55) 60px, rgb(6 9 17 / .28) 210px, transparent 60%),
@@ -57,18 +57,20 @@ body[data-stage="home"] #stage:has(.stage-view[data-light="day"]) .stage-shade {
 body[data-stage="tool"] .stage-dim { opacity: 1; }
 body[data-stage="tool"] .stage-view:not(.is-coming) { transform: scale(1.045); }
 
-[data-scene="alpine"] { --day: url("worlds/alpine-day.webp"); --night: url("worlds/alpine-night.webp"); --day-s: url("worlds/thumb-alpine-day.webp"); --night-s: url("worlds/thumb-alpine-night.webp"); }
-[data-scene="mesa"] { --day: url("worlds/mesa-day.webp"); --night: url("worlds/mesa-night.webp"); --day-s: url("worlds/thumb-mesa-day.webp"); --night-s: url("worlds/thumb-mesa-night.webp"); }
-[data-scene="grove"] { --day: url("worlds/grove-day.webp"); --night: url("worlds/grove-night.webp"); --day-s: url("worlds/thumb-grove-day.webp"); --night-s: url("worlds/thumb-grove-night.webp"); }
-[data-scene="lagoon"] { --day: url("worlds/lagoon-day.webp"); --night: url("worlds/lagoon-night.webp"); --day-s: url("worlds/thumb-lagoon-day.webp"); --night-s: url("worlds/thumb-lagoon-night.webp"); }
-[data-scene="birch"] { --day: url("worlds/birch-day.webp"); --night: url("worlds/birch-night.webp"); --day-s: url("worlds/thumb-birch-day.webp"); --night-s: url("worlds/thumb-birch-night.webp"); }
-[data-scene="canyon"] { --day: url("worlds/canyon-day.webp"); --night: url("worlds/canyon-night.webp"); --day-s: url("worlds/thumb-canyon-day.webp"); --night-s: url("worlds/thumb-canyon-night.webp"); }
-[data-scene="coast"] { --day: url("worlds/coast-day.webp"); --night: url("worlds/coast-night.webp"); --day-s: url("worlds/thumb-coast-day.webp"); --night-s: url("worlds/thumb-coast-night.webp"); }
 [data-scene="orchard"] { --day: url("worlds/orchard-day.webp"); --night: url("worlds/orchard-night.webp"); --day-s: url("worlds/thumb-orchard-day.webp"); --night-s: url("worlds/thumb-orchard-night.webp"); }
-[data-scene="fjord"] { --day: url("worlds/fjord-day.webp"); --night: url("worlds/fjord-night.webp"); --day-s: url("worlds/thumb-fjord-day.webp"); --night-s: url("worlds/thumb-fjord-night.webp"); }
-[data-scene="marsh"] { --day: url("worlds/marsh-day.webp"); --night: url("worlds/marsh-night.webp"); --day-s: url("worlds/thumb-marsh-day.webp"); --night-s: url("worlds/thumb-marsh-night.webp"); }
-[data-scene="highlands"] { --day: url("worlds/highlands-day.webp"); --night: url("worlds/highlands-night.webp"); --day-s: url("worlds/thumb-highlands-day.webp"); --night-s: url("worlds/thumb-highlands-night.webp"); }
-[data-scene="sunset"] { --day: url("worlds/sunset-day.webp"); --night: url("worlds/sunset-night.webp"); --day-s: url("worlds/thumb-sunset-day.webp"); --night-s: url("worlds/thumb-sunset-night.webp"); }
+[data-scene="desert"] { --day: url("worlds/desert-day.webp"); --night: url("worlds/desert-night.webp"); --day-s: url("worlds/thumb-desert-day.webp"); --night-s: url("worlds/thumb-desert-night.webp"); }
+[data-scene="coast"] { --day: url("worlds/coast-day.webp"); --night: url("worlds/coast-night.webp"); --day-s: url("worlds/thumb-coast-day.webp"); --night-s: url("worlds/thumb-coast-night.webp"); }
+[data-scene="mushroom"] { --day: url("worlds/mushroom-day.webp"); --night: url("worlds/mushroom-night.webp"); --day-s: url("worlds/thumb-mushroom-day.webp"); --night-s: url("worlds/thumb-mushroom-night.webp"); }
+[data-scene="autumn"] { --day: url("worlds/autumn-day.webp"); --night: url("worlds/autumn-night.webp"); --day-s: url("worlds/thumb-autumn-day.webp"); --night-s: url("worlds/thumb-autumn-night.webp"); }
+[data-scene="vista"] { --day: url("worlds/vista-day.webp"); --night: url("worlds/vista-night.webp"); --day-s: url("worlds/thumb-vista-day.webp"); --night-s: url("worlds/thumb-vista-night.webp"); }
+[data-scene="canyon"] { --day: url("worlds/canyon-day.webp"); --night: url("worlds/canyon-night.webp"); --day-s: url("worlds/thumb-canyon-day.webp"); --night-s: url("worlds/thumb-canyon-night.webp"); }
+[data-scene="icespikes"] { --day: url("worlds/icespikes-day.webp"); --night: url("worlds/icespikes-night.webp"); --day-s: url("worlds/thumb-icespikes-day.webp"); --night-s: url("worlds/thumb-icespikes-night.webp"); }
+[data-scene="jungle"] { --day: url("worlds/jungle-day.webp"); --night: url("worlds/jungle-night.webp"); --day-s: url("worlds/thumb-jungle-day.webp"); --night-s: url("worlds/thumb-jungle-night.webp"); }
+[data-scene="mangrove"] { --day: url("worlds/mangrove-day.webp"); --night: url("worlds/mangrove-night.webp"); --day-s: url("worlds/thumb-mangrove-day.webp"); --night-s: url("worlds/thumb-mangrove-night.webp"); }
+[data-scene="icebergs"] { --day: url("worlds/icebergs-day.webp"); --night: url("worlds/icebergs-night.webp"); --day-s: url("worlds/thumb-icebergs-day.webp"); --night-s: url("worlds/thumb-icebergs-night.webp"); }
+[data-scene="redwood"] { --day: url("worlds/redwood-day.webp"); --night: url("worlds/redwood-night.webp"); --day-s: url("worlds/thumb-redwood-day.webp"); --night-s: url("worlds/thumb-redwood-night.webp"); }
+[data-scene="palegarden"] { --day: url("worlds/palegarden-day.webp"); --night: url("worlds/palegarden-night.webp"); --day-s: url("worlds/thumb-palegarden-day.webp"); --night-s: url("worlds/thumb-palegarden-night.webp"); }
+[data-scene="alpine"] { --day: url("worlds/alpine-day.webp"); --night: url("worlds/alpine-night.webp"); --day-s: url("worlds/thumb-alpine-day.webp"); --night-s: url("worlds/thumb-alpine-night.webp"); }
 [data-scene="rust"] { --day: url("worlds/rust-day.webp"); --night: url("worlds/rust-night.webp"); --day-s: url("worlds/thumb-rust-day.webp"); --night-s: url("worlds/thumb-rust-night.webp"); }
 
 /* ======================================================================== frame: a bar, the stage, a dock */
@@ -113,8 +115,7 @@ body.in-workspace .workspace { padding-bottom: calc(var(--dock-h) + 30px); }
 .rail-servers > li { flex: none; }
 .rail-empty { padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body .sidebar .rail-server, body.sidebar-collapsed .sidebar .rail-server { position: relative; display: flex; align-items: center; gap: 10px; width: auto; max-width: 190px; min-height: 38px; height: 38px; padding: 0 13px 0 5px; border: 0; border-radius: var(--r-md); font: 600 13px/20px var(--font-ui); color: var(--c-text-2); transition: background-color var(--d-fast) linear, color var(--d-fast) linear; }
-.rail-server::before { content: ''; flex: none; width: 40px; height: 28px; border-radius: 7px; background: var(--night-s) center / cover; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .16); transition: transform .35s var(--ease-spring); }
-.rail-server:has(.led.is-on)::before { background-image: var(--day-s); }
+.rail-server::before { content: ''; flex: none; width: 40px; height: 28px; border-radius: 7px; background: var(--day-s) center / cover; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .16); transition: transform .35s var(--ease-spring); }
 .rail-server:hover:not(:disabled)::before { transform: scale(1.09); }
 .rail-server:active:not(:disabled)::before { transform: scale(.96); }
 body .sidebar .rail-server .led { position: absolute; left: 38px; top: 25px; width: 10px; height: 10px; box-shadow: 0 0 0 2px #0B0F18; }
@@ -151,13 +152,13 @@ body .sidebar .rail-server:has(.rail-server-icon.has-photo) .led { left: 26px; }
 .footer-meta { position: fixed; right: var(--edge); bottom: 12px; min-height: 20px; padding: 0; justify-content: flex-end; -webkit-app-region: no-drag; }
 .footer-meta .version { position: static !important; clip-path: none !important; width: auto !important; height: auto !important; color: var(--c-text-3); }
 @media (max-width: 1480px) { .rail-server:not([aria-current="page"]) .rail-server-name { display: none; } body .sidebar .rail-server:not([aria-current="page"]) { padding-right: 5px; } }
-@media (max-width: 1080px) { .command-open .kbd-hint, .brand-name { display: none; } body .sidebar .rail-server { max-width: 150px; } }
+@media (max-width: 1080px) { .command-open .kbd-hint { display: none; } body .sidebar .rail-server { max-width: 150px; } }
 
 .topbar { position: fixed; z-index: 61; top: 0; right: 0; width: auto; height: 0; padding: 0; background: none; -webkit-app-region: no-drag; }
 .window-controls { position: fixed; top: 0; right: 0; height: 44px; }
 .window-controls .window-button { color: var(--c-text-2); }
 .window-controls .window-button:hover:not(.window-close) { background: rgb(255 255 255 / .12); color: #fff; }
-.topbar .activity { position: fixed; left: var(--edge); bottom: 13px; max-width: 24vw; margin: 0; color: var(--c-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar .activity { position: fixed; left: var(--edge); bottom: 13px; max-width: 24vw; margin: 0; color: var(--stage-ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ======================================================================== buttons */
 .button { border-radius: var(--r-md); min-height: 36px; border: 0; background: var(--c-surface-3); box-shadow: none; transition: transform .22s var(--ease-spring), background-color var(--d-fast) linear, color var(--d-fast) linear, box-shadow var(--d-base) linear; }
@@ -230,7 +231,7 @@ body[data-stage="world"] .server-workspace-header #server-toolbar .power-button 
 .subtab { height: 32px; }
 
 /* Overview readouts: two low plates, so the landscape keeps the room. */
-body[data-stage="world"] #operate-panel { flex: 0 1 auto; padding: 0 calc(var(--edge) - var(--scrollbar-w)); }
+body[data-stage="world"] #operate-panel { flex: 0 1 auto; min-height:0; max-height:calc(100% - 185px); padding: 0 calc(var(--edge) - var(--scrollbar-w)); }
 #operate-panel .page-inner { max-width: none; gap: var(--s-4); }
 .overview-facts { border: 0; gap: 0; background: var(--panel); border-radius: 16px; box-shadow: var(--panel-shadow); }
 .overview-fact, #operate-panel.is-compact .overview-fact { background: none; padding: 11px 20px 12px; gap: 0; }
@@ -239,7 +240,7 @@ body[data-stage="world"] #operate-panel { flex: 0 1 auto; padding: 0 calc(var(--
 #operate-panel .performance-card, #operate-panel.is-compact .performance-card { padding: 13px 20px 15px; }
 #operate-panel .performance-help { display: none; }
 /* Asleep, there is nothing to measure: the readouts leave and the landscape gets their room. */
-body[data-stage="world"]:has(.server-workspace-header[data-phase="stopped"]):not(:has(.hosted-elsewhere:not([hidden]))) .performance-grid { display: none; }
+/* Keep remote status and unavailable values visible when this PC is stopped. */
 body[data-stage="world"]:has(.server-workspace-header[data-phase="stopped"]):not(:has(.hosted-elsewhere:not([hidden]))) .tick-health-bar { margin-top: 10px; }
 /* One gold button per view: here it is Start. */
 #operate-panel #overview-optimize:not(:disabled) { background: var(--c-surface-3); color: var(--c-text); }
@@ -279,6 +280,8 @@ body[data-stage="tool"]:not(.in-workspace) .page-inner, #settings-panel .page-in
 #settings-panel .category-tabs button.is-active { background: var(--c-surface-3); border-color: transparent; }
 .inbox-panel, .groups-howto, #friends-panel :is(.group-list, #account-friends-list) { border: 0; border-radius: 16px; background: var(--panel); box-shadow: var(--panel-shadow); }
 #friends-panel :is(h2, .section-title, .field-help, .text-button):not(.inbox-panel *, .group-list *, #account-friends-list *, .card *), .premium-header :is(h1, p) { color: var(--stage-ink); }
+#friends-panel #hosting-request-feedback.inbox-feedback { color: var(--stage-ink); background: #11151E; border-color: rgb(255 255 255 / .18); }
+#friends-panel #hosting-request-feedback.inbox-feedback :is(span, button, .text-button) { color: var(--stage-ink); background: transparent; }
 
 /* ======================================================================== Home: choose a place */
 #home-panel.page { padding: var(--s-6) calc(var(--edge) - var(--scrollbar-w)) var(--s-5); }
@@ -296,8 +299,7 @@ body[data-stage="tool"]:not(.in-workspace) .page-inner, #settings-panel .page-in
 @media (min-width: 1000px) { .home-library .server-list:not(:has(> :nth-child(4))) { grid-template-columns: repeat(auto-fill, minmax(300px, 396px)); } }
 .home-library .server-row, .home-library .server-row:not([aria-disabled="true"]):hover { position: relative; isolation: isolate; overflow: hidden; min-height: 308px; justify-content: flex-end; gap: var(--s-4); padding: var(--s-6); border: 0; border-radius: 20px; background: #0B0F18; box-shadow: 0 0 0 1px rgb(255 255 255 / .13), 0 24px 50px -22px rgb(0 0 0 / .8); }
 .home-library .server-card-top { position: absolute; inset: 0; z-index: -1; min-height: 0; margin: 0; padding: var(--s-5); border-radius: inherit; background: none; }
-.home-library .server-card-top::before { inset: 0; filter: none; background: var(--night-s) center 30% / cover no-repeat; transition: transform .9s var(--ease-out); }
-.home-library .server-row:is(.is-hosted-elsewhere, :has(.hosting-indicator.is-here)) .server-card-top::before { background-image: var(--day-s); }
+.home-library .server-card-top::before { inset: 0; filter: none; background: var(--day-s) center 30% / cover no-repeat; transition: transform .9s var(--ease-out); }
 .home-library .server-card-top::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(0deg, rgb(7 10 18 / .97), rgb(7 10 18 / .86) 40%, transparent 78%); }
 #server-list .server-card-top .server-card-art { width: 38px; height: 38px; border: 0; border-radius: 11px; background: #11151E; color: var(--stage-ink-2); box-shadow: none; }
 .server-card-top .hosting-indicator { min-height: 28px; padding: 0 12px; border-radius: 9px; background: #11151E; box-shadow: none; }
@@ -339,7 +341,7 @@ input:is(.switch, [role="switch"])::after { transition: transform .3s var(--ease
     & .home-library .server-row[aria-disabled="false"]:is(:hover, :has(.server-row-name:focus-visible)) { transform: translateY(-6px); box-shadow: 0 0 0 2px var(--a1), 0 34px 60px -24px rgb(0 0 0 / .9); }
     & .home-library .server-row[aria-disabled="false"]:is(:hover, :has(.server-row-name:focus-visible)) .server-card-top::before { transform: scale(1.07); }
     & .home-library .server-row[aria-disabled="false"]:active:not(:has(button:active:not(.server-row-name))) { transform: translateY(-2px) scale(.985); transition-duration: 90ms; }
-    & .is-arriving > :not([role="status"], [role="alert"]) { animation: stage-arrive .4s var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 38ms); }
+    & .is-arriving > :not([role="status"], [role="alert"], :has([role="status"]:not([hidden]) button)) { animation: stage-arrive .4s var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 38ms); }
     & body.in-workspace[data-stage="tool"] .page:not([hidden]) { animation: stage-sheet .34s var(--ease-out); }
     & .server-tabs-row.is-rising { animation: stage-dock .5s var(--ease-spring) backwards .1s; }
     & dialog[open]:not(.notifications-popover) { animation: stage-dialog .22s var(--ease-out); }
@@ -358,3 +360,109 @@ input:is(.switch, [role="switch"])::after { transition: transform .3s var(--ease
 @keyframes stage-stamp { 0% { transform: scale(2.2) rotate(-14deg); opacity: 0; } }
 
 @media (forced-colors: active) { #stage { display: none; } .tab-indicator { display: none; } }
+
+/* The workspace switcher opens over the landscape, never over the window controls. */
+.stage-day video { width:100%; height:100%; object-fit:cover; object-position:center 42%; opacity:0; transition:opacity .55s ease; }
+.stage-day video.ready { opacity:1; }
+.sidebar .rail-section { overflow:visible; }
+#worlds-toggle { gap:8px; height:36px; color:var(--stage-ink); background:rgb(16 21 32 / .58); border:1px solid rgb(255 255 255 / .18); }
+#worlds-toggle { position:relative; }
+#worlds-toggle.has-alert::after { content:""; position:absolute; top:-3px; right:-3px; width:10px; height:10px; border-radius:50%; background:#e5484d; box-shadow:0 0 0 2px #0B0F18; }
+#worlds-toggle .icon { width:15px; transition:transform .2s ease; }
+#worlds-toggle[aria-expanded=true] .icon { transform:rotate(180deg); }
+#worlds-menu { position:absolute; top:calc(100% + 10px); left:12px; width:280px; padding:6px; background:#151b26; border:1px solid rgb(255 255 255 / .16); border-radius:14px; box-shadow:0 16px 40px #0006; -webkit-app-region:no-drag; }
+#worlds-menu .rail-servers { display:flex; flex-direction:column; max-height:min(60vh, 440px); overflow:auto; scrollbar-width:thin; }
+#worlds-menu .rail-server { max-width:none; width:100%; padding-inline:9px; justify-content:flex-start; }
+#worlds-menu .rail-server-name { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+#worlds-menu .rail-empty { white-space:normal; margin:10px; }
+#worlds-menu .rail-server:focus-visible { outline-offset:-2px; }
+.sidebar .footer-row { margin-left:7px; border-left:1px solid rgb(255 255 255 / .16); padding-left:7px; }
+.sidebar .footer-row #profile-open { order:2; }
+.sidebar #sidebar-collapse { display:inline-flex; width:26px; height:26px; }
+.sidebar #engineer-tab .nav-text { max-width:none; overflow:visible; white-space:nowrap; }
+@media (max-width:1180px) {
+  .sidebar .sidebar-brand { margin-right:0; }
+  .sidebar .nav-tabs #engineer-tab .nav-copy { display:none; }
+  .sidebar .nav-tabs #engineer-tab .nav-icon { display:grid; }
+  body .sidebar { gap:5px; }
+  .sidebar .rail-section { padding-left:11px; }
+  .sidebar .rail-section::before { left:1px; }
+  .sidebar .nav-tabs .nav-tab { padding-inline:8px; }
+  .sidebar .footer-nav :is(.nav-tab,.guide-button), .sidebar .footer-row .icon-button { width:32px; }
+}
+@media (max-width:940px) {
+  .sidebar .brand-name, .sidebar .nav-tabs .nav-copy { display:none; }
+  .sidebar .nav-tabs .nav-icon { display:grid; }
+}
+#setup-extras { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr)); margin-block:16px; }
+#setup-extras .overview-extra { background:var(--c-surface-2); border:1px solid var(--c-border); border-radius:12px; padding:14px; min-width:0; }
+#setup-extras .setting-label small { display:block; }
+#setup-launcher { display:flex; gap:14px; justify-content:space-between; align-items:center; flex-wrap:wrap; margin-block:12px; }
+#pack-sync-status { overflow-wrap:anywhere; }
+button.snapshot-title { border:0; background:none; padding:2px 0; color:inherit; font:inherit; font-weight:650; text-align:left; overflow-wrap:anywhere; cursor:text; }
+button.snapshot-title:is(:hover,:focus-visible) { text-decoration:underline; text-decoration-color:var(--accent-text); text-underline-offset:4px; }
+.snapshot-rename { width:min(100%,340px); min-width:0; color:var(--c-text); background:var(--c-inset); border:1px solid var(--accent-text); padding:6px 8px; border-radius:7px; }
+@media (prefers-reduced-motion:no-preference) {
+  :root:not([data-motion='reduced'],[data-motion='none']) #worlds-menu:not([hidden]) { animation:worlds-open .18s ease-out; }
+}
+@keyframes worlds-open { from { opacity:0; transform:translateY(-5px); } }
+
+/* The title and controls sit on a dark landscape in either app theme. */
+#rename-server-error, #hosted-elsewhere[data-stats-state="unavailable"] #hosted-elsewhere-updated { color:#ffb8bd; background:#351b24; padding:3px 7px; border-radius:6px; }
+/* These controls sit over the landscape even when tool sheets use light mode. */
+#rename-server-form, #hosted-elsewhere { background:#11151e; color:var(--stage-ink); border-radius:12px; }
+#rename-server-form { padding:8px 12px; }
+#rename-server-input { background:#080d16; color:var(--stage-ink); border-color:#647184; }
+#rename-server-cancel { background:#293142; color:var(--stage-ink); }
+#rename-server-form label, #hosted-elsewhere :is(strong,dd) { color:var(--stage-ink); }
+#rename-server-hint, #rename-server-count, #hosted-elsewhere dt, #hosted-elsewhere-updated, #hosted-elsewhere-message { color:#d2d5db; }
+.workspace > .app-notices { position:relative; z-index:4; }
+#notify-banner { justify-self:end; }
+body[data-stage="world"] .server-workspace-header { flex:1 1 0; min-height:180px; padding-block:12px 20px; }
+body[data-stage="world"] .server-photo-trigger:has(.has-photo) { width:62px; height:62px; }
+body[data-stage="world"] .server-identity { gap:8px; }
+body[data-stage="world"] .server-name-row { gap:10px; }
+#operate-panel .page-inner { padding-bottom:0; }
+@media (max-height:820px) {
+  body[data-stage="world"] .server-identity { flex-direction:row; align-items:flex-start; gap:16px; }
+  body[data-stage="world"] .server-photo-trigger:has(.has-photo) { width:60px; height:60px; margin-top:4px; }
+  body[data-stage="world"] .server-workspace-header #server-name { font-size:clamp(35px,5vw,55px); }
+  body[data-stage="world"] .server-workspace-header { min-height:155px; padding-block:8px 14px; }
+  body[data-stage="world"] #operate-panel { max-height:calc(100% - 155px); }
+  #operate-panel .performance-grid .metric, #operate-panel.is-compact .performance-grid .metric { min-height:62px; }
+  #operate-panel .performance-grid, #operate-panel.is-compact .performance-grid { margin-block:5px; }
+  #operate-panel .performance-card, #operate-panel.is-compact .performance-card { padding-block:8px; }
+  #operate-panel .metric dd:not(.is-missing, .is-pending) { font-size:22px; line-height:26px; }
+  #operate-panel .overview-fact, #operate-panel.is-compact .overview-fact { padding-block:7px; }
+  #overview-extras { margin-top:6px; padding-top:6px; }
+}
+
+@media (max-height:710px) {
+  body[data-stage="world"] .server-workspace-header { min-height:135px; padding-block:4px 10px; }
+  body[data-stage="world"] .server-name-row { gap:6px; }
+  body[data-stage="world"] .server-workspace-header #server-name { font-size:40px; }
+  body[data-stage="world"] .server-workspace-header #server-toolbar .power-button,
+  body[data-stage="world"] .server-workspace-header > #header-address-bubble { min-height:42px; height:42px; }
+  #operate-panel .performance-grid .metric, #operate-panel.is-compact .performance-grid .metric { min-height:52px; }
+  #operate-panel .tick-health-bar, #operate-panel.is-compact .tick-health-bar { padding-top:4px; }
+  #operate-panel #overview-extras .switch-row { padding-block:4px; }
+  #operate-panel #overview-extras .field-help { margin-top:3px; }
+}
+
+/* The status line sits on the landscape, which stays dark in both app themes. */
+.topbar :is(.activity, .loading-feedback) { padding:4px 11px 4px 9px; border-radius:99px; background:#11151E; }
+/* Progress takes the status line's corner and wraps there, in the space beside the dock. */
+.topbar .loading-feedback:not([hidden]) { position:fixed; left:var(--edge); bottom:13px; z-index:2; max-width:calc(50vw - 312px - var(--edge)); padding:7px 11px; border-radius:12px; font-size:12px; line-height:16px; }
+.topbar .loading-feedback .loading-spinner { flex:none; }
+#action-loading .loading-label { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; }
+.topbar .activity.is-busy, .topbar .loading-feedback { color:#ffd48a; }
+
+/* Ctrl+\ keeps its place as a compact top bar: icons only, one row, nothing hidden. */
+body.sidebar-collapsed .footer-row { flex-direction:row; }
+body.sidebar-collapsed .sidebar .nav-tabs .nav-tab { position:relative; display:grid; place-items:center; width:38px; padding:0; }
+body.sidebar-collapsed .sidebar .nav-tabs .nav-icon { display:grid; }
+body.sidebar-collapsed .sidebar .nav-tabs .nav-count { position:absolute; top:-1px; right:-3px; margin:0; }
+body.sidebar-collapsed .sidebar .command-open { width:38px; min-width:38px; padding:0; }
+
+/* The queue shares the line with the result count, so starting an install never moves the cards. */
+#install-queue:not([hidden]) { float:right; display:flex; align-items:center; gap:10px; height:0; margin:10px 0 -10px; font-weight:600; color:var(--accent-text); }

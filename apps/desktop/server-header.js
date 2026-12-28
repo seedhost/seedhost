@@ -20,23 +20,17 @@
   const UNREADABLE = 'Choose a PNG, JPEG or WebP picture.';
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-  function paintIcon(container, iconUrl, fallbackHtml) {
+  function paintIcon(container, iconUrl) {
     if (!container) return container;
-    if (validIcon(iconUrl)) {
-      const existing = container.querySelector('img.server-photo-img');
-      if (existing && existing.getAttribute('src') === iconUrl) return container;
-      const img = document.createElement('img');
-      img.className = 'server-photo-img';
-      img.alt = '';
-      img.src = iconUrl;
-      container.replaceChildren(img);
-      container.classList.add('has-photo');
-    } else {
-      if (container.classList.contains('has-photo') || !container.firstElementChild) {
-        container.classList.remove('has-photo');
-        container.innerHTML = fallbackHtml;
-      }
-    }
+    if (!validIcon(iconUrl)) iconUrl = 'icon.png';
+    const existing = container.querySelector('img.server-photo-img');
+    if (existing && existing.getAttribute('src') === iconUrl) return container;
+    const img = document.createElement('img');
+    img.className = 'server-photo-img';
+    img.alt = '';
+    img.src = iconUrl;
+    container.replaceChildren(img);
+    container.classList.add('has-photo');
     return container;
   }
 
@@ -214,7 +208,7 @@
     const trigger = $('server-photo-trigger');
     if (trigger) {
       const slot = trigger.querySelector('.server-photo-slot') || trigger;
-      paintIcon(slot, server?.icon ?? null, '<svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg>');
+      paintIcon(slot, server?.icon ?? null);
       const canEdit = Boolean(lastCtx?.canEditPhoto) && !lastCtx?.blocked;
       const hint = !server ? ''
         : canEdit ? 'Click to set server photo'
@@ -227,11 +221,11 @@
     const dialog = $('server-photo-dialog');
     if (dialog?.open) {
       if (!server || server.id !== photoServerId) { closeCropper(); dialog.close(); return; }
-      paintIcon($('server-photo-preview'), server.icon ?? null, '<svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg>');
+      paintIcon($('server-photo-preview'), server.icon ?? null);
       const canEdit = Boolean(lastCtx?.canEditPhoto) && !lastCtx?.blocked && !photoBusy;
       $('server-photo-choose').disabled = !canEdit;
       $('server-photo-choose').textContent = server.icon ? 'Change photo' : 'Upload photo';
-      $('server-photo-remove').hidden = !server.icon;
+      $('server-photo-remove').hidden = !server.icon || server.ownIcon === false;
       $('server-photo-remove').disabled = !canEdit;
       $('server-photo-save').disabled = !canEdit || !crop;
       $('server-photo-crop-size').disabled = !canEdit || !crop;

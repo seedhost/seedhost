@@ -7,7 +7,8 @@
  * - The Minecraft Launcher needs the loader's version file and a profile that points at a game folder of its own
  *   (what Fabric's own installer writes). Fabric and Quilt only: Forge and NeoForge need their installer run first.
  * - CurseForge has no way in from outside: the pack is saved as the zip it imports, and the person picks it there.
- * Nothing that is already in a launcher is changed: a second add makes a second instance.
+ * Nothing that is already in a launcher is changed by an add: a second add makes a second instance. Packs added here
+ * are kept up to date afterwards by launcher-sync.ts.
  * The new instance shows the server photo, except in CurseForge: its import format has no place for a picture.
  */
 import { execFile, spawn } from 'node:child_process';
@@ -36,6 +37,8 @@ export interface LauncherPack {
   loader: ModLoader;
   loaderVersion: string;
   files: Array<{ name: string; path: string }>;
+  /** Small files SeedHost makes for the instance itself (its marker, the server list). */
+  extra?: Array<{ name: string; data: Buffer }>;
   /** The server photo as a PNG; without one the launcher shows its own picture. */
   icon?: Buffer | null;
 }
@@ -210,22 +213,26 @@ function freeName(wanted: string, taken: Iterable<string>): string {
   for (let i = 1; ; i++) { const name = i === 1 ? wanted : `${wanted} ${i}`; if (!used.has(name.toLowerCase())) return name; }
 }
 
-async function copyInto(folder: string, files: LauncherPack['files']): Promise<void> {
-  for (const file of files) {
+async function copyInto(folder: string, pack: Pick<LauncherPack, 'files' | 'extra'>): Promise<void> {
+  for (const file of [...pack.files, ...(pack.extra ?? [])]) {
     if (/[\\:\0]/.test(file.name) || file.name.split('/').some(p => !p || p === '.' || p === '..')) throw new Error('Invalid file in the client pack.');
     const target = path.join(folder, ...file.name.split('/'));
     const inside = path.relative(folder, target);
     if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) throw new Error(`Unsafe path in the client pack: ${file.name}`);
     await mkdir(path.dirname(target), { recursive: true });
-    await copyFile(file.path, target);
+    if ('data' in file) await writeFile(target, file.data); else await copyFile(file.path, target);
   }
 }
 
 const PRISM_LOADERS: Partial<Record<ModLoader, string>> = { fabric: 'net.fabricmc.fabric-loader', quilt: 'org.quiltmc.quilt-loader', forge: 'net.minecraftforge', neoforge: 'net.neoforged' };
 
-async function addToPrism(data: string, pack: LauncherPack, host: LauncherEnvironment): Promise<string> {
+async function prismFolders(data: string) {
   const settings = await readFile(path.join(data, 'prismlauncher.cfg'), 'utf8').catch(() => '');
-  const folder = (key: string, standard: string) => path.resolve(data, new RegExp(`^${key}=(.*)$`, 'm').exec(settings)?.[1]?.trim().replace(/^"(.*)"$/, '$1').replace(/\\\\/g, '\\') || standard);
+  return (key: string, standard: string) => path.resolve(data, new RegExp(`^${key}=(.*)$`, 'm').exec(settings)?.[1]?.trim().replace(/^"(.*)"$/, '$1').replace(/\\\\/g, '\\') || standard);
+}
+
+async function addToPrism(data: string, pack: LauncherPack, host: LauncherEnvironment): Promise<string> {
+  const folder = await prismFolders(data);
   const instances = folder('InstanceDir', 'instances');
   await mkdir(instances, { recursive: true });
   const name = freeName(instanceName(pack.name), await readdir(instances));
@@ -242,13 +249,53 @@ async function addToPrism(data: string, pack: LauncherPack, host: LauncherEnviro
   const staging = path.join(instances, '.tmp', `seedhost-${randomUUID()}`);
   try {
     await mkdir(path.join(staging, 'minecraft'), { recursive: true });
-    await copyInto(path.join(staging, 'minecraft'), pack.files);
+    await copyInto(path.join(staging, 'minecraft'), pack);
     await writeFile(path.join(staging, 'mmc-pack.json'), JSON.stringify({ formatVersion: 1, components: [{ uid: 'net.minecraft', version: pack.gameVersion, important: true }, { uid: PRISM_LOADERS[pack.loader]!, version: pack.loaderVersion }] }, null, 4));
     await writeFile(path.join(staging, 'instance.cfg'), ['[General]', 'ConfigVersion=1.2', 'InstanceType=OneSix', `name=${name}`, `iconKey=${iconKey}`, 'notes=Added by SeedHost', 'OverrideMemory=true', 'MinMemAlloc=1024', `MaxMemAlloc=${java.memoryMiB}`,
       ...(java.args.length ? ['OverrideJavaArgs=true', `JvmArgs=${java.args.join(' ')}`] : []), ''].join('\n'));
     await rename(staging, path.join(instances, name));
   } finally { await rm(staging, { recursive: true, force: true }).catch(() => undefined); }
   return name;
+}
+
+/** Move a Prism instance to the world's Minecraft and loader version. False when it isn't one this can read. */
+export async function updatePrismVersion(instance: string, to: { gameVersion: string; loader: string; loaderVersion: string }): Promise<boolean> {
+  const file = path.join(instance, 'mmc-pack.json'), loader = PRISM_LOADERS[to.loader as ModLoader];
+  try {
+    const value = JSON.parse(await readFile(file, 'utf8')) as { components?: Array<{ uid?: unknown; version?: unknown }> };
+    if (!loader || !Array.isArray(value.components)) return false;
+    const loaders = new Set<unknown>(Object.values(PRISM_LOADERS));
+    // Prism works out the components in between (such as Fabric's mappings) again by itself.
+    const kept = value.components.filter((part) => part?.uid !== 'net.minecraft' && !loaders.has(part?.uid) && part?.uid !== 'net.fabricmc.intermediary' && part?.uid !== 'org.lwjgl3' && part?.uid !== 'org.lwjgl');
+    const next = `${file}.${randomUUID()}.tmp`;
+    try { await writeFile(next, JSON.stringify({ ...value, components: [{ uid: 'net.minecraft', version: to.gameVersion, important: true }, { uid: loader, version: to.loaderVersion }, ...kept] }, null, 4)); await rename(next, file); }
+    finally { await rm(next, { force: true }).catch(() => undefined); }
+    return true;
+  } catch { return false; }
+}
+
+/** The game folder of every instance a launcher has on this PC. */
+export async function instanceFolders(id: LauncherId, host: LauncherEnvironment): Promise<string[]> {
+  const { env, home } = host, bases: Array<{ base: string; game?: string[] }> = [];
+  if (id === 'modrinth') {
+    for (const app of ['ModrinthApp', 'com.modrinth.theseus']) {
+      const base = host.platform === 'win32' ? under(env.APPDATA, app, 'profiles') : path.join(env.XDG_DATA_HOME || path.join(home, '.local/share'), app, 'profiles');
+      if (base) bases.push({ base });
+      if (host.platform !== 'win32') bases.push({ base: path.join(home, '.var/app/com.modrinth.ModrinthApp/data', app, 'profiles') });
+    }
+  } else if (id === 'curseforge') bases.push({ base: path.join(home, 'curseforge', 'minecraft', 'Instances') }, { base: path.join(home, 'Documents', 'curseforge', 'minecraft', 'Instances') });
+  else {
+    const data = (await findLauncher(id, host).catch(() => null))?.data;
+    if (data && id === 'prism') bases.push({ base: (await prismFolders(data))('InstanceDir', 'instances'), game: ['minecraft', '.minecraft'] });
+    if (data && id === 'minecraft') bases.push({ base: path.join(data, 'seedhost') });
+  }
+  const found: string[] = [];
+  for (const { base, game } of bases) for (const entry of await readdir(base, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    if (!game) { found.push(path.join(base, entry.name)); continue; }
+    for (const name of game) if (await isFolder(path.join(base, entry.name, name))) found.push(path.join(base, entry.name, name));
+  }
+  return found;
 }
 
 const PROFILE_URLS: Partial<Record<ModLoader, (game: string, loader: string) => string>> = {
@@ -277,7 +324,7 @@ async function addToMinecraft(data: string, pack: LauncherPack, host: LauncherEn
   const folder = path.join(games, name), java = clientJava(pack.gameVersion, pack.files.filter((file) => /^mods\//.test(file.name)).length, host);
   await mkdir(folder);
   try {
-    await copyInto(folder, pack.files);
+    await copyInto(folder, pack);
     const versionDir = path.join(data, 'versions', version.id);
     await mkdir(versionDir, { recursive: true });
     if (!await isFile(path.join(versionDir, `${version.id}.json`))) await writeFile(path.join(versionDir, `${version.id}.json`), JSON.stringify(version), { flag: 'wx' });
@@ -297,7 +344,7 @@ async function addToMinecraft(data: string, pack: LauncherPack, host: LauncherEn
 export async function writeCurseForgePack(pack: LauncherPack, destination: string): Promise<void> {
   const manifest = { minecraft: { version: pack.gameVersion, modLoaders: [{ id: `${pack.loader}-${pack.loaderVersion}`, primary: true }] }, manifestType: 'minecraftModpack', manifestVersion: 1,
     name: instanceName(pack.name), version: new Date().toISOString().slice(0, 10), author: 'SeedHost', files: [], overrides: 'overrides' };
-  await writeZip(destination, [{ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2)) }, ...pack.files.map((file) => ({ name: `overrides/${file.name}`, file: file.path }))]);
+  await writeZip(destination, [{ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2)) }, ...pack.files.map((file) => ({ name: `overrides/${file.name}`, file: file.path })), ...(pack.extra ?? []).map((file) => ({ name: `overrides/${file.name}`, data: file.data }))]);
 }
 
 export async function addPackToLauncher(id: LauncherId, pack: LauncherPack, options: {

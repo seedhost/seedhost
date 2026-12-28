@@ -80,7 +80,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#property-max-players').value === '2');
   assert.equal(await page.locator('#property-pvp').isChecked(), true);
   await fill('#property-max-players', '3'); await page.locator('#property-pvp').uncheck(); await click('#properties-save');
-  await page.waitForFunction(() => document.querySelector('#properties-feedback').textContent.includes('Verified'));
+  await page.waitForFunction(() => document.querySelector('#properties-status').textContent === 'Saved');
   let managed = (await state()).server.serverDir;
   assert.match(await readFile(path.join(managed, 'server.properties'), 'utf8'), /max-players=3/);
   assert.match(await readFile(path.join(managed, 'server.properties'), 'utf8'), /pvp=false/);

@@ -36,21 +36,9 @@
 .setup-steps button[aria-current="step"] .step-name { font-weight: 600; }
 .setup-steps small { color: var(--c-text-3); font: var(--t-small); }
 
-/* The sprout: a seed on the first step, full grown on the last. A stage names the frame to start from, the frame to
-   rest on and how many frames that is; two identical keyframe names let the next stage play again. */
+/* Play the full twelve-frame logo once on open. Navigation never parks it on an intermediate frame. */
 .setup-rail .setup-art { order: 1; margin-block: auto var(--s-3); }
-.setup-dialog[data-growth="0"] { --from: 0; --frame: 2; --hops: 3; }
-.setup-dialog[data-growth="1"] { --from: 2; --frame: 5; --hops: 4; }
-.setup-dialog[data-growth="2"] { --from: 5; --frame: 7; --hops: 3; }
-.setup-dialog[data-growth="3"] { --from: 7; --frame: 9; --hops: 3; }
-.setup-dialog[data-growth="4"] { --from: 9; --frame: 11; --hops: 3; }
-.setup-dialog[data-growth] .setup-art .sprout > img { transform: translateX(calc((11 - var(--frame)) * var(--sprout-size))); }
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion='reduced'], [data-motion='none']) .setup-dialog[data-growth] .setup-art .sprout > img { animation: guide-grow-a 480ms steps(var(--hops), jump-none) 120ms backwards; }
-  :root:not([data-motion='reduced'], [data-motion='none']) .setup-dialog:is([data-growth="1"], [data-growth="3"]) .setup-art .sprout > img { animation-name: guide-grow-b; }
-}
-@keyframes guide-grow-a { from { transform: translateX(calc((11 - var(--from)) * var(--sprout-size))); } }
-@keyframes guide-grow-b { from { transform: translateX(calc((11 - var(--from)) * var(--sprout-size))); } }
+.setup-art .sprout > img { transform: none; }
 
 .setup-rail .setup-ui-hints { order: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); margin: 0; padding: var(--s-5) var(--s-4) 0; border-top: 1px solid var(--c-border-subtle); cursor: pointer; }
 .setup-ui-hints > span { min-width: 0; }
@@ -109,7 +97,7 @@
 .choice-card:hover:not(:disabled)::after { border-color: var(--c-text); transform: translateX(2px) rotate(45deg); }
 
 #setup-choose-create { grid-row: 1 / -1; grid-template-rows: minmax(0, 1fr) auto auto; align-content: stretch; padding: 0 0 var(--s-7); overflow: hidden; }
-#setup-choose-create::before { content: ""; grid-column: 1 / -1; min-height: 132px; margin-bottom: var(--s-6); background: url('grove.png') 60% center / cover; }
+#setup-choose-create::before { content: ""; grid-column: 1 / -1; min-height: 132px; margin-bottom: var(--s-6); background: url('worlds/vista-day.webp') 60% center / cover; }
 #setup-choose-create .choice-icon { grid-row: 2; align-self: center; margin-top: 0; margin-left: var(--s-7); }
 #setup-choose-create strong { grid-row: 2; margin-left: var(--s-6); font: var(--t-world); }
 #setup-choose-create > span:not([class]) { grid-column: 1 / -1; grid-row: 3; padding-inline: var(--s-7); margin-top: var(--s-2); }
@@ -122,21 +110,21 @@
 .setup-perks strong { display: block; margin-bottom: 1px; color: var(--c-text-2); font: var(--t-small); font-weight: 600; }
 
 .setup-body p.setup-done-note { overflow: hidden; padding: 0 var(--s-7) var(--s-7); border-radius: var(--r-lg); background: var(--c-surface-1); color: var(--c-text); font: var(--t-body-lg); }
-.setup-done-note::before { content: ""; display: block; height: 220px; margin: 0 calc(-1 * var(--s-7)) var(--s-7); background: url('orchard.png') center 60% / cover; }
-.setup-done-note::before { content: ""; display: block; height: 220px; margin: 0 calc(-1 * var(--s-7)) var(--s-7); background: url('orchard.png') center 60% / cover; }
+.setup-done-note::before { content: ""; display: block; height: 220px; margin: 0 calc(-1 * var(--s-7)) var(--s-7); background: url('worlds/orchard-day.webp') center 60% / cover; }
+.setup-done-note::before { content: ""; display: block; height: 220px; margin: 0 calc(-1 * var(--s-7)) var(--s-7); background: url('worlds/orchard-day.webp') center 60% / cover; }
 .setup-body p.setup-done-note[hidden] { display: none; }
 
 /* ---------- Step 1, create: a picture of the world that follows the choices ---------- */
 .setup-create-form { display: flex; flex-direction: column; }
 .setup-create-form[hidden] { display: none; }
-.world-preview { --scene: url('grove.png'); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0 var(--s-6); overflow: hidden; padding: 0 var(--s-7) var(--s-6); border-radius: var(--r-lg); background: var(--c-surface-1); }
+.world-preview { --scene: url('worlds/vista-day.webp'); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0 var(--s-6); overflow: hidden; padding: 0 var(--s-7) var(--s-6); border-radius: var(--r-lg); background: var(--c-surface-1); }
 :root[data-theme="light"] :is(.world-preview, .setup-done-note) { box-shadow: 0 0 0 1px var(--c-border); }
-.world-preview::before { content: ""; grid-column: 1 / -1; height: 112px; margin: 0 calc(-1 * var(--s-7)) var(--s-6); background: var(--scene) center 55% / cover; }
-#setup-create-form:has([value="fabric"]:checked) .world-preview { --scene: url('alpine.png'); }
-#setup-create-form:has([value="paper"]:checked) .world-preview { --scene: url('coast.png'); }
-#setup-create-form:has([value="neoforge"]:checked) .world-preview { --scene: url('canyon.png'); }
-#setup-create-form:has([value="forge"]:checked) .world-preview { --scene: url('mesa.png'); }
-.world-preview.rust-preview-card { --scene: url('rust.png'); }
+.world-preview::before { content: ""; grid-column: 1 / -1; height: 112px; margin: 0 calc(-1 * var(--s-7)) var(--s-6); background: var(--scene) center 30% / cover; }
+#setup-create-form:has([value="fabric"]:checked) .world-preview { --scene: url('worlds/autumn-day.webp'); }
+#setup-create-form:has([value="paper"]:checked) .world-preview { --scene: url('worlds/coast-day.webp'); }
+#setup-create-form:has([value="neoforge"]:checked) .world-preview { --scene: url('worlds/canyon-day.webp'); }
+#setup-create-form:has([value="forge"]:checked) .world-preview { --scene: url('worlds/redwood-day.webp'); }
+.world-preview.rust-preview-card { --scene: url('worlds/rust-day.webp'); }
 .world-preview-art { display: none; }
 .world-preview-copy { min-width: 0; }
 .world-preview-copy p.eyebrow { margin: 0 0 var(--s-1); color: var(--c-text-3); font: var(--t-small); }
@@ -241,7 +229,7 @@
 #setup-friends-slot > p:empty { display: none; }
 
 /* ---------- Step 5: the pay-off ---------- */
-#setup-ready::before { content: ""; display: block; height: 168px; margin-bottom: var(--s-7); border-radius: var(--r-lg); background: url('sunset.png') center 42% / cover; }
+#setup-ready::before { content: ""; display: block; height: 168px; margin-bottom: var(--s-7); border-radius: var(--r-lg); background: url('worlds/desert-day.webp') center 42% / cover; }
 .setup-summary { display: grid; margin: var(--s-4) 0 0; padding: 0; list-style: none; }
 .setup-summary li { position: relative; padding: var(--s-4) 0 var(--s-4) var(--s-9); border-top: 1px solid var(--c-border-subtle); color: var(--c-text-3); font: var(--t-body); }
 .setup-summary li:first-child { border-top: 0; }
@@ -311,3 +299,11 @@
   #setup-mod-layout .icon-button { width: var(--h-md); }
   .setup-body .mod-pagination { gap: var(--s-2); }
 }
+
+/* Each game type shows its project's own mark. */
+.tile-icon.loader-icon { width: 46px; height: 46px; border-radius: 11px; overflow: hidden; box-shadow: 0 0 0 1px rgb(255 255 255 / .12), 0 4px 10px -4px rgb(0 0 0 / .5); transition: transform .25s var(--ease-out); }
+.loader-icon img { display: block; width: 100%; height: 100%; }
+.option-tile:hover .loader-icon { transform: scale(1.06); }
+.option-tiles-loaders .option-tile { align-items: center; }
+.tile-tag { display: inline-block; margin: 1px 0 3px; padding: 1px 8px; border-radius: 99px; background: var(--accent); color: var(--accent-fg); font: 700 11px/17px var(--font-ui); }
+.option-tile.is-recommended:not(:has(input:checked)) { border-color: color-mix(in srgb, var(--accent) 55%, var(--c-border)); }

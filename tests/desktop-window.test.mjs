@@ -81,7 +81,7 @@ test('splash, borderless/fullscreen toggle, page tabs, appearance, minimize, clo
     assert.equal(await page.locator('.splash-word').textContent(), 'SeedHost');
     assert.equal(await page.locator('#home-panel h1').textContent(), 'Home');
     assert.equal(await page.locator('.marquee, #ticker-track, #join-help').count(), 0, 'recap and join widgets are gone');
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.accent), 'sprout', 'Sprout is the standard accent');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.accent), 'amber', 'The stage uses amber for actions');
     // Failures read as plain sentences: no internal method names or Electron IPC wrapper text.
     await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => { throw new Error('Folder picker unavailable'); }; });
     // Import opens one native file window directly; a picker failure appears cleanly without Electron's wrapper text.

@@ -156,7 +156,7 @@ test('UI hints can be switched off immediately, persist across reload and reset 
   assert.equal(await page.locator('[data-layout="grid"][title]').count(), 0, 'static titles cannot surface native hints');
   await page.locator('#sidebar-collapse').click();
   assert.equal(await page.locator('#sidebar-collapse').getAttribute('title'), null, 'dynamic titles are suppressed');
-  assert.equal(await page.locator('#sidebar-collapse').getAttribute('aria-label'), 'Expand sidebar');
+  assert.equal(await page.locator('#sidebar-collapse').getAttribute('aria-label'), 'Full top bar');
   await page.locator('#sidebar-collapse').click();
   await quit.focus();
   assert.equal(await tip.isVisible(), false);

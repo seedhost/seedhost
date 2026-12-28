@@ -84,7 +84,7 @@
     exportClientMrpack: 'Saving the client pack for friends…', addPackToLauncher: 'Adding the client pack to your launcher…', previewServerUpgrade: 'Checking mod compatibility for upgrade…',
     upgradeServer: 'Switching version: backup, mods, then a test start… this can take a few minutes.', listUpgradeVersions: 'Loading Minecraft versions…',
     previewOptimize: 'Checking this PC and the server…', optimizeServer: 'Optimizing: backup, measure, tune, test start… this can take a few minutes.', undoOptimize: 'Undoing Optimize…',
-    renameServer: 'Renaming the server…', setServerIcon: 'Saving server photo…', setWindowTheme: 'Updating theme…', setBedrock: 'Changing Bedrock players…', setServerExtra: 'Changing mods…', leaveGroup: 'Leaving the group…',
+    renameSnapshot: 'Renaming the backup…', renameServer: 'Renaming the server…', setServerIcon: 'Saving server photo…', setWindowTheme: 'Updating theme…', setBedrock: 'Changing Bedrock players…', setServerExtra: 'Changing mods…', leaveGroup: 'Leaving the group…',
     resetWorld: 'Backing up and resetting the world…', 'resetWorld: backing up the world': 'Saving a backup before resetting the world…', 'resetWorld: removing old world': 'Replacing the world map…',
     setGroupMembersCanReset: 'Saving group world-reset setting…',
     moveServerFiles: 'Moving this server’s files and backups…',
@@ -343,7 +343,7 @@
     });
   }
   $('setup-custom-java-args').addEventListener('input', () => { setupCustomJavaDirty = true; $('setup-custom-java-args').removeAttribute('aria-invalid'); });
-  const defaultSetup = () => ({ step: 'server', dismissed: false, completed: false, skipped: [], draft: { name: DEFAULT_SERVER_NAME, loader: 'vanilla', gameVersion: '', memoryMiB: 2048 } });
+  const defaultSetup = () => ({ step: 'server', dismissed: false, completed: false, skipped: [], draft: { name: DEFAULT_SERVER_NAME, loader: 'fabric', gameVersion: '', memoryMiB: 2048 } });
   const setupPrepared = () => Boolean(setupServer()?.profile?.executable && setupServer().profile.args?.length && !setupServer().modInstallError);
   const formatMemory = (mib) => mib % 1024 === 0 ? `${mib / 1024} GB` : `${(mib / 1024).toFixed(1)} GB`;
   const formatBytes = (bytes) => bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GB` : bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -515,7 +515,7 @@
     if ($('setup-ready-list').dataset.signature === signature) return;
     $('setup-ready-list').dataset.signature = signature;
     $('setup-ready-list').replaceChildren(...rows.map(([done, text]) => { const item = element('li', done ? 'is-done' : '', text); return item; }));
-    $('setup-ready-copy').textContent = setupProgress()?.completed && optional.every(check => check === 'complete' || check === 'skipped') ? 'Setup is complete. You can reopen this guide any time from the sidebar.' : server?.game === 'rust' ? 'Send or accept a friend request, or skip Friends, to finish the guide.' : 'Finish your server and memory, then send or accept a friend request, or skip Friends.';
+    $('setup-ready-copy').textContent = setupProgress()?.completed && optional.every(check => check === 'complete' || check === 'skipped') ? 'Setup is complete. You can reopen this guide any time from the top bar.' : server?.game === 'rust' ? 'Send or accept a friend request, or skip Friends, to finish the guide.' : 'Finish your server and memory, then send or accept a friend request, or skip Friends.';
   }
   function renderSetup() {
     const blocked = !bridgeReady || isBusy();
@@ -542,7 +542,6 @@
     const stepIndex = guideSteps().indexOf(step), stepNote = { address: ' · Recommended', friends: ' · Optional' }[step] ?? '';
     $('setup-position').textContent = `Step ${stepIndex + 1} of ${guideSteps().length}${stepNote}`;
     // The sprout beside the steps grows with them: 0 (seed) … 4 (full grown). guide.css maps a stage to its frame.
-    $('setup-dialog').dataset.growth = String(Math.round(4 * stepIndex / (guideSteps().length - 1)));
     const choosingWorld = step === 'server' && !server;
     const titles = { choose: state?.servers?.length ? 'Add a server' : 'Welcome to SeedHost', create: 'Create a new world', modpack: 'Install a modpack', rust: 'Create a Rust server' };
     const stepTitles = { server: 'Your server is ready', address: 'Public address', runtime: 'Memory', friends: 'Multi-host group', ready: 'Start and play' };
@@ -591,7 +590,7 @@
     renderSetupMods(blocked, server);
     renderSetupModpack(blocked, server);
     $('setup-status').textContent = blocked ? busyLabels[pendingMethod || state?.busy] || 'Saving…'
-      : choosingWorld ? 'You can reopen setup from the sidebar.' : 'Progress is saved automatically.';
+      : choosingWorld ? 'You can reopen setup from the top bar.' : 'Progress is saved automatically.';
     // Ready stage.
     $('setup-ready-title').textContent = setupProgress()?.completed && setupChecks().ready === 'complete' ? 'You’re all set' : 'Almost there';
     renderReadySummary();
@@ -1779,15 +1778,18 @@
       if (!Array.isArray(result) || result.some(item => typeof item.id !== 'string' || typeof item.current !== 'boolean' || !Number.isSafeInteger(item.fileCount) || !Number.isSafeInteger(item.bytes))) throw new Error('Invalid snapshot history.');
       snapshots = result;
       reconcileKeyed($('snapshot-list'), result.map((snapshot, idx) => {
-        const title = snapshot.current ? 'Latest backup' : `Backup ${result.length - idx}`;
+        const dated = snapshot.current ? 'Latest backup' : `Backup ${result.length - idx}`, title = snapshot.note || dated;
         return {
           key: snapshot.id,
-          sig: JSON.stringify([snapshot.id, title, snapshot.current, snapshot.bytes, snapshot.fileCount, Boolean(snapshot.pinned), Boolean(snapshot.manual), Boolean(snapshot.live), snapshot.savedAt ?? null, snapshot.deleteBlock ?? null]),
+          sig: JSON.stringify([snapshot.id, title, dated, snapshot.current, snapshot.bytes, snapshot.fileCount, Boolean(snapshot.pinned), Boolean(snapshot.manual), Boolean(snapshot.live), snapshot.savedAt ?? null, snapshot.deleteBlock ?? null]),
           build: () => {
             const item = element('li', 'snapshot-item' + (snapshot.pinned ? ' is-pinned' : ''));
             const content = element('div');
             const titleRow = element('div', 'snapshot-title-row');
-            titleRow.append(element('strong', 'snapshot-title', title));
+            const name = element('button', 'snapshot-title', title); name.type = 'button'; name.dataset.renameSnapshot = snapshot.id; name.dataset.name = snapshot.note || ''; name.dataset.placeholder = dated;
+            name.dataset.hint = 'Click to rename'; name.setAttribute('aria-label', `Rename ${title}`);
+            titleRow.append(name);
+            if (snapshot.note && snapshot.current) titleRow.append(element('span', 'badge snapshot-badge', 'Latest'));
             if (snapshot.pinned) titleRow.append(element('span', 'badge is-running snapshot-badge', 'Pinned'));
             if (snapshot.live) titleRow.append(element('span', 'badge snapshot-badge', 'While running'));
             if (snapshot.manual) titleRow.append(element('span', 'badge snapshot-badge', 'Manual'));
@@ -1881,7 +1883,35 @@
     for (const item of $('snapshot-list').querySelectorAll('li')) closeDeleteConfirm(item, false);
     await loadSnapshots(false);
   }
+  // Click a backup's name to change it: Enter or clicking away saves, Escape keeps the old one, empty goes back to the standard name.
+  function renameBackup(button) {
+    const id = state?.server?.id, snapshotId = button.dataset.renameSnapshot, before = button.dataset.name;
+    if (!id || !bridgeReady || button.disabled) return;
+    const previousTitle = button.textContent;
+    const input = element('input', 'snapshot-rename'); input.type = 'text'; input.maxLength = 80; input.value = before || button.textContent; input.placeholder = button.dataset.placeholder; input.setAttribute('aria-label', 'Backup name');
+    let done = false;
+    const finish = async (save, focus) => {
+      if (done) return; done = true;
+      const name = input.value.replace(/\s+/g, ' ').trim(), changed = save && input.isConnected && state?.server?.id === id && name !== before && !(name === button.dataset.placeholder && !before);
+      if (changed) { button.textContent = name || button.dataset.placeholder; button.dataset.name = name; button.setAttribute('aria-label', `Rename ${button.textContent}`); }
+      input.replaceWith(button); if (focus) button.focus();
+      if (!changed) return;
+      button.disabled = true;
+      try { await window.seedhost.call('renameSnapshot', { id, snapshotId, name }); }
+      catch (error) {
+        button.dataset.name = before; button.textContent = previousTitle;
+        button.setAttribute('aria-label', `Rename ${previousTitle}`);
+        if (state?.server?.id === id) showError(`Couldn’t rename the backup: ${errorMessage(error)}`);
+      } finally { button.disabled = false; }
+      if (state?.server?.id === id) await loadSnapshots(false);
+    };
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); void finish(true, true); } else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); void finish(false, true); } });
+    input.addEventListener('blur', () => void finish(true, false));
+    button.replaceWith(input); input.focus(); input.select();
+  }
   $('snapshot-list').addEventListener('click', async event => {
+    const nameBtn = event.target.closest('button[data-rename-snapshot]');
+    if (nameBtn) { renameBackup(nameBtn); return; }
     const deleteBtn = event.target.closest('button[data-delete-snapshot]');
     if (deleteBtn) { if (!deleteBtn.disabled && deleteBtn.getAttribute('aria-disabled') !== 'true') openDeleteConfirm(deleteBtn); return; }
     const confirmBtn = event.target.closest('button[data-confirm-delete]');
@@ -2416,6 +2446,19 @@
     if ($('add-to-launcher')) {
       const canAdd = bridgeReady && !isBusy() && Boolean(server) && !server.modsError && !isPlugins && (mods.client.length > 0 || mods.server.length > 0);
       $('add-to-launcher').disabled = !canAdd;
+      const offer = $('setup-launcher');
+      if (offer) {
+        offer.hidden = !server || isPlugins || server.game === 'rust' || Boolean(server.modsError) || !mods.client.length;
+        $('setup-add-to-launcher').disabled = !canAdd;
+      }
+      const status = $('pack-sync-status');
+      if (status) {
+        const packs = server?.launcherPacks ?? [];
+        status.hidden = !packs.length;
+        status.classList.toggle('is-warning', packs.some(pack => pack.problem));
+        const summary = packs.map(pack => `${pack.launcherName}: ${pack.problem || (pack.waiting ? 'Waiting for import' : 'Auto-sync on')}`).join(' · ');
+        if (status.textContent !== summary) status.textContent = summary;
+      }
       $('add-to-launcher').dataset.hint = isPlugins ? 'Players join this server with their normal game, so there is no pack to add.' : 'Puts this world’s mods into Modrinth App, Prism, CurseForge or the Minecraft Launcher as a new instance.';
     }
     const query = $('installed-mod-query').value.trim().toLocaleLowerCase();
@@ -2466,7 +2509,11 @@
 
   // Catalogue reads do not claim the mutation lock or call getState. A request token
   // prevents a slow response for an old server/target/query replacing newer results.
-  const MOD_PAGE_SIZE = 20;
+  // A full page fills 1, 2, 3 or 4 columns, including the widest catalogue.
+  const MOD_PAGE_SIZE = 24;
+  const installQueue = [];
+  let drainingInstalls = false;
+  const canQueue = () => modsEditable() || (drainingInstalls && pendingMethod === 'installMod' && bridgeReady && isStopped() && !state?.server?.modsError && !state?.server?.modInstallError && installQueue[0]?.serverId === state?.server?.id);
   let modTargetDirty = false;
   let modContext = null;
   let modRequest = 0;
@@ -2528,16 +2575,31 @@
     $('search-mods').textContent = modLoading ? 'Searching…' : 'Search';
     $('mod-results').setAttribute('aria-busy', String(modLoading));
     $('mod-search-status').textContent = (state?.server?.modsError ? `${extCap} browsing is blocked while metadata is unavailable.` : !targetReady() ? `Save compatibility to browse ${extWord}.` : modTargetDirty ? 'Save compatibility before searching or installing.' : modLoading ? `Loading compatible ${extWord} from Modrinth…` : modNotice || (modLoaded ? modHits.length ? `${modQuery ? `Results for “${modQuery}”` : `${extCap} on Modrinth`} · ${sortLabel('mod-sort')}${filterNote(modFilters)} · ${modTotal.toLocaleString()} compatible projects.${isPlugins ? ' Plugins go on the server.' : ' Install asks whether each mod goes on the server or in the client pack.'}` : `No compatible ${extWord} found. Try a different search or compatibility target.` : `Open ${extCap} to browse compatible ${extWord}.`)) + sortScopeNote(modSort);
-    const signature = JSON.stringify([modHits, state?.server?.mods, modChoosing?.id ?? null, isPlugins]);
+    const pending = installQueue.filter(job => job.serverId === state?.server?.id);
+    const queue = $('install-queue');
+    const queueKey = JSON.stringify(pending);
+    if (queue && queue.dataset.key !== queueKey) {
+      queue.dataset.key = queueKey;
+      queue.hidden = !pending.length;
+      queue.replaceChildren();
+      if (pending.length) queue.append(element('span', '', `Installing ${pending[0].title}${pending.length > 1 ? ` · ${pending.length - 1} queued` : '…'}`));
+      if (pending.length > 1) {
+        const clear = element('button', 'text-button', 'Clear queue'); clear.type = 'button';
+        clear.addEventListener('click', () => { installQueue.splice(1); renderModBrowser(); });
+        queue.append(clear);
+      }
+    }
+    const signature = JSON.stringify([modHits, state?.server?.mods, modChoosing?.id ?? null, isPlugins, queueKey]);
     let chooser = null;
     if (signature !== renderedCatalogue) {
       renderedCatalogue = signature;
       reconcileKeyed($('mod-results'), modHits.map((hit) => {
         const installed = projectInstalled(hit);
-        const choosing = modChoosing?.id === hit.projectId && !installed;
+        const position = pending.findIndex(job => job.projectId === hit.projectId);
+        const choosing = modChoosing?.id === hit.projectId && !installed && position < 0;
         return {
           key: hit.projectId,
-          sig: JSON.stringify([hit, installed, choosing, choosing ? modChoosing.value : null, isPlugins]),
+          sig: JSON.stringify([hit, position, installed, choosing, choosing ? modChoosing.value : null, isPlugins]),
           build: (prev) => {
             const item = element('li', 'mod-project');
             item.dataset.projectId = hit.projectId;
@@ -2565,7 +2627,7 @@
             page.setAttribute('aria-label', `View ${hit.title} on Modrinth`);
             // Provenance on either side is not proof that every side/dependency is
             // present. Reuse the installer to review and safely repair partial installs.
-            const installLabel = installed ? 'Repair / check' : 'Install';
+            const installLabel = position === 0 ? 'Installing…' : position > 0 ? 'Queued' : installed ? 'Repair / check' : 'Install';
             const install = element('button', 'button button-small', installLabel);
             install.type = 'button'; install.dataset.install = hit.projectId;
             install.setAttribute('aria-label', `${installLabel} ${hit.title}`);
@@ -2584,9 +2646,9 @@
         };
       }));
     }
-    for (const button of $('mod-results').querySelectorAll('.mod-placement-confirm')) button.disabled = !modsEditable() || modTargetDirty || modLoading;
+    for (const button of $('mod-results').querySelectorAll('.mod-placement-confirm')) button.disabled = !canQueue() || modTargetDirty || modLoading;
     for (const button of $('mod-results').querySelectorAll('button[data-install]')) {
-      button.disabled = !modsEditable() || modTargetDirty || modLoading;
+      button.disabled = !canQueue() || modTargetDirty || modLoading || pending.some(job => job.projectId === button.dataset.install);
     }
     for (const button of $('mod-results').querySelectorAll('button[data-slug]')) button.disabled = !bridgeReady || Boolean(state?.server?.modsError);
     $('mod-previous').disabled = !searchable || modLoading || !modLoaded || modOffset === 0;
@@ -2596,12 +2658,37 @@
     syncBridges();
     chooser?.focusChoice();
   }
-  async function installChosen(projectId, value) {
-    if (!modsEditable() || modTargetDirty || modLoading) return;
+  // Keep mutations serial (shared dependencies and rollback snapshots), not the user's choices.
+  function installChosen(projectId, value) {
+    if (!canQueue() || modTargetDirty || modLoading || installQueue.some(job => job.projectId === projectId)) return;
     modChoosing = null;
-    await runAction('installMod', { projectId, targets: modPicker.targetsFor(value) });
-    // Installation is confirmed only by the read-back's provenance, never by a successful invoke.
-    renderModBrowser(); focusModInstall(projectId);
+    installQueue.push({ projectId, serverId: state.server.id, context: modContext,
+      title: modHits.find(hit => hit.projectId === projectId)?.title || projectId,
+      targets: value ? modPicker.targetsFor(value) : null });
+    renderModBrowser();
+    if (!drainingInstalls) void drainInstalls();
+  }
+  async function drainInstalls() {
+    drainingInstalls = true;
+    const failures = [];
+    try {
+      while (installQueue.length) {
+        const job = installQueue[0];
+        if (!modsEditable() || job.serverId !== state?.server?.id || job.context !== modContext || state.server.modInstallError) {
+          failures.push('Queue stopped because the world or its compatibility changed.'); break;
+        }
+        // Only the normal state read-back (provenance on each side) marks a project installed.
+        const payload = { serverId: job.serverId, projectId: job.projectId, ...(job.targets ? { targets: job.targets } : {}) };
+        const ok = await runAction('installMod', payload, null, reason => failures.push(`${job.title}: ${reason}`));
+        if (!ok && !failures.length) failures.push(`${job.title} was not confirmed.`);
+        installQueue.shift();
+      }
+    } finally {
+      installQueue.length = 0;
+      drainingInstalls = false;
+      renderModBrowser();
+      if (failures.length) showError(failures.join(' · '));
+    }
   }
 
   async function searchMods(offset = 0, query = $('mod-query').value.trim(), sort = $('mod-sort').value) {
@@ -2675,10 +2762,7 @@
         if (!modChoosing) focusModInstall(projectId);
         return;
       }
-      await runAction('installMod', { projectId });
-      // Installation is confirmed only by the read-back's provenance, never by a
-      // successful invoke (the user may have cancelled the native confirmation).
-      renderModBrowser();
+      installChosen(projectId);
     }
   });
 
@@ -3680,6 +3764,26 @@
   }
 
   /** `onResult` gets the answer at once, for work that is finished whether or not the world can be read again. */
+  // Adding a mod plays its block into the chest of the side it really landed on, read back from the app. A new
+  // version of a mod that was already there is not an arrival.
+  const MODS_ARRIVE = new Set(['installMod', 'addMods', 'setServerExtra']);
+  const modSides = () => Object.fromEntries(['server', 'client'].map(side => [side, [...(state?.server?.mods?.[side] || [])]]));
+  function showModsArrive(method, payload, before) {
+    const now = modSides(), added = {}, key = mod => mod.source?.projectId || mod.name;
+    const plain = name => name.replace(/\.jar$/i, '').replace(/[-_+ ]v?\d.*$/, '').replace(/[-_](fabric|forge|neoforge|quilt|paper|bukkit|spigot)$/i, '').replace(/[-_]+/g, ' ');
+    for (const side of ['server', 'client']) {
+      const known = new Set(before[side].map(key));
+      added[side] = now[side].filter(mod => !known.has(key(mod))).sort((a, b) => (b.source?.projectId === payload?.projectId) - (a.source?.projectId === payload?.projectId)).map(mod => plain(mod.name));
+    }
+    const first = added.server[0] ?? added.client[0];
+    if (!first) return;
+    const card = payload?.projectId ? [...$('mod-results').children].find(node => node.dataset.projectId === payload.projectId) : null;
+    const from = card?.querySelector('.mod-icon') ?? (method === 'addMods' ? $(`add-${payload?.kind}-mods`) : null);
+    const title = method === 'installMod' ? modHits.find(hit => hit.projectId === payload?.projectId)?.title ?? installQueue[0]?.title ?? first
+      : method === 'setServerExtra' ? (payload.extra === 'voice' ? 'Voice chat' : 'Far terrain') : first;
+    void window.seedModDrop?.play({ title, picture: card?.querySelector('.mod-icon img')?.src ?? null, from, added, totals: { server: now.server.length, client: now.client.length } })?.catch?.(() => undefined);
+  }
+
   async function runAction(method, payload, onVerified, onFailure, onResult) {
     const actionToasts = {
       startServer: 'Server started', stopServer: 'Server stopped and saved', createSnapshot: 'Backup saved',
@@ -3692,10 +3796,11 @@
     if (!bridgeReady || pendingMethod || (state?.busy && !responding)) return false;
     const actionServerId = state?.server?.id;
     const notifyFailure = window.seedNotifications?.captureFailure();
+    const modsBefore = MODS_ARRIVE.has(method) ? modSides() : null;
     pendingMethod = method;
     // Every Start begins with an empty console (the app clears its copy too; files on disk are kept).
     if ((method === 'startServer' || method === 'startGroup') && actionServerId) window.seedDashboard?.clearLogs?.(actionServerId);
-    const finishLoading = window.seedLoading?.begin(busyLabels[method] || 'Working…');
+    const finishLoading = method === 'installMod' ? null : window.seedLoading?.begin(busyLabels[method] || 'Working…');
     $('error-banner').hidden = true;
     render();
     try {
@@ -3707,6 +3812,7 @@
       // Native dialog cancellation is null, not a successful mutation.
       if (!verified || result === null) return false;
       if (onVerified) await onVerified(result);
+      if (modsBefore && actionServerId === state?.server?.id) showModsArrive(method, payload, modsBefore);
       if (state?.relay) void refreshFriends();
       // One cue per verified action, from the central table in sounds.js; the toast stays silent so it is not doubled.
       window.seedSounds?.action(method);
@@ -3939,6 +4045,9 @@
     return runAction('exportClientPack');
   });
   window.seedLaunchers?.bind({ runAction });
+  $('setup-add-to-launcher')?.addEventListener('click', () => {
+    if (!$('setup-launcher').hidden && !isBusy()) void window.seedLaunchers?.open();
+  });
   // Free up space scans first and shows what can be cleared; nothing is deleted until its own button is pressed.
   $('clean-up').addEventListener('click', () => {
     if ($('clean-up').disabled || !storagePanels) return;
@@ -4480,6 +4589,8 @@
         if (typeof window.seedhost?.call !== 'function') throw new Error('The SeedHost desktop bridge is unavailable. Open this window from the desktop app.');
         const next = await window.seedhost.call('getState');
         if (!next || typeof next !== 'object' || !next.settings || !Array.isArray(next.peers) || !Array.isArray(next.logs)) throw new Error('The app returned an invalid state.');
+        // A settings save runs in the background: it locks nothing, and whatever is pressed next waits for it in the app.
+        if (next.busy === 'saveServerSettings') next.busy = null;
         state = next;
         window.seedNotifications?.servers(state);
         window.dispatchEvent(new CustomEvent('seedhost-state-read', { detail: state }));

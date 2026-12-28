@@ -1,4 +1,4 @@
-// REVIEW-ONLY: the real SeedHost interface with sample worlds and a pretend Start/Stop. No server, file, account or network is touched.
+// REVIEW-ONLY: the real SeedHost interface with sample worlds and a pretend Start/Stop. No server, file or account is touched.
 const { contextBridge } = require('electron');
 const api = {}, expose = contextBridge.exposeInMainWorld.bind(contextBridge);
 contextBridge.exposeInMainWorld = (name, value) => { api[name] = value; };
@@ -11,11 +11,13 @@ const f = api.dashboardFixture, HOUR = 3600e3, copy = v => JSON.parse(JSON.strin
     dashboard[id] = { ...copy(dashboard.bravo), serverId: id };
     state.servers.push({ ...copy(second), id, name });
   };
-  add('orchard', 'Red Arch', 'paper'); add('lantern', 'Blossom Keep', 'fabric');
+  // Ten worlds: how Home and the Worlds menu look for someone who really collects them.
+  for (const [id, name, loader] of [['redarch', 'Red Arch', 'paper'], ['blossom', 'Blossom Keep', 'fabric'], ['skyblock', 'Skyblock Saturdays', 'paper'], ['hardcore', 'Hardcore Season 3', 'fabric'],
+    ['creative', 'Creative Plots', 'vanilla'], ['pixel', 'Pixelmon Adventures', 'neoforge'], ['family', 'Family Server', 'vanilla'], ['modded', 'All The Mods Night', 'forge']]) add(id, name, loader);
   for (const id of Object.keys(serverMap)) { serverMap[id].bedrock = { supported: true, enabled: false }; dashboard[id].logs = []; }
   serverMap.alpha.mods = { server: [{ name: 'lithium-fabric-0.13.0.jar', size: 712000 }, { name: 'fabric-api-0.102.0.jar', size: 2100000 }], client: [{ name: 'sodium-fabric-0.6.0.jar', size: 1200000 }] };
   first.publicJoinAddress = { ...first.publicJoinAddress, address: 'mossy-hollow.joinmc.link' };
-  state.server = serverMap.alpha; state.version = '1.2.0'; state.settings = { ...state.settings };
+  state.server = serverMap.alpha; state.version = require('../package.json').version; state.settings = { ...state.settings };
   f.set({ serverMap, dashboard, state });
   f.set({ accountStatus: { configured: true, signedIn: true, online: true, username: 'angel', detail: 'Signed in' },
     accountFriends: [{ username: 'envo_sloth', since: 1720000000000 }, { username: 'bob_builder', since: 1720000000000 }, { username: 'israe', since: 1720000000000 }],
@@ -29,13 +31,8 @@ function edit(run) { const s = f.read(), id = s.state.server.id; run(s, id, s.da
 const phase = (name, alive) => edit((s, id, d) => { s.state.server.state = name; s.state.server.processAlive = alive; d.state = name; });
 const log = line => edit((s, id, d) => { const text = `[${new Date().toTimeString().slice(0, 8)}] [Server thread/INFO]: ${line}`; d.logs = [...(d.logs ?? []), text]; s.state.logs = [...(s.state.logs ?? []), text]; });
 const players = names => edit((s, id, d) => { d.players = { online: names.length, max: 20, sample: names.map((name, i) => ({ name, id: String(i + 1) })), error: null }; });
-const HITS = [
-  { projectId: 'AANobbMI', slug: 'sodium', title: 'Sodium', author: 'jellysquid3', description: 'A modern rendering engine for Minecraft which greatly improves performance', downloads: 60000000, iconUrl: null, placement: ['client'], sides: ['client'], clientSide: 'required', serverSide: 'unsupported' },
-  { projectId: 'gvQqBUqZ', slug: 'lithium', title: 'Lithium', author: 'jellysquid3', description: 'No-compromises game logic optimization mod', downloads: 40000000, iconUrl: null, placement: ['server'], sides: ['server', 'client'], clientSide: 'optional', serverSide: 'optional' },
-  { projectId: 'P7dR8mSH', slug: 'fabric-api', title: 'Fabric API', author: 'modmuss50', description: 'Lightweight and modular API providing common hooks', downloads: 90000000, iconUrl: null, placement: ['server', 'client'], sides: ['server', 'client'], clientSide: 'required', serverSide: 'required' },
-  { projectId: 'fALzjamp', slug: 'chunky', title: 'Chunky', author: 'pop4959', description: 'Pre-generates chunks, quickly and efficiently', downloads: 9000000, iconUrl: null, placement: ['server'], sides: ['server'], clientSide: 'unsupported', serverSide: 'required' },
-];
-const search = payload => { const q = String(payload?.query ?? '').toLowerCase(), hits = HITS.filter(h => (h.title + ' ' + h.description).toLowerCase().includes(q)); return { hits, total: hits.length, sort: payload?.sort || 'downloads', sortScope: 'catalogue' }; };
+const HITS = require('./look-review-mods.json'); // Real Modrinth results, saved once; only their pictures load from cdn.modrinth.com.
+const search = payload => { const q = String(payload?.query ?? '').toLowerCase(), hits = HITS.filter(h => (h.title + ' ' + h.description).toLowerCase().includes(q)); const offset = payload?.offset ?? 0; return { hits: hits.slice(offset, offset + 24), total: hits.length, sort: payload?.sort || 'downloads', sortScope: 'catalogue' }; };
 const RESPONSES = {
   searchMods: search, searchSetupMods: search,
   listMinecraftVersions: () => ['1.21.1', '1.20.1', '1.19.4'].map(id => ({ id })), listServerVersions: () => ({ latest: '1.21.1', versions: [{ id: '1.21.1' }, { id: '1.20.1' }] }),
@@ -51,6 +48,12 @@ const RESPONSES = {
   },
 };
 async function call(method, payload) {
+  if (method === 'installMod') {
+    const hit = HITS.find(h => h.projectId === payload.projectId), places = payload.targets ?? hit.placement;
+    await new Promise(done => setTimeout(done, 900));
+    edit(s => { for (const side of places) { const list = s.state.server.mods[side] ??= []; if (!list.some(m => m.source?.projectId === hit.projectId)) list.push({ name: `${hit.slug}-1.0.0.jar`, size: 900000, source: { projectId: hit.projectId, title: hit.title, iconUrl: hit.iconUrl } }); } });
+    return { installed: true };
+  }
   if (method === 'startServer') {
     timers.forEach(clearTimeout); timers = []; await api.seedhost.call(method, payload); phase('starting', true); log('Starting minecraft server version 1.21.1');
     later(900, () => log('Loading properties')); later(1900, () => log('Preparing level "world"')); later(2900, () => log('Preparing spawn area: 64%'));

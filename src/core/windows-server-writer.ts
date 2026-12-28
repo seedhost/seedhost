@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { lstat } from 'node:fs/promises';
 
@@ -11,7 +11,7 @@ import { lstat } from 'node:fs/promises';
 // CreateFile is authoritative: File.Exists hides access errors/follows links.
 // Rollback restores only the original handle into a vacant target name.
 // Keep commentary outside the encoded script to fit Windows command limits.
-const script = String.raw`
+const code = String.raw`
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 try {
@@ -159,11 +159,25 @@ public static class Writer {
  }
 }
 '@
-$p=([Console]::In.ReadToEnd() | ConvertFrom-Json)
+`;
+// One request on closed stdin, then exit.
+const script = code + String.raw`$p=([Console]::In.ReadToEnd() | ConvertFrom-Json)
 if ($p.journal) { [Writer]::Recover([string]$p.journal,[string[]]$p.identities) }
 else { [Writer]::Save([string]$p.file,[string]$p.hash,[Convert]::FromBase64String([string]$p.data),[string]$p.backup,[string]$p.stage,[string[]]$p.identities) }
 [Console]::Out.WriteLine('{"ok":true}')
 } catch { [Console]::Out.WriteLine((@{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress));exit 1 }
+`;
+// Many requests, one JSON line each, until stdin closes.
+const loop = code + String.raw`[Console]::Out.WriteLine('{"ok":true}')
+} catch { [Console]::Out.WriteLine((@{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress));exit 1 }
+while ($null -ne ($line=[Console]::In.ReadLine())) {
+try {
+$p=($line | ConvertFrom-Json)
+if ($p.journal) { [Writer]::Recover([string]$p.journal,[string[]]$p.identities) }
+elseif ($p.file) { [Writer]::Save([string]$p.file,[string]$p.hash,[Convert]::FromBase64String([string]$p.data),[string]$p.backup,[string]$p.stage,[string[]]$p.identities) }
+[Console]::Out.WriteLine('{"ok":true}')
+} catch { [Console]::Out.WriteLine((@{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress)) }
+}
 `;
 
 export async function windowsServerWrite(file: string, text: string, hash: string, backup: string, stage: string): Promise<void> {
@@ -172,13 +186,16 @@ export async function windowsServerWrite(file: string, text: string, hash: strin
 export async function windowsServerRecover(journal: string): Promise<void> {
   return nativeOperation(journal, { journal }, false);
 }
-async function nativeOperation(file: string, payload: Record<string, unknown>, includeFile: boolean): Promise<void> {
-  if (process.platform !== 'win32') throw new Error('Safe server save unavailable on this platform');
+function powershell(): string {
   const sysRoot = process.env.SystemRoot || 'C:\\Windows';
   if (!/^[A-Za-z]:\\/.test(sysRoot) || sysRoot.startsWith('\\\\') || sysRoot.split(/[\\/]/).includes('..')) {
     throw new Error('SystemRoot must be an absolute local drive path');
   }
-  const executable = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+async function nativeOperation(file: string, payload: Record<string, unknown>, includeFile: boolean): Promise<void> {
+  if (process.platform !== 'win32') throw new Error('Safe server save unavailable on this platform');
+  const executable = powershell();
   const ancestors: string[] = [];
   let current = path.parse(file).root;
   ancestors.push(current);
@@ -191,6 +208,7 @@ async function nativeOperation(file: string, payload: Record<string, unknown>, i
     if (stat.isSymbolicLink()) throw new Error('Links/junctions refused before native save');
     identities.push(stat.dev.toString() + ':' + stat.ino.toString());
   }
+  if (warm()) return exchange({ ...payload, identities });
   await new Promise<void>((resolve, reject) => {
     const child = execFile(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script.replace(/^[ \t]+/gm, ''), 'utf16le').toString('base64')],
       { shell: false, windowsHide: true, timeout: 30_000, maxBuffer: 64 * 1024, encoding: 'utf8' }, (error, stdout) => {
@@ -202,4 +220,88 @@ async function nativeOperation(file: string, payload: Record<string, unknown>, i
     child.stdin?.on('error', () => {});
     child.stdin?.end(JSON.stringify({ ...payload, identities }).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
   });
+}
+
+/**
+ * Starting PowerShell and compiling the code above takes over a second. While a world's settings can be edited, one
+ * helper stays ready and answers each save in milliseconds, running exactly the same code. It holds no file or folder
+ * between requests, ends when this app does (its input closes), and closes itself when nobody saves for a while.
+ * Until it is ready, or if it ever fails to start, saves start their own helper as before.
+ */
+interface Helper { child: ChildProcess; executable: string; ready: boolean; waiting: ((line: string | null, detail?: string) => void) | null; output: string; idle: NodeJS.Timeout | undefined }
+const IDLE_MS = 10 * 60_000, REQUEST_MS = 30_000;
+let helper: Helper | null = null;
+let queue: Promise<unknown> = Promise.resolve();
+const warm = () => Boolean(helper?.ready && helper.executable === powershell());
+
+/** Keep Node alive only while an answer is outstanding. */
+function hold(open: Helper, wanted: boolean): void {
+  for (const part of [open.child, open.child.stdin, open.child.stdout, open.child.stderr] as Array<{ ref?: () => void; unref?: () => void } | null>) { if (wanted) part?.ref?.(); else part?.unref?.(); }
+}
+function rest(open: Helper): void {
+  clearTimeout(open.idle);
+  open.idle = setTimeout(() => closeWindowsServerWriter(), IDLE_MS);
+  open.idle.unref();
+  hold(open, false);
+}
+export function closeWindowsServerWriter(): void {
+  const open = helper;
+  helper = null;
+  if (open) { clearTimeout(open.idle); open.child.stdin!.end(); }
+}
+
+/** Have the helper ready before the first save. Never fails, and never waits. */
+export function warmWindowsServerWriter(): void {
+  if (process.platform !== 'win32') return;
+  if (helper) { rest(helper); return; }
+  try {
+    const executable = powershell();
+    const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(loop.replace(/^[ \t]+/gm, ''), 'utf16le').toString('base64')],
+      { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], cwd: path.dirname(executable) });
+    const opened: Helper = { child, executable, ready: false, waiting: null, output: '', idle: undefined };
+    let errors = '';
+    const gone = (detail: string) => { clearTimeout(opened.idle); if (helper === opened) helper = null; const waiting = opened.waiting; opened.waiting = null; waiting?.(null, detail); };
+    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      opened.output += chunk;
+      if (opened.output.length > 64 * 1024) { child.kill(); return; }
+      const end = opened.output.indexOf('\n');
+      if (end < 0) return;
+      const line = opened.output.slice(0, end).trim(), waiting = opened.waiting;
+      opened.output = opened.output.slice(end + 1); opened.waiting = null;
+      if (waiting) waiting(line); else opened.ready = line === '{"ok":true}';
+    });
+    child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { errors = (errors + chunk).slice(0, 240); });
+    child.stdin!.on('error', () => undefined);
+    child.once('error', (error) => gone(error.message));
+    child.once('exit', (code) => gone(errors || `It closed (${code}).`));
+    helper = opened;
+    rest(opened);
+  } catch { /* The save itself reports it. */ }
+}
+
+/** One request at a time: answers come back in order on one pipe. A helper that dies mid-save leaves its journal, which the next read recovers. */
+function exchange(payload: Record<string, unknown>): Promise<void> {
+  const open = helper!;
+  const run = queue.then(async () => {
+    clearTimeout(open.idle);
+    hold(open, true);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const [line, detail] = await new Promise<[string | null, string | undefined]>((resolve) => {
+        if (open.child.exitCode !== null || open.child.signalCode !== null) { resolve([null, 'It closed.']); return; }
+        open.waiting = (answer, why) => resolve([answer, why]);
+        timer = setTimeout(() => { open.child.kill(); }, REQUEST_MS);
+        open.child.stdin!.write(JSON.stringify(payload).replace(/[\u007f-\uffff]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')) + '\n');
+      });
+      let result: { ok?: boolean; error?: string };
+      try { result = JSON.parse(line ?? ''); }
+      catch { if (line !== null) open.child.kill(); throw new Error('Safe save helper failed; refresh the file before retrying. ' + (detail || '').slice(0, 240)); }
+      if (result?.ok !== true) throw new Error(String(result?.error || 'Safe save helper refused').slice(0, 500));
+    } finally {
+      clearTimeout(timer);
+      if (helper === open) rest(open); else hold(open, false);
+    }
+  });
+  queue = run.catch(() => undefined);
+  return run;
 }

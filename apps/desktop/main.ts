@@ -40,6 +40,7 @@ import { AddressHealthMonitor, OldAddressChoices, addressHealthView, deletedOwnS
 import { GroupSharedAddress, sharedJoinRecord, type SharedAddressStatus } from '../../src/core/group-address.js';
 import { closeWindowsProbe } from '../../src/core/windows-probe.js';
 import type { LauncherId } from '../../src/core/launchers.js';
+import { warmWindowsServerWriter } from '../../src/core/windows-server-writer.js';
 import { inspectMrpack } from '../../src/core/mrpack.js';
 import { resolveImportTarget } from '../../src/core/server-zip.js';
 import { PlayerHeadCache } from '../../src/core/player-heads.js';
@@ -602,6 +603,13 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       },chooseServerPort:async(id,occupied)=>{
         if(!publicAddress)throw new Error('Public route ownership guard is not ready; server creation refused');
         return publicAddress.newServerPort(id,occupied);
+      },playerAddress:async id=>{
+        // The address players use: the group's one address, or this server's own.
+        const entry=(await backend.getState()).servers.find(server=>server.id===id);
+        const shared=await backend.groupAddressStatus(id).catch(()=>null);
+        // Do not overwrite the last good group endpoint with a non-host’s local tunnel.
+        const useOwn=entry&&(!entry.group||(!entry.sharedGroupAddress&&entry.state==='running'));
+        return shared?.address??(useOwn&&publicAddress?publicAddress.status(entry).reservedAddress:null)??null;
       },confirmIncomingHandoff:async(source,snapshot)=>{
         show();return incomingHandoff.request(source,snapshot.id);
       },voiceAddress:async(id,port)=>process.env.SEEDHOST_TEST_LOOPBACK==='1'||!publicAddress?null:publicAddress.voiceEndpoint(id,port),onMemberCopyRemoved:async id=>{await publicAddress.release(id);},onServerSpawned:info=>{
@@ -1067,6 +1075,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(notice){appNotice=notice.text;appNoticeAction=notice.agents?{notice:notice.text,page:'playit-agents'}:null;}
           return deleted;
         }
+        case 'prepareServerSettings':warmWindowsServerWriter();return true;
         case 'getServerDashboard':return backend.getServerDashboard(p.id);
         case 'openServerFolder':{
           const folder=await backend.resolveServerFolder(p.id);
@@ -1632,6 +1641,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return backend.setBackupMirrorDir(p.id,picked.filePaths[0]);
         }
         case 'mirrorLatestBackup':return backend.mirrorLatestBackup(p.id);
+        case 'renameSnapshot':return backend.renameSnapshot(p.id,p.snapshotId,p.name);
         case 'pinSnapshot':return backend.pinSnapshot(p.id,p.snapshotId,p.pinned);
         case 'deleteSnapshot':return backend.deleteSnapshot(p.id,p.snapshotId);
         case 'scanStorage':return backend.scanStorage({scope:p.scope});

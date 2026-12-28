@@ -189,7 +189,7 @@ export const SCENARIOS = [
     assert.equal(await qa.text(`${c.c} .mod-placement-confirm`), 'Install');
     await page.locator(`${c.c} .mod-placement-confirm`).click();
     await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'installMod'));
-    assert.deepEqual((await qa.calls('installMod')).map(c => c.payload), [{ projectId: 'gvQqBUqZ', targets: ['client'] }]);
+    assert.deepEqual((await qa.calls('installMod')).map(c => c.payload), [{ serverId: 'alpha', projectId: 'gvQqBUqZ', targets: ['client'] }]);
     await page.waitForFunction(() => !document.querySelector('.mod-placement-chooser'));
   } },
   { name: 'mod-placement-setup-guide', async run(qa) {

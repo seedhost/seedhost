@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream, createWriteStream, type BigIntStats } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, utimes } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -18,6 +18,8 @@ export interface SnapshotManifest {
 }
 
 export interface SnapshotOptions {
+  /** Default picture for a new managed copy, never written into the source folder. */
+  initialServerIcon?: Buffer;
   exclude?: (relativePath: string, size: number) => boolean;
   /** Record the parent's id even when its own record is gone (see createSnapshotRepairing). */
   parentMayBeMissing?: boolean;
@@ -1088,6 +1090,13 @@ export async function createSnapshot(
         }
       }
     };
+    // Include the default in the initial revision rather than making an extra
+    // backup for a cosmetic change. A supplied photo always takes precedence.
+    if (options.initialServerIcon && !live && parentId === null && !entries.some(e => /^server-icon\.png(?:\/|$)/i.test(e.relative))) {
+      const absolute = path.join(staging, 'server-icon.png');
+      await writeFile(absolute, options.initialServerIcon, { flag: 'wx' });
+      await save({ relative: 'server-icon.png', absolute, stat: await lstat(absolute, { bigint: true }) });
+    }
     await mapLimit(entries, IO_CONCURRENCY, live ? saveRunning : save);
     // Each file is whole; together they are one world only if none was written since the first was read.
     await mapLimit([...world], IO_CONCURRENCY, async ([file, key]) => {

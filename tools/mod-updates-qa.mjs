@@ -45,6 +45,7 @@ export const SCENARIOS = [
     if (!BEFORE) {
       assert.equal(await qa.visible('#update-all-mods'), true, 'Update all shows for 2+ updates');
       assert.equal(await qa.text('#update-all-mods'), 'Update all');
+      await page.keyboard.press('Shift'); // a focus ring is for keyboard use, not after a mouse click
       await page.locator('#update-all-mods').focus();
       assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle !== 'none' || getComputedStyle(document.activeElement).boxShadow !== 'none'), true, 'visible focus ring');
     }

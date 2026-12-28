@@ -45,9 +45,9 @@ test('Notifications close from the X, Escape and an outside click, and the X hin
   };
   await openIt();
   assert.equal(await page.locator('#notifications-close').getAttribute('data-hint'), 'Close notifications');
-  const sidebarWidth = await page.locator('.sidebar').evaluate(el => el.getBoundingClientRect().width);
+  const bell = await page.locator('#notifications-open').boundingBox();
   const popup = await dialog.boundingBox();
-  assert.ok(popup.x >= sidebarWidth, 'notifications pop up beside the bell, not centered on the screen');
+  assert.ok(popup.y >= bell.y + bell.height && popup.x <= bell.x && popup.x + popup.width >= bell.x, 'notifications open just below the bell');
   await page.locator('#notifications-close').hover();
   await page.waitForTimeout(520);
   await page.locator('#notifications-close').click();

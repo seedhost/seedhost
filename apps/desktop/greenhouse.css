@@ -35,20 +35,23 @@ input:not([type]):focus-visible, :is(input[type='text'], input[type='search'], t
 .window-controls .window-close:hover { background: var(--c-close); color: var(--c-on-close); }
 .window-controls .window-button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -4px; }
 
-/* Local, original pixel panoramas. Opaque status surfaces keep the text independent of the photograph. */
-.home-library .server-row { --scene: url('grove.png'); border-color: var(--c-border); box-shadow: var(--e-1); }
-.home-library [data-scene='alpine'] { --scene: url('alpine.png'); }
-.home-library [data-scene='mesa'] { --scene: url('mesa.png'); }
-.home-library [data-scene='lagoon'] { --scene: url('lagoon.png'); }
-.home-library [data-scene='birch'] { --scene: url('birch.png'); }
-.home-library [data-scene='canyon'] { --scene: url('canyon.png'); }
-.home-library [data-scene='coast'] { --scene: url('coast.png'); }
-.home-library [data-scene='orchard'] { --scene: url('orchard.png'); }
-.home-library [data-scene='fjord'] { --scene: url('fjord.png'); }
-.home-library [data-scene='marsh'] { --scene: url('marsh.png'); }
-.home-library [data-scene='highlands'] { --scene: url('highlands.png'); }
-.home-library [data-scene='sunset'] { --scene: url('sunset.png'); }
-.home-library [data-scene='rust'] { --scene: url('rust.png'); }
+/* Captured landscapes (docs/world-scenes.md). Opaque status surfaces keep the text independent of the photograph. */
+.home-library .server-row { --scene: url('worlds/thumb-orchard-day.webp'); border-color: var(--c-border); box-shadow: var(--e-1); }
+.home-library [data-scene='orchard'] { --scene: url('worlds/thumb-orchard-day.webp'); }
+.home-library [data-scene='desert'] { --scene: url('worlds/thumb-desert-day.webp'); }
+.home-library [data-scene='coast'] { --scene: url('worlds/thumb-coast-day.webp'); }
+.home-library [data-scene='mushroom'] { --scene: url('worlds/thumb-mushroom-day.webp'); }
+.home-library [data-scene='autumn'] { --scene: url('worlds/thumb-autumn-day.webp'); }
+.home-library [data-scene='vista'] { --scene: url('worlds/thumb-vista-day.webp'); }
+.home-library [data-scene='canyon'] { --scene: url('worlds/thumb-canyon-day.webp'); }
+.home-library [data-scene='icespikes'] { --scene: url('worlds/thumb-icespikes-day.webp'); }
+.home-library [data-scene='jungle'] { --scene: url('worlds/thumb-jungle-day.webp'); }
+.home-library [data-scene='mangrove'] { --scene: url('worlds/thumb-mangrove-day.webp'); }
+.home-library [data-scene='icebergs'] { --scene: url('worlds/thumb-icebergs-day.webp'); }
+.home-library [data-scene='redwood'] { --scene: url('worlds/thumb-redwood-day.webp'); }
+.home-library [data-scene='palegarden'] { --scene: url('worlds/thumb-palegarden-day.webp'); }
+.home-library [data-scene='alpine'] { --scene: url('worlds/thumb-alpine-day.webp'); }
+.home-library [data-scene='rust'] { --scene: url('worlds/thumb-rust-day.webp'); }
 .home-library .server-card-top {
   align-items: flex-start; min-height: clamp(92px, 10vw, 120px); padding: var(--s-5);
   margin: calc(-1 * var(--s-6)) calc(-1 * var(--s-6)) var(--s-1);
@@ -85,7 +88,7 @@ input:not([type]):focus-visible, :is(input[type='text'], input[type='search'], t
 #home-panel .server-empty { position: relative; isolation: isolate; overflow: hidden; border-color: var(--c-border); }
 #home-panel .server-empty::before {
   bottom: auto; left: auto; width: 53%; height: 232px;
-  background: url('grove.png') 32% center / cover;
+  background: url('worlds/thumb-orchard-day.webp') 32% center / cover;
   mask-image: linear-gradient(to right, transparent 26%, black 76%), linear-gradient(black 55%, transparent);
   mask-composite: intersect;
 }

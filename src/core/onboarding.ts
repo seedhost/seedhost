@@ -43,7 +43,7 @@ export function onboardingChecks(progress: Pick<OnboardingInput, 'completed' | '
 }
 export function defaultOnboarding(existingServer = false): OnboardingProgress {
   return { version: 1, step: existingServer ? 'runtime' : 'server', dismissed: existingServer, completed: false,
-    skipped: [], draft: { name: 'My Minecraft server', loader: 'vanilla', gameVersion: '', memoryMiB: 2048 } };
+    skipped: [], draft: { name: 'My Minecraft server', loader: 'fabric', gameVersion: '', memoryMiB: 2048 } };
 }
 export function validateOnboarding(value: unknown): OnboardingInput {
   const p = value as Record<string, any>;

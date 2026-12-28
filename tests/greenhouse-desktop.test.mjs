@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { launch, context } from '../tools/desktop-feature-qa-check.mjs';
 import { empty, solo } from '../tools/redesign-baseline.mjs';
 
-test('Home softens only the background scenery, including the first-run grove', async () => {
+test('Home keeps real scenery and overlays sharp, including the first-run landscape', async () => {
   const root = await mkdtemp(path.join(process.env.TMPDIR || tmpdir(), 'seed-scenery-'));
   const { app, page, errors } = await launch(root);
   try {
@@ -18,8 +18,8 @@ test('Home softens only the background scenery, including the first-run grove', 
       const [background, foreground] = await surface.evaluate(node => [
         getComputedStyle(node, '::before').filter, getComputedStyle(node).filter,
       ]);
-      const radius = Number(/^blur\(([\d.]+)px\)$/.exec(background)?.[1]);
-      assert.ok(radius > 2 && radius <= 3, `${selector} needs a softer landscape, got ${background}`);
+      if (selector === '.server-card-top') assert.equal(background, 'none');
+      else assert.match(await page.locator('#stage .stage-view:last-child .stage-day').evaluate(el => getComputedStyle(el).backgroundImage), /orchard-day\.webp/);
       assert.equal(foreground, 'none');
     }
     const overlays = await page.locator('.server-card-top :is(.server-card-art, .hosting-indicator)').evaluateAll(nodes =>
@@ -75,9 +75,11 @@ test('Home distinguishes worlds without photos and keeps copyable addresses read
       return [style.transform, style.transitionDuration];
     });
     const bounds = await art.boundingBox();
-    await art.hover();
+    await rows.first().hover();
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.server-card-top'), '::before').transform !== 'none', null, { timeout: 2000 });
-    assert.deepEqual(await art.boundingBox(), bounds, 'only the scenery moves');
+    const lifted = await art.boundingBox();
+    assert.ok(Math.abs(lifted.width - bounds.width) < .01 && Math.abs(lifted.height - bounds.height) < .01, 'hover keeps the size');
+    assert.ok(Math.abs(lifted.y - bounds.y) <= 7, 'hover lifts without reflow');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     assert.deepEqual(await scenery(), ['none', '0s']);
     await page.emulateMedia({ reducedMotion: 'no-preference' });

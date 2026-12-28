@@ -22,10 +22,10 @@ after(async () => { if (app) { app.process().kill(); await app.close().catch(() 
 // Local artwork stands in for project icons; include a missing icon and long project names too.
 async function openPicker(qa, loader) {
   const hits = loader === 'paper' ? [
-    { projectId: 'Vebnzrzj', title: 'LuckPerms', author: 'lucko', description: 'A permissions plugin for Minecraft servers', iconUrl: 'alpine.png' },
-    { projectId: 'fALzjamp', title: 'Chunky', author: 'pop4959', description: 'Pre-generates chunks, quickly and efficiently', iconUrl: 'grove.png' },
+    { projectId: 'Vebnzrzj', title: 'LuckPerms', author: 'lucko', description: 'A permissions plugin for Minecraft servers', iconUrl: 'worlds/thumb-alpine-day.webp' },
+    { projectId: 'fALzjamp', title: 'Chunky', author: 'pop4959', description: 'Pre-generates chunks, quickly and efficiently', iconUrl: 'worlds/thumb-orchard-day.webp' },
   ] : [
-    ...HITS.map((hit, i) => ({ ...hit, iconUrl: ['lagoon.png', 'grove.png', 'mesa.png', 'alpine.png'][i] })),
+    ...HITS.map((hit, i) => ({ ...hit, iconUrl: ['worlds/thumb-coast-day.webp', 'worlds/thumb-orchard-day.webp', 'worlds/thumb-canyon-day.webp', 'worlds/thumb-alpine-day.webp'][i] })),
     ...['Cloth Config API', 'Simple Voice Chat', 'YetAnotherConfigLib (YACL)', 'Waystones', 'JourneyMap', 'ModernFix',
       'Better Statistics Screen', 'FerriteCore', 'Architectury API', 'Iris Shaders', 'Continuity', 'Mod Menu'].map(title => ({
       ...HITS[1], title, projectId: title.replace(/\W/g, ''), description: '',
