@@ -86,7 +86,7 @@ test('inline click-to-rename replaces Rename button, handles Enter/Esc/blur, and
   await page.waitForFunction(() => document.querySelector('#server-name')?.textContent?.trim() === 'Member Grove');
 });
 
-test('no visible Stopped/Online pill; Start sits right next to name and follows length; address bubble sits top-right', async () => {
+test('no visible Stopped/Online pill; Start stays just below the name; address stays right-aligned', async () => {
   const qa = context({ app, page, root, size: [1000, 700], theme: 'dark' });
   await qa.reset();
   await openWorld('alpha');
@@ -96,7 +96,7 @@ test('no visible Stopped/Online pill; Start sits right next to name and follows 
   assert.ok(!pillBox || (pillBox.width <= 2 && pillBox.height <= 2), `expected sr-only status, got ${JSON.stringify(pillBox)}`);
   assert.equal(await page.locator('#server-status').getAttribute('role'), 'status');
 
-  // Start button sits immediately to the right of short name, and address bubble sits top-right.
+  // The controls share one row directly below the stage title.
   const shortLayout = await page.evaluate(() => {
     const name = document.querySelector('#server-name').getBoundingClientRect();
     const start = document.querySelector('#start-server').getBoundingClientRect();
@@ -104,11 +104,11 @@ test('no visible Stopped/Online pill; Start sits right next to name and follows 
     const header = document.querySelector('#server-workspace-header').getBoundingClientRect();
     return { name, start, bubble, header };
   });
-  assert.ok(shortLayout.start.left >= shortLayout.name.right - 2 && shortLayout.start.left - shortLayout.name.right < 48, `Start should sit next to short name: ${JSON.stringify(shortLayout)}`);
+  assert.ok(Math.abs(shortLayout.start.left - shortLayout.name.left) < 12 && shortLayout.start.top >= shortLayout.name.bottom && shortLayout.start.top - shortLayout.name.bottom < 48, `Start should sit below the title: ${JSON.stringify(shortLayout)}`);
   assert.ok(shortLayout.bubble.left > shortLayout.start.right, 'address bubble sits to the right of Start');
   assert.ok(shortLayout.header.right - shortLayout.bubble.right < 40, 'address bubble sits at top-right');
 
-  // Longer name moves Start further right without pushing Start off-screen.
+  // Longer names must not move Start sideways or obscure it.
   await qa.reset(f => { f.state.server.name = 'A Much Longer Minecraft World Name For Everyone'; f.state.servers[0].name = f.state.server.name; });
   await openWorld('alpha');
   const longLayout = await page.evaluate(() => {
@@ -118,7 +118,7 @@ test('no visible Stopped/Online pill; Start sits right next to name and follows 
     const header = document.querySelector('#server-workspace-header').getBoundingClientRect();
     return { name, start, bubble, header };
   });
-  assert.ok(longLayout.start.left > shortLayout.start.left + 20, 'Start follows server name length');
+  assert.ok(Math.abs(longLayout.start.left - shortLayout.start.left) < 2 && longLayout.start.top >= longLayout.name.bottom, 'Start stays aligned below long names');
   assert.ok(longLayout.start.right <= longLayout.bubble.left + 2, 'Start does not overlap address bubble');
   assert.ok(longLayout.bubble.right <= longLayout.header.right + 2, 'address bubble stays inside header at 1000x700');
 });
@@ -173,6 +173,7 @@ test('server photo: upload with square drag cropper saves 64x64 PNG, shows in he
 
   // Icon appears in header, sidebar rail, and Home card.
   await page.locator('#server-photo-trigger img.server-photo-img').waitFor({ state: 'visible' });
+  await page.click('#worlds-toggle');
   await page.locator('#rail-servers .rail-server[data-server-id="alpha"] img.server-photo-img').waitFor({ state: 'visible' });
   await page.locator('#home-tab').click();
   await page.locator('#server-list .server-row[data-server-id="alpha"] .server-card-art img.server-photo-img').waitFor({ state: 'visible' });

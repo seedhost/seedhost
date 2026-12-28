@@ -66,7 +66,10 @@ import { decodeInvite, type Invite } from './invites.js';
 import { relayAlwaysOnStatus, relayAlwaysOnYield, type AlwaysOnView } from './keep-online.js';
 import { friendName, fingerprintOK } from './relay-friends-store.js';
 import { initializeOnboardingScope, readOnboarding, saveOnboarding, validateOnboarding, onboardingChecks, type SetupConfiguration } from './onboarding.js';
-import { readServerIcon, readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
+import { DEFAULT_SERVER_ICON } from './default-server-icon.js';
+import { addDefaultServerIcon, isOwnServerIcon, readServerIcon, readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
+import { PACK_MARKER, fileHash, markerData, readLauncherPacks, syncLauncherPack, launcherPackThere, writeLauncherPacks, type SyncedPack, type WantedPack } from './launcher-sync.js';
+import { withServer } from './server-list-file.js';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
 import { LIVE_BACKUP_INTERVAL_MS, excludeWhileRunning, liveBackupsToKeep, readLiveBackups, whileSavingIsPaused, writeLiveBackups, type LiveBackups } from './live-backup.js';
 import { ServerSetupClient, discoverJava, probeJava, setupNameForExistingServer, isServerLoader, type CreateServerInput, type ServerLoader } from './server-setup.js';
@@ -84,7 +87,7 @@ import { GeyserDownloads, bedrockSupport, chooseBedrockPort, preferredBedrockPor
 import { STUCK_HOST_TIMEOUT_MS } from './relay.js';
 import { freemem, hostname, totalmem } from 'node:os';
 import { adviseMemory, type MemoryAdvice } from './memory-advice.js';
-import { deleteBackupNotesForServer, readBackupNotes, saveBackupNote } from './backup-notes.js';
+import { deleteBackupNotesForServer, readBackupNotes, readOriginalBackupNotes, saveBackupNote } from './backup-notes.js';
 import { listManagedFiles, readManagedText, writeManagedText, resolveServerPath } from './server-files.js';
 import { assertServerFileTransactionsComplete } from './server-file-recovery.js';
 import { PATH_TOO_LONG, SERVER_BACKUPS_FOLDER, SERVER_LOCATION_FOLDER, STORE_LONGEST_RELATIVE, ServerLocationError, checkServerLocation, chosenFolderOf, claimServerContainer, ownsContainer, chosenStoreFolderOf, clearMoveJournal, copyServerFolder, copyServerStore, defaultServerContainer, formatBytes, freeBytesAt, isDedicatedStoreDir, isServerFolderName, isStoreFolderName, newStoreFolderId, pathTooLong, readLastLocation, readMoveJournal, removeMovedFromSharedStore, samePath, scanServerFolder, scanServerStore, serverContainerFor, sharedDefaultStore, storeContainerFor, tidyEmptyContainer, tidyEmptyStoreContainer, within, writeLastLocation, writeMoveJournal } from './server-location.js';
@@ -94,7 +97,7 @@ import { queryLocalMinecraft, type MinecraftStatusResult } from './minecraft-sta
 import { announcement, welcome, idleSince, countdown, computeNextScheduleRun, createSchedule, readScheduleSnapshot, writeSchedules, validateScheduleInput, type ServerSchedule } from './server-scheduler.js';
 import { worldPreset, applyGenerator, newServerProperties, propertiesForVersion, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
 import { CLIENT_MODS, COMFORTABLE_MSPT, DISTANCE_KEYS, SHADER_PACK, shaderSettingsFiles, zgcHeap, LIBRARY_MOD_IDS, PERFORMANCE_MODS, applyJvmPlan, applyPaperChanges, describeHardware, hardwareTier, javaOptionsCollector, optimizedJvmFlags, planMemory, planPaperConfig, planPerformanceMods, planProperties, summarizeBenchmark, PAPER_CONFIG_FILES, type BenchmarkReading, type JavaCollector, type MemoryPlan, type OptimizeHardware, type PaperChange, type PlannedMod, type PropertyChange } from './server-optimize.js';
-import { addPackToLauncher, launcherEnvironment, listLaunchers, type LauncherEnvironment, type LauncherId } from './launchers.js';
+import { LAUNCHER_NAMES, addPackToLauncher, launcherEnvironment, listLaunchers, type LauncherEnvironment, type LauncherId } from './launchers.js';
 import { addShaderFiles, clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, UNDO_DIR } from './optimize-service.js';
 import { readServerMods } from './mod-preflight.js';
 import {
@@ -223,6 +226,8 @@ interface ApplicationOptions {
   resolveGroupLaunchProfile?: (serverDir: string, localProfile: Readonly<LaunchProfileInput>) => Promise<LaunchProfileInput>;
   /** Optional provider-retirement guard; called under the create operation lock. */
   chooseServerPort?: (id: string, occupied: number[]) => Promise<number>;
+  /** The address players join a world at, or null while it has none. Kept in the server list of packs in launchers. */
+  playerAddress?: (serverId: string) => Promise<string | null>;
   /** Add to launcher: another PC's folders and programs (tests). */
   launcherHost?: Partial<LauncherEnvironment>;
   /** Optimize: this PC's readings (tests fake a PC). */
@@ -706,7 +711,9 @@ export class SeedHostApplication {
     try { for (const k of JSON.parse(await readFile(path.join(this.root,'welcome-history.json'),'utf8'))) if(typeof k==='string')this.greeted.add(k); } catch { /* first run */ }
     await this.loadDisbands();
     await this.loadConfirmedClosed();
+    this.launcherPacks = await readLauncherPacks(this.root);
     this.opened = true;
+    this.resumeLauncherPacks();
     // A claim acknowledges ownership as soon as the verified replica is published; the (potentially very slow)
     // server-folder copy happens after that acknowledgement. If this app died or the copy failed, finish it now from
     // the local store — the world is never downloaded again, and it already has an owner.
@@ -731,6 +738,8 @@ export class SeedHostApplication {
    * finish, or a state an older version left behind) goes back to the group now, and is re-checked while the app runs.
    */
   private startGroupChecks(): void {
+    // A new join address, or a group member's mod change, arrives without any action on this PC.
+    if (!this.launcherSyncEvery) { this.launcherSyncEvery = setInterval(() => this.scheduleLauncherSync(0), 60_000); this.launcherSyncEvery.unref(); }
     const disbandInterval = this.options.groupDisbandCheckMs ?? (this.groupHandbackCheckMs ? 30000 : 0);
     if (disbandInterval > 0 && !this.disbandTimer) {
       this.disbandTimer = setInterval(() => this.pollDisbands(), disbandInterval);
@@ -792,7 +801,7 @@ export class SeedHostApplication {
         state: this.process?.state ?? 'offline', ownership, ownershipError, ownerName: this.nameOf(ownership.owner), mods, modsError, modInstallError, modTarget: target, kind: await this.serverKind(active, target),
         processAlive: this.process?.pid !== undefined, stopRecovery: this.stopRecovery(active.id),
         playerPort: activePlayerPort,
-        icon: await readServerIconDataUrl(serverDir),
+        icon: await readServerIconDataUrl(serverDir), ownIcon: isOwnServerIcon(await readServerIconDataUrl(serverDir)), launcherPacks: this.launcherPackViews(active.id),
         hostingPrefs: { ...this.serverHostingPrefs(active.id), liveBackups: this.liveBackups.servers[active.id]?.enabled ?? true },
         liveBackupAt: this.liveBackups.servers[active.id]?.backups[0]?.at ?? null,
         tickHealth: this.tickHealth.snapshot(this.process?.state === 'running'),
@@ -830,7 +839,7 @@ export class SeedHostApplication {
           ? (await readRustConfig(entry.serverDir).catch(() => null))?.port ?? DEFAULT_RUST_PORT
           : await readServerPort(entry.serverDir);
         return { id: entry.id, name: entry.name, ...(entry.game === 'rust' ? { game: 'rust' as const } : {}), active: entry.id === this.saved.activeServerId, state, ownerName, configured: Boolean(entry.profile.executable && entry.profile.args.length), playerPort: entryPort,
-          icon: entry.id === active?.id && server ? server.icon : await readServerIconDataUrl(entry.serverDir),
+          ...await (async () => { const icon = entry.id === active?.id && server ? server.icon : await readServerIconDataUrl(entry.serverDir); return { icon, ownIcon: isOwnServerIcon(icon) }; })(),
           autoStart: this.serverHostingPrefs(entry.id).autoStart,
           ...(entry.installPending === true ? { installPending: true } : {}),
           group: entry.group ? { fingerprint: entry.group.fingerprint, parkOnStop: entry.group.parkOnStop } : null,
@@ -1305,6 +1314,7 @@ export class SeedHostApplication {
       await this.persistSchedules(this.schedules).catch(() => undefined);
     }
     await deleteBackupNotesForServer(this.root, id).catch(() => undefined);
+    if (this.launcherPacks.some(pack => pack.serverId === id)) { this.launcherPacks = this.launcherPacks.filter(pack => pack.serverId !== id); await writeLauncherPacks(this.root, this.launcherPacks).catch(() => undefined); }
     if (this.hostingPrefs.servers[id]) {
       delete this.hostingPrefs.servers[id];
       await writeHostingPrefs(this.root, this.hostingPrefs).catch(() => undefined);
@@ -2221,9 +2231,17 @@ export class SeedHostApplication {
     });
   }
 
+  private settingsSave: Promise<void> | undefined;
+  private launcherPacks: SyncedPack[] = [];
+  private launcherSyncTimer: NodeJS.Timeout | undefined;
+  private launcherSyncEvery: NodeJS.Timeout | undefined;
+  private launcherSyncRun: Promise<void> | undefined;
+  private launcherSyncAgain = false;
+
   private setBusy(value: string | null): void {
     if (this.busy === value) return;
     this.busy = value;
+    if (value === null) this.scheduleLauncherSync(400);
     this.emitStateEvent();
   }
 
@@ -2299,6 +2317,8 @@ export class SeedHostApplication {
   private async operation<T>(name: string, work: (token: symbol) => Promise<T>): Promise<T> {
     // A background hand-back check takes a few seconds at most: a click made meanwhile waits for it instead of failing.
     if (this.busy && this.handbackRun && name !== 'groupHandback') await this.handbackRun;
+    // Settings save in the background while the person carries on: whatever they press next waits for that save.
+    while (this.settingsSave && name !== 'groupHandback' && name !== 'saveServerSettings') await this.settingsSave;
     if (this.liveRun) await this.endLiveBackup();
     if (this.busy) throw new Error('An operation is already in progress');
     // Someone is using the app: the background hand-back check looks again at the next tick instead of after a long wait.
@@ -2595,7 +2615,7 @@ export class SeedHostApplication {
 
   /** The newest backup made before a world reset, and of a session played apart from the group: the only copies, so clean-up never takes them. */
   private async resetBackups(server: SavedServer): Promise<string[]> {
-    const notes = (await readBackupNotes(this.root).catch(() => ({} as Awaited<ReturnType<typeof readBackupNotes>>)))[server.id] ?? {};
+    const notes = (await readOriginalBackupNotes(this.root).catch(() => ({} as Awaited<ReturnType<typeof readBackupNotes>>)))[server.id] ?? {};
     const newest = new Map<string, { id: string; at: number }>();
     for (const [id, note] of Object.entries(notes)) {
       const kind = note === APART_BACKUP ? 'apart' : note === RESET_BACKUP || /^Before (?:map|full) Rust wipe$/.test(note) ? 'reset' : null;
@@ -3070,9 +3090,11 @@ export class SeedHostApplication {
     this.selectedServer(id);
     return this.operation('setServerIcon', token => this.editGroupWorld(token, async () => {
       const server = await this.editableServer(id);
-      await writeServerIcon(server.serverDir, bytes);
-      const icon = bytes ? `data:image/png;base64,${bytes.toString('base64')}` : null;
-      this.log(icon ? 'Saved server photo (server-icon.png).' : 'Removed server photo (server-icon.png).', server.id);
+      // Removing a photo goes back to the SeedHost logo; Rust has no picture file of its own.
+      const next = bytes ?? (server.game === 'rust' ? null : DEFAULT_SERVER_ICON);
+      await writeServerIcon(server.serverDir, next);
+      const icon = next ? `data:image/png;base64,${next.toString('base64')}` : null;
+      this.log(bytes ? 'Saved server photo (server-icon.png).' : 'Removed server photo (server-icon.png).', server.id);
       return { serverId: id, icon };
     }));
   }
@@ -3080,13 +3102,36 @@ export class SeedHostApplication {
   async saveServerSettings(id: string, settings: unknown) {
     const patch = validateServerProperties(settings);
     this.selectedServer(id);
-    return this.operation('saveServerSettings', token => this.editGroupWorld(token, async () => {
-      const server = await this.editableServer(id);
-      const previous = await readManagedText(this.root, server.serverDir, 'server.properties');
-      const result = await writeManagedText(this.root, server.serverDir, 'server.properties', patchServerProperties(previous.text, patch), previous.hash);
-      this.log('Saved Minecraft properties for ' + server.name + '. They apply on the next start.');
-      return { serverId: id, ...result };
-    }));
+    const earlier = this.settingsSave;
+    const save = (async () => {
+      await earlier;
+      return this.operation('saveServerSettings', token => this.editGroupWorld(token, async () => {
+        const server = await this.editableServer(id);
+        const previous = await readManagedText(this.root, server.serverDir, 'server.properties');
+        const result = await writeManagedText(this.root, server.serverDir, 'server.properties', patchServerProperties(previous.text, patch), previous.hash);
+        this.log('Saved Minecraft properties for ' + server.name + '. They apply on the next start.');
+        return { serverId: id, ...result };
+      }));
+    })();
+    const settled: Promise<void> = save.then(() => undefined, () => undefined).finally(() => { if (this.settingsSave === settled) this.settingsSave = undefined; });
+    this.settingsSave = settled;
+    return save;
+  }
+
+  /** Give a backup a name of the owner's choice; an empty name shows its date again. */
+  async renameSnapshot(id: string, snapshotId: string, name: string): Promise<{ id: string; note: string | null }> {
+    const server = this.selectedServer(id);
+    if (typeof snapshotId !== 'string' || !/^[a-f0-9]{64}$/.test(snapshotId)) throw new Error('Invalid snapshot revision');
+    if (typeof name !== 'string' || name.length > 120 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('A backup’s name can be up to 120 characters.');
+    return this.operation('renameSnapshot', async () => {
+      const rows = await this.listSnapshots();
+      if (!rows.some(row => row.id === snapshotId)) throw new Error('That backup is no longer there. Refresh and try again.');
+      const note = name.trim(), notes = (await readBackupNotes(this.root))[server.id] ?? {}, existing = [snapshotId];
+      for (const known of Object.keys(notes)) if (known !== snapshotId && await this.hasBackup(server, known)) existing.push(known);
+      const original = notes[snapshotId], automatic = original && (original === APART_BACKUP || original === RESET_BACKUP || /^Before (?:map|full) Rust wipe$/.test(original));
+      await saveBackupNote(this.root, server.id, snapshotId, note, existing, automatic ? original : undefined);
+      return { id: snapshotId, note: note || null };
+    });
   }
 
   private disableScheduler(error: unknown): Error {
@@ -3710,6 +3755,7 @@ export class SeedHostApplication {
           await prepared.assertSource();
           const handle = await open(file, 'wx');
           try { await handle.writeFile(propertiesForVersion(applyGenerator(newServerProperties(previous, { ...portChoice, ...worldChoices }), seed, preset), input.gameVersion)); await handle.sync(); } finally { await handle.close(); }
+          await addDefaultServerIcon(prepared.sourceDir);
         }
         await prepared.assertSource();
         const result = await importServer(prepared.sourceDir, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
@@ -4200,6 +4246,7 @@ export class SeedHostApplication {
           const previous = await readFile(file, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
           const portChoice: Record<string, number> = port !== await readServerPort(prepared.sourceDir) ? { 'server-port': port } : {};
           await writeFile(file, propertiesForVersion(newServerProperties(previous, portChoice), parsed.gameVersion), 'utf8');
+          await addDefaultServerIcon(prepared.sourceDir);
         }
         const result = await importServer(prepared.sourceDir, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
         copied = result.serverDir;
@@ -4466,6 +4513,7 @@ export class SeedHostApplication {
       await writeFile(propertiesFile, previous === null ? newServerProperties('', port !== 25565 ? { 'server-port': port } : {}) : patchServerProperties(previous, { 'server-port': port }), 'utf8');
       changed = true;
     }
+    if (await addDefaultServerIcon(dir)) changed = true;
     return changed;
   }
 
@@ -4566,7 +4614,7 @@ export class SeedHostApplication {
         const detected = plan.detected as DetectedServer & { gameVersion: string };
         const serverId = newServerId();
         this.reportZipImport({ phase: 'copying' });
-        const result = await importServer(root, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
+        const result = await importServer(root, path.join(this.root, 'managed'), { ...SNAPSHOT_OPTIONS, initialServerIcon: DEFAULT_SERVER_ICON });
         imported = result;
         let snapshotId = result.snapshot.id;
         // The copy is made ready, then backed up again so a restore of the first backup still starts.
@@ -4623,6 +4671,7 @@ export class SeedHostApplication {
         await writeFile(path.join(dir, 'server.properties'), propertiesForVersion(newServerProperties('', {
           ...(world.gameMode ? { gamemode: world.gameMode } : {}), ...(world.difficulty ? { difficulty: world.difficulty } : {}), ...(world.hardcore ? { hardcore: true } : {}),
         }), world.gameVersion), 'utf8');
+        await addDefaultServerIcon(dir);
         const detected = { loader: 'fabric' as const, gameVersion: world.gameVersion, args: [], mods: mods.copied };
         await this.prepareImportedFiles(dir, detected, serverId, true);
         const result = await importServer(dir, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
@@ -5156,6 +5205,7 @@ export class SeedHostApplication {
       // the managed copy instead (never the user's folder). A server's own file is kept exactly as it is.
       const handle = await open(path.join(result.serverDir, 'server.properties'), 'wx').catch(error => { if (error.code === 'EEXIST') return null; throw error; });
       if (handle) try { await handle.writeFile(newServerProperties('')); await handle.sync(); } finally { await handle.close(); }
+      await addDefaultServerIcon(result.serverDir);
       const ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
       await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(result.snapshot.id);
       this.addServer({
@@ -6736,7 +6786,7 @@ export class SeedHostApplication {
     const index = await readModIndex(server.serverDir);
     const target = await modTarget(server.serverDir, index);
     assertModTarget(target);
-    const page = await (this.options.modrinth ?? new ModrinthClient()).search(input.query, input.offset, target, 20, input.sort, { category: input.category, environment: input.environment });
+    const page = await (this.options.modrinth ?? new ModrinthClient()).search(input.query, input.offset, target, 24, input.sort, { category: input.category, environment: input.environment });
     const mods = [...await indexedMods(server.serverDir, 'server', index, undefined, target.loader), ...await indexedMods(server.serverDir, 'client', index, undefined, target.loader)];
     const installed = new Set(mods.flatMap((mod) => mod.source ? [mod.source.projectId] : []));
     return { ...page, hits: page.hits.map((hit) => ({ ...hit, installed: installed.has(hit.projectId) })) };
@@ -6745,7 +6795,7 @@ export class SeedHostApplication {
   /** Setup guide / modpack gallery: browse Modrinth modpacks. Read-only. */
   async searchModpacks(input: { query: string; offset: number; gameVersion?: string; loader?: ModLoader; sort?: ModSort }) {
     return (this.options.modrinth ?? new ModrinthClient()).searchModpacks(input.query, input.offset, {
-      gameVersion: input.gameVersion, loader: input.loader, sort: input.sort, limit: 20,
+      gameVersion: input.gameVersion, loader: input.loader, sort: input.sort, limit: 24,
     });
   }
 
@@ -6753,7 +6803,7 @@ export class SeedHostApplication {
   async searchSetupMods(input: { query: string; gameVersion: string; offset: number; loader?: ModLoader; sort?: ModSort } & ModSearchFilters) {
     if (!input || !isGameVersion(input.gameVersion)) throw new Error('Choose a Minecraft version first');
     const loader: ModLoader = input.loader && isModLoader(input.loader) ? input.loader : 'fabric';
-    return (this.options.modrinth ?? new ModrinthClient()).search(input.query, input.offset, { loader, gameVersion: input.gameVersion }, 20, input.sort, { category: input.category, environment: input.environment });
+    return (this.options.modrinth ?? new ModrinthClient()).search(input.query, input.offset, { loader, gameVersion: input.gameVersion }, 24, input.sort, { category: input.category, environment: input.environment });
   }
 
   /** Setup guide: install the mods/plugins picked while creating a modded/plugin world, each with required dependencies. */
@@ -6801,10 +6851,12 @@ export class SeedHostApplication {
     }));
   }
 
-  async installMod(input: InstallModInput) {
+  async installMod(input: InstallModInput & { serverId?: string }) {
+    if (input?.serverId) this.selectedServer(input.serverId);
     this.assertStopped();
     return this.operation('installMod', token => this.editGroupWorld(token, async () => {
       const server = await this.requireEditableServer();
+      if (input?.serverId && input.serverId !== server.id) throw new Error('The selected world changed.');
       const result = await this.guardModChange(server, 'add', input?.projectId ?? 'the mod', () => installMod(server.serverDir, path.join(this.root, 'mod-downloads'), this.options.modrinth ?? new ModrinthClient(), input),
         value => joinTitles(value.installed.map(mod => mod.title)) || 'the mod');
       if (result.installed.length) this.log(`Installed ${result.installed.length} verified Modrinth mod/plugin(s), including required dependencies. They travel with the next snapshot.`);
@@ -7512,14 +7564,106 @@ export class SeedHostApplication {
       const client = this.options.modrinth ?? new ModrinthClient();
       const pack = await clientPackContents(server.serverDir, client);
       if (!pack.loader || !pack.loaderVersion) throw new Error('This world has no mod loader, so players join with their normal game.');
-      const files = [...pack.mods.filter((mod) => mod.clientSide !== 'unsupported').map((mod) => ({ name: `mods/${mod.name}`, path: mod.filePath })), ...pack.files];
-      const result = await addPackToLauncher(launcher, { name: server.name, gameVersion: pack.gameVersion, loader: pack.loader, loaderVersion: pack.loaderVersion, files, icon: await readServerIcon(server.serverDir) }, {
-        writeMrpack: (destination, packName) => exportClientMrpack(server.serverDir, destination, { serverName: server.name, packName, client }),
+      const files = [...pack.mods.filter((mod) => mod.clientSide !== 'unsupported').map((mod) => ({ name: `mods/${mod.name}`, path: mod.filePath })), ...pack.files.filter(file => file.name.toLowerCase() !== 'servers.dat')];
+      const supplied = pack.files.find(file => file.name.toLowerCase() === 'servers.dat');
+      // The marker lets SeedHost find this instance again and keep it up to date; the world is already in its server list.
+      const id = randomUUID(), address = await this.playerAddress(server.id), extra: Array<{ name: string; data: Buffer }> = [{ name: PACK_MARKER, data: markerData(id) }];
+      const own = supplied ? await readFile(supplied.path) : null;
+      let list: Buffer | null = own;
+      if (address) try { list = withServer(own, { name: server.name, address }); } catch { /* A supplied list that can’t be read goes along as it is. */ }
+      if (list) extra.push({ name: 'servers.dat', data: list });
+      const delivered: Record<string, string> = {};
+      for (const file of files) { const hash = await fileHash(file.path); if (hash) delivered[file.name] = hash; }
+      const result = await addPackToLauncher(launcher, { name: server.name, gameVersion: pack.gameVersion, loader: pack.loader, loaderVersion: pack.loaderVersion, files, extra, icon: await readServerIcon(server.serverDir) }, {
+        writeMrpack: (destination, packName) => exportClientMrpack(server.serverDir, destination, { serverName: server.name, packName, client, extra }),
         handoverDir: this.root, downloadsDir: options.downloadsDir,
       }, launcherEnvironment(this.options.launcherHost));
       this.log(`Client pack for ${server.name}: “${result.instance}” ${result.state === 'pick' ? `saved for ${result.launcherName} to import` : result.state === 'handed' ? `sent to ${result.launcherName}` : `added to ${result.launcherName}`}.`, server.id);
+      this.launcherPacks.push({ id, serverId: server.id, launcher, instance: result.instance, addedAt: Date.now(), found: false, files: delivered, serverName: server.name, address: list ? address : null,
+        gameVersion: pack.gameVersion, loader: pack.loader, loaderVersion: pack.loaderVersion, signature: null, syncedAt: Date.now(), problem: null });
+      await writeLauncherPacks(this.root, this.launcherPacks);
       return result;
     });
+  }
+
+  // ---------------------------------------------------------------- packs in launchers stay up to date (launcher-sync.ts)
+
+  private async playerAddress(serverId: string): Promise<string | null> { return await this.options.playerAddress?.(serverId).catch(() => null) ?? null; }
+
+  /** What Mods shows about this world's packs in launchers on this PC. */
+  private launcherPackViews(serverId: string): Array<{ launcherName: string; instance: string; waiting: boolean; syncedAt: number | null; problem: string | null }> {
+    return this.launcherPacks.filter(pack => pack.serverId === serverId).map(pack => ({ launcherName: LAUNCHER_NAMES[pack.launcher], instance: pack.instance, waiting: !pack.found, syncedAt: pack.syncedAt, problem: pack.problem }));
+  }
+
+  /** Changes to a pack show up as a different list of files (name, size, time), launch command, name or address: no network, no hashing. */
+  private async packSignature(server: SavedServer, address: string | null): Promise<string> {
+    const target = await modTarget(server.serverDir).catch(() => null), entries: string[] = [];
+    const add = async (name: string, file: string) => { const info = await stat(file).catch(() => null); if (info?.isFile()) entries.push(`${name}|${info.size}|${info.mtimeMs}`); };
+    for (const kind of ['server', 'client'] as const) {
+      const folder = modsDirectory(server.serverDir, kind, target?.loader ?? null);
+      for (const name of (await readdir(folder).catch(() => [] as string[])).sort()) await add(`${kind}/${name}`, path.join(folder, name));
+    }
+    for (const file of await clientFiles(server.serverDir)) await add(`files/${file.name}`, file.path);
+    return createHash('sha256').update(JSON.stringify([server.name, address, target, server.profile, entries])).digest('hex');
+  }
+
+  private async wantedPack(server: SavedServer, address: string | null): Promise<WantedPack> {
+    const pack = await clientPackContents(server.serverDir, this.options.modrinth ?? new ModrinthClient(), { update: true });
+    if (!pack.loader || !pack.loaderVersion) throw new Error('Players join this world with their normal game now.');
+    return { serverName: server.name, address, gameVersion: pack.gameVersion, loader: pack.loader, loaderVersion: pack.loaderVersion,
+      files: [...pack.mods.filter(mod => mod.clientSide !== 'unsupported').map(mod => ({ name: `mods/${mod.name}`, path: mod.filePath })), ...pack.files.filter(file => file.name.toLowerCase() !== 'servers.dat')] };
+  }
+
+  private scheduleLauncherSync(delayMs: number): void {
+    if (!this.opened || this.closing || !this.launcherPacks.length) return;
+    clearTimeout(this.launcherSyncTimer);
+    this.launcherSyncTimer = setTimeout(() => void this.syncLauncherPacks(), delayMs);
+    this.launcherSyncTimer.unref();
+  }
+
+  /** Bring every launcher pack in line with its world. Runs after each change and once a minute; nothing waits for it. */
+  async syncLauncherPacks(): Promise<void> {
+    if (this.launcherSyncRun) { this.launcherSyncAgain = true; return this.launcherSyncRun; }
+    clearTimeout(this.launcherSyncTimer);
+    const run = (async () => {
+      do {
+        this.launcherSyncAgain = false;
+        for (const pack of [...this.launcherPacks]) {
+          if (this.busy || this.closing) break; // The end of that operation starts this again.
+          await this.syncOnePack(pack);
+        }
+      } while (this.launcherSyncAgain && !this.closing);
+    })().finally(() => { this.launcherSyncRun = undefined; });
+    this.launcherSyncRun = run;
+    return run;
+  }
+
+  private async syncOnePack(pack: SyncedPack): Promise<void> {
+    const server = this.saved.servers.find(entry => entry.id === pack.serverId), launcher = LAUNCHER_NAMES[pack.launcher];
+    if (!server || server.installPending) return;
+    const replace = (next: SyncedPack | null) => { this.launcherPacks = this.launcherPacks.flatMap(entry => entry.id !== pack.id ? [entry] : next ? [next] : []); };
+    try {
+      const address = await this.playerAddress(server.id) ?? pack.address, signature = await this.packSignature(server, address);
+      if (pack.signature === signature && pack.found && await launcherPackThere(pack, launcherEnvironment(this.options.launcherHost))) return;
+      await assertModInstallComplete(server.serverDir);
+      const wanted = await this.wantedPack(server, address);
+      if (this.busy || this.closing || !this.launcherPacks.includes(pack) || await this.packSignature(server, address) !== signature) return;
+      const outcome = await syncLauncherPack(pack, wanted, signature, launcherEnvironment(this.options.launcherHost));
+      // A mod added meanwhile: the next pass delivers it.
+      if (outcome?.pack.signature && await this.packSignature(server, address) !== signature) { outcome.pack.signature = null; this.launcherSyncAgain = !this.busy; }
+      replace(outcome?.pack ?? null);
+      if (!outcome || JSON.stringify(outcome.pack) !== JSON.stringify(pack)) await writeLauncherPacks(this.root, this.launcherPacks);
+      if (outcome?.changed) this.log(outcome.pack.problem ? `Pack in ${launcher}: ${outcome.pack.problem}` : `Updated “${pack.instance}” in ${launcher} to match this world.`, server.id);
+      if (!outcome || outcome.changed || outcome.pack.found !== pack.found) this.emitStateEvent();
+    } catch (error) {
+      const problem = String((error as Error)?.message ?? error).slice(0, 200);
+      if (pack.problem !== problem) { replace({ ...pack, problem }); this.emitStateEvent(); }
+    }
+  }
+
+  // Only explicit Add to launcher operations may create sync registrations.
+  private resumeLauncherPacks(): void {
+    this.scheduleLauncherSync(0);
   }
 
   /** Global, local-only membership overview. Never selects or opens a world, nor contacts a helper. */
@@ -9763,7 +9907,10 @@ export class SeedHostApplication {
     this.cancelCountdown();
     clearInterval(this.disbandTimer); this.disbandTimer = undefined;
     clearInterval(this.handbackTimer); this.handbackTimer = undefined;
+    clearTimeout(this.launcherSyncTimer); clearInterval(this.launcherSyncEvery); this.launcherSyncEvery = undefined;
     if (this.handbackRun) await this.handbackRun;
+    if (this.settingsSave) await this.settingsSave;
+    if (this.launcherSyncRun) await this.launcherSyncRun;
     if (this.liveRun) await this.endLiveBackup();
     if (this.busy) { this.resumeAfterRefusedClose(); throw new Error('An operation is in progress; wait before closing'); }
     this.cancelPendingCrashRestart();

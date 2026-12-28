@@ -555,7 +555,7 @@
   const setT = (fn, ms) => (typeof setTimeout === 'function' ? setTimeout(fn, ms) : null);
   function resetPropertiesAutosave() {
     clearT(propertiesSaveTimer); propertiesSaveTimer = null;
-    propertiesSaving = false; propertiesSaveQueued = false;
+    propertiesSaving = false; propertiesSaveQueued = false; propertiesSaved = {};
     propertiesDirty.clear();
     setPropertiesStatus('', '');
     for (const [field] of PROPERTY_FIELDS) {
@@ -568,8 +568,11 @@
     const values = {}; for (const [field, , kind] of PROPERTY_FIELDS) { const input = propertyInput(field); if (!propertiesDirty.has(field)) continue; if (kind === 'boolean') values[field] = input.checked; else values[field] = kind === 'number' ? Number(input.value) : input.value; }
     return values;
   }
+  // Saved a moment ago: shown until a fresh reading of the file says the same, so an older reading never flashes back.
+  let propertiesSaved = {};
+  const currentProperties = () => dashboard?.settings && Object.keys(propertiesSaved).length ? { ...dashboard.settings, ...propertiesSaved } : dashboard?.settings;
   function renderProperties() {
-    const current = dashboard?.settings;
+    const current = currentProperties();
     const stopped = stoppedShared();
     const isRunning = Boolean(state?.server && ['running', 'starting'].includes(state.server.state));
     let invalidCount = 0;
@@ -607,8 +610,7 @@
       propHelp.textContent += ' Shared with your group.';
       propHelp.dataset.hint += ' Changes are shared with everyone in your hosting group.';
     }
-    const unsaved = invalidCount ? 0 : Object.entries(readProperties()).filter(([field, value]) => value !== propertyValue(field, current)).length;
-    $('properties-dirty').textContent = invalidCount ? 'Fix highlighted value to save' : propertiesSaving ? 'Saving…' : unsaved ? 'Unsaved changes…' : '';
+    $('properties-dirty').textContent = invalidCount ? 'Fix highlighted value to save' : '';
     setPropertiesStatus(propertiesStatusText, propertiesStatusTone);
   }
   async function savePropertiesNow() {
@@ -626,7 +628,7 @@
     }
     const changed = {};
     for (const [field, value] of Object.entries(readProperties())) {
-      const before = propertyValue(field, dashboard?.settings);
+      const before = propertyValue(field, currentProperties());
       if (value !== undefined && value !== before) changed[field] = value;
     }
     if (!Object.keys(changed).length) {
@@ -636,27 +638,46 @@
     }
     const revisions = new Map(propertyRevisions);
     const generation = selectionGeneration;
+    // The save runs beside everything else: no other control locks, and nothing is shown unless it takes a moment
+    // (a group world is also shared with the group). The app itself makes Start, backups and the rest wait for it.
+    const id = selectedId(), current = () => generation === selectionGeneration && selectedId() === id;
     propertiesSaving = true;
-    setPropertiesStatus('Saving…', 'busy');
-    renderProperties();
+    const slow = setT(() => { if (current() && propertiesSaving) setPropertiesStatus(state?.server?.group ? 'Sharing with your group…' : 'Saving…', 'busy'); }, 600);
+    let failed = false;
     try {
-      const ok = await panelAction('saveServerSettings', { settings: changed }, 'properties-feedback', d => !d.settingsError && Object.entries(changed).every(([k, v]) => propertyValue(k, d.settings) === v), 'Verified saved properties against the server read-back.');
-      if (generation !== selectionGeneration) return;
-      if (ok) {
-        for (const field of Object.keys(changed)) if (propertyRevisions.get(field) === revisions.get(field)) propertiesDirty.delete(field);
-        setPropertiesStatus('Saved', 'ok');
-      } else {
-        setPropertiesStatus('Not saved', 'error');
-      }
+      await window.seedhost.call('saveServerSettings', { id, settings: changed });
+      if (!current()) return;
+      for (const field of Object.keys(changed)) if (propertyRevisions.get(field) === revisions.get(field)) propertiesDirty.delete(field);
+      Object.assign(propertiesSaved, changed);
+      $('properties-feedback').textContent = '';
+      setPropertiesStatus('Saved', 'ok');
+      window.seedSounds?.action?.('saveServerSettings');
+      void refreshDashboard(true).then(read => { if (read && current()) { for (const [field, value] of Object.entries(changed)) if (propertiesSaved[field] === value) delete propertiesSaved[field]; renderProperties(); } });
+    } catch (error) {
+      if (!current()) return;
+      failed = true;
+      setPropertiesStatus('Not saved', 'error');
+      $('properties-feedback').textContent = `${reason(error)} Your changes are still here; edit or press Enter to try again.`;
     } finally {
-      propertiesSaving = false;
-      if (generation === selectionGeneration) renderProperties();
-      if (generation === selectionGeneration && (propertiesSaveQueued || propertiesDirty.size > 0)) {
+      clearT(slow);
+      if (current()) {
+        propertiesSaving = false;
+        renderProperties();
+        const again = propertiesSaveQueued || (!failed && propertiesDirty.size > 0);
         propertiesSaveQueued = false;
-        const stillValid = [...propertiesDirty].every(f => !validatePropertyField(f));
-        if (stillValid && propertiesDirty.size > 0) schedulePropertiesAutosave(true);
+        if (again && propertiesDirty.size && [...propertiesDirty].every(f => !validatePropertyField(f))) schedulePropertiesAutosave(true);
       }
     }
+  }
+  /** Start and the like use the settings on screen: save what is still waiting first. False when it could not be saved. */
+  async function flushProperties() {
+    for (let turn = 0; turn < 400 && (propertiesSaving || propertiesDirty.size); turn++) {
+      if (propertiesSaving) { await new Promise(done => setT(done, 25)); continue; }
+      if (blocked || !stoppedShared() || !dashboard || dashboard.settingsError || [...propertiesDirty].some(field => validatePropertyField(field))) return true;
+      await savePropertiesNow();
+      if (propertiesStatusTone === 'error') return false;
+    }
+    return true;
   }
   function schedulePropertiesAutosave(immediate = false) {
     clearT(propertiesSaveTimer); propertiesSaveTimer = null;
@@ -665,7 +686,7 @@
     for (const field of propertiesDirty) {
       if (validatePropertyField(field)) { setPropertiesStatus('', ''); return; }
     }
-    const delayMs = immediate ? 120 : 400;
+    const delayMs = immediate ? 0 : 250;
     propertiesSaveTimer = setT(() => { propertiesSaveTimer = null; void savePropertiesNow(); }, delayMs);
   }
   $('properties-form').addEventListener('input', event => {
@@ -691,6 +712,10 @@
     if (field && propertiesDirty.has(field)) void savePropertiesNow();
   });
   $('properties-form').addEventListener('submit', event => { event.preventDefault(); void savePropertiesNow(); });
+  // Get the safe file writer ready while the person is still looking, so even the first change saves at once.
+  const prepareSaving = () => { if ($('properties-form').getClientRects?.().length) void window.seedhost?.call?.('prepareServerSettings')?.catch?.(() => undefined); };
+  window.addEventListener('seedhost-page-changed', prepareSaving);
+  $('properties-form').addEventListener('focusin', prepareSaving);
   // One memory guide for the setup guide and Settings. A slider ends at this PC's memory, and its track shows too
   // little (under 2 GB), recommended (up to about half of this PC, leaving the rest for the PC and your own game) and
   // too much. Without a reading from this PC the sliders keep their previous 512 MiB–64 GB range and plain track.
@@ -759,9 +784,9 @@
   // Voice chat and far terrain: one switch each (extras.js, loaded before this file).
   const seedExtras = window.seedExtras ?? null;
   const overviewExtras = el('div', 'overview-extras'); overviewExtras.id = 'overview-extras'; overviewExtras.setAttribute('role', 'group'); overviewExtras.setAttribute('aria-label', 'Extras');
-  const extraCards = ['overview', 'settings'].flatMap(place => (seedExtras?.kinds ?? []).map(kind => {
+  const extraCards = ['overview', 'settings', 'setup'].flatMap(place => (seedExtras?.kinds ?? []).map(kind => {
     const card = seedExtras.createCard(kind, place);
-    (place === 'overview' ? overviewExtras : settingsBody).append(card);
+    (place === 'overview' ? overviewExtras : place === 'setup' ? $('setup-extras') : settingsBody)?.append(card);
     seedExtras.bind(card, { server: () => state?.server ?? null, run: (method, payload) => hooks ? hooks.runAction(method, payload) : Promise.resolve(false), after: () => renderBedrock() });
     return card;
   }));
@@ -2232,11 +2257,13 @@
     const id = selectedId(); if (!id || !hooks || blocked || (dashboardInFlight && !force)) return false;
     const finishLoading = force ? window.seedLoading?.begin('Refreshing performance and server details…') : null;
     const token = ++dashboardRequest; dashboardInFlight = true; requestedAt = Date.now(); dashboardStatus.textContent = 'Loading server data…'; dashboardStatus.classList.remove('is-error');
-    const stateLogs = JSON.stringify(state?.logs || []);
+    const stateLogs = JSON.stringify(state?.logs || []), savedBefore = propertiesSaving ? {} : { ...propertiesSaved };
     try {
       const next = await window.seedhost.call('getServerDashboard', { id });
       if (token !== dashboardRequest || selectedId() !== id) return false;
       if (!next || next.serverId !== id) throw new Error('The response belongs to a different server. Refresh to try again.');
+      // This read began after those saves, so it is the newer truth.
+      for (const [field, value] of Object.entries(savedBefore)) if (propertiesSaved[field] === value) delete propertiesSaved[field];
       dashboard = next; dashboardId = id; dashboardStateLogs = stateLogs; renderDashboard(); dashboardStatus.textContent = 'Updated from this server'; return true;
     } catch (error) {
       if (token === dashboardRequest && selectedId() === id) { dashboard = null; renderDashboard(); dashboardStatus.textContent = `Couldn’t load server data: ${reason(error)}. Trying again…`; dashboardStatus.classList.add('is-error'); }
@@ -2304,7 +2331,8 @@
       if (open.dataset.initial !== initial) open.dataset.initial = initial;
       const ledClass = 'led' + (entry.state === 'running' ? ' is-on' : ['starting', 'stopping'].includes(entry.state) ? ' is-busy' : entry.state === 'failed' ? ' is-failed' : '');
       if (led.className !== ledClass) led.className = ledClass;
-      if (entry.icon && typeof window.seedServerHeader?.paintIcon === 'function') {
+      // Only a picture someone chose replaces the landscape here: a list of identical logos tells nobody apart.
+      if (entry.icon && entry.ownIcon !== false && typeof window.seedServerHeader?.paintIcon === 'function') {
         window.seedServerHeader.paintIcon(iconSlot, entry.icon, '');
         iconSlot.hidden = !Boolean(iconSlot.classList?.contains?.('has-photo'));
       } else {
@@ -2560,7 +2588,27 @@
     }
     node.append(label); return node;
   }
-  const worldScenes = ['alpine', 'mesa', 'grove', 'lagoon', 'birch', 'canyon', 'coast', 'orchard', 'fjord', 'marsh', 'highlands', 'sunset'];
+  // Neighbours in this list differ most, so the first few worlds never look alike.
+  const worldScenes = ['orchard', 'desert', 'coast', 'mushroom', 'autumn', 'vista', 'canyon', 'icespikes', 'jungle', 'mangrove', 'icebergs', 'redwood', 'palegarden', 'alpine'];
+  const SCENE_KEY = 'seedhost.landscapes';
+  let givenScenes = {};
+  try { const kept = JSON.parse(localStorage.getItem(SCENE_KEY) || '{}'); if (kept && typeof kept === 'object' && !Array.isArray(kept)) givenScenes = kept; } catch { /* Handed out again below. */ }
+  // A world keeps the landscape it was given through renames, reordering and other worlds coming and going. A new one
+  // gets a landscape no other world here has, until every one is in use.
+  function giveScenes(servers) {
+    const uses = new Map(worldScenes.map(scene => [scene, 0])), waiting = [];
+    for (const entry of servers) {
+      if (entry.game === 'rust') continue;
+      const kept = givenScenes[entry.id];
+      if (uses.has(kept)) uses.set(kept, uses.get(kept) + 1); else waiting.push(entry);
+    }
+    if (!waiting.length) return;
+    for (const entry of waiting) {
+      const scene = [...uses].reduce((best, next) => next[1] < best[1] ? next : best)[0];
+      givenScenes[entry.id] = scene; uses.set(scene, uses.get(scene) + 1);
+    }
+    try { localStorage.setItem(SCENE_KEY, JSON.stringify(givenScenes)); } catch { /* Kept for this session. */ }
+  }
   let lastServersArgs = null;
   /** hosting.js calls this when the hosting overview changes, so cards update without waiting for the next state read. */
   function refreshServers() { if (lastServersArgs) renderServers(...lastServersArgs); }
@@ -2585,6 +2633,7 @@
     for (const name of ['operate', 'console', 'players', 'backups', 'scheduler', 'mods', 'tunnels', 'server-settings', 'server-files']) { const tab = $(name + '-tab'); if (tab) tab.disabled = !state?.server; }
     // The signature follows the display record: every visible address/reachability change must redraw the row.
     const listEl = $('server-list');
+    giveScenes(servers);
     const cardSigs = servers.map(entry => JSON.stringify([entry.id, entry.name, entry.active, entry.state, entry.ownerName, entry.playerPort ?? null, entry.configured, Boolean(entry.group), entry.group?.fingerprint ?? null, Boolean(entry.autoStart), entry.icon ?? null, entry.ownership?.state ?? null, entry.ownership?.owner ?? null, entry.publicReservedAddress ?? null, deletePlayitLine(entry), joinAddressRecord(entry), hostingFor(entry), entry.active ? state?.server?.bedrock?.public ?? null : null]));
     const signature = JSON.stringify(cardSigs);
     const syncRowInteractive = (row, entry) => {
@@ -2617,8 +2666,7 @@
       const prevImg = prev?.querySelector('img.server-photo-img');
       const row = el('li', entry.active ? 'server-row is-current' : 'server-row'); row.dataset.serverId = entry.id; row.dataset.action = 'open'; row.dataset.id = entry.id; row.dataset.cardSignature = cardSig;
       // The same landscape follows a world through renames, reordering and live updates.
-      const scene = Array.from(entry.id).reduce((sum, ch, i) => sum + (i + 1) * ch.charCodeAt(0), 0);
-      row.dataset.scene = entry.game === 'rust' ? 'rust' : worldScenes[scene % worldScenes.length];
+      row.dataset.scene = entry.game === 'rust' ? 'rust' : givenScenes[entry.id];
       const top = el('div', 'server-card-top');
       const art = el('span', 'server-card-art'); art.setAttribute('aria-hidden', 'true');
       if (entry.icon && prevImg && prevImg.getAttribute('src') === entry.icon) { art.classList.add('has-photo'); art.append(prevImg); }
@@ -2760,5 +2808,5 @@
   }
   document.addEventListener?.('visibilitychange', () => syncRemoteConsole(document.visibilityState === 'visible'));
   window.addEventListener?.('seedhost-hosting-changed', () => syncRemoteConsole(true));
-  window.seedDashboard = Object.freeze({ bind, update, refresh: () => refreshDashboard(true), renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
+  window.seedDashboard = Object.freeze({ flushProperties, bind, update, refresh: () => refreshDashboard(true), renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
 })();

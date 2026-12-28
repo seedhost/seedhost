@@ -34,11 +34,11 @@ test('tokens: one set of design tokens for both themes, old variable names are a
   const read = () => page.evaluate(() => { const s = getComputedStyle(document.documentElement); return Object.fromEntries(['--c-canvas', '--c-text', '--c-text-3', '--c-running', '--accent', '--accent-ring', '--d-base', '--ease-out', '--r-md', '--s-6', '--h-md', '--e-2'].map(k => [k, s.getPropertyValue(k).trim()])); });
   const dark = await read();
   for (const [k, v] of Object.entries(dark)) assert.ok(v, k + ' is defined');
-  assert.equal(dark['--c-canvas'].toLowerCase(), '#11181b');
+  assert.equal(dark['--c-canvas'].toLowerCase(), '#0a0d13');
   assert.equal(dark['--d-base'], '200ms');
   // The old names still resolve, but to the new token values (no parallel palette).
   const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  assert.equal(bg, 'rgb(17, 24, 27)', 'body paints the canvas token');
+  assert.equal(bg, 'rgb(10, 13, 19)', 'body paints the canvas token');
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
   const light = await read();
   assert.equal(light['--c-canvas'].toLowerCase(), '#f6f7f6');
@@ -167,7 +167,7 @@ test('command palette: Ctrl+K finds pages, worlds and actions; Enter runs; Esc c
 test('motion: pages fade in; reduced motion (OS or app setting) turns it off', async () => {
   await reset(); await openWorld();
   await click('#console-tab');
-  assert.equal(await page.locator('#console-panel').evaluate(n => getComputedStyle(n).animationName), 'seed-page-enter');
+  assert.equal(await page.locator('#console-panel').evaluate(n => getComputedStyle(n).animationName), 'stage-sheet');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await click('#players-tab');
   assert.equal(await page.locator('#players-panel').evaluate(n => getComputedStyle(n).animationName), 'none');

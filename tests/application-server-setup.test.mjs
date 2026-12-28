@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { DEFAULT_SERVER_ICON } from '../dist/src/core/default-server-icon.js';
 import { javaProbeFixture } from './java-probe-fixture.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -156,7 +157,7 @@ test('application creation locks preparation and adds a second server without di
   assert.notEqual(library.server.id, before.id);
   assert.notEqual(library.server.playerPort, 25565, 'a newly created world has a distinct port for its own public tunnel');
   // The first server keeps its own lineage entry, folder and revision (group: null = not bound to a hosting group yet).
-  assert.deepEqual(library.servers.find(entry => entry.id === before.id), { id: before.id, name: before.name, active: false, state: 'offline', ownerName: 'this PC', configured: true, playerPort: 25565, icon: null, autoStart: false, group: null });
+  assert.deepEqual(library.servers.find(entry => entry.id === before.id), { id: before.id, name: before.name, active: false, state: 'offline', ownerName: 'this PC', configured: true, playerPort: 25565, icon: `data:image/png;base64,${DEFAULT_SERVER_ICON.toString('base64')}`, ownIcon: false, autoStart: false, group: null });
   assert.ok((await readdir(before.serverDir)).includes('server.jar'), 'the first server keeps its own managed copy');
   const corrupt = await fixture(t, { tamper: true });
   await assert.rejects(corrupt.app.createServer(corrupt.input), /integrity/);
@@ -176,7 +177,7 @@ test('application creation adopts verified prepared bytes into normal ownership 
   assert.deepEqual(server.profile.args, ['-Xms512M', '-Xmx1024M', '-jar', 'server.jar', 'nogui']);
   assert.equal((await f.app.listSnapshots()).length, 1);
   // Deliberate update (new-world defaults): the first revision also carries server.properties with the whitelist off.
-  assert.deepEqual((await readSnapshot(server.storeDir, server.snapshotId)).files.map(x => x.path).sort(), ['eula.txt', 'server.jar', 'server.properties']);
+  assert.deepEqual((await readSnapshot(server.storeDir, server.snapshotId)).files.map(x => x.path).sort(), ['eula.txt', 'server-icon.png', 'server.jar', 'server.properties']);
   assert.equal((await readdir(f.root)).some(x => x.startsWith('server-setup-')), false, 'own source cleaned after durable adoption');
 });
 

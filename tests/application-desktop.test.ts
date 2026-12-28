@@ -89,8 +89,10 @@ test('real desktop IPC holds start preflight lock without a Run popup and reject
     await app.evaluate(()=>{(globalThis as any).__reviewDecision?.();(globalThis as any).__reviewRestoreStatus?.();}).catch(()=>{});
     await page.evaluate(()=>(window as any).__reviewStart).catch(()=>{});
     await page.evaluate(()=>(window as any).seedhost.call('stopServer')).catch(()=>{});
-    console.log('Holding visible desktop regression window for 90 seconds for inspection.');
-    await new Promise(r=>setTimeout(r,90000));
+    if(!process.env.SEEDHOST_NO_HOLD){
+      console.log('Holding visible desktop regression window for 90 seconds for inspection.');
+      await new Promise(r=>setTimeout(r,90000));
+    }
     await app.close();
   }
 });

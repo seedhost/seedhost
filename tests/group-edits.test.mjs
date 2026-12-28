@@ -135,7 +135,8 @@ test('any group member can rename the server and set/remove its photo, syncing c
   await member.setServerIcon(memberId, null);
   await relay.settled();
   await owner.syncGroupWorld();
-  assert.equal((await owner.getState()).server.icon, null, 'member photo removal reached owner');
+  assert.equal((await owner.getState()).server.ownIcon, false, 'member photo removal reached owner');
+  assert.match((await owner.getState()).server.icon, /^data:image\/png;base64,/, 'removal restores the SeedHost logo');
 });
 
 test('resetWorld: solo world supports random/same/custom seeds, creates pinned backup first, removes only world folders, refuses while running', async (t) => {

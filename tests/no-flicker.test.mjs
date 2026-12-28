@@ -260,6 +260,7 @@ test('partial updates keep unchanged sibling DOM nodes, images, open menus, focu
   assert.deepEqual(friendsKeep, { carolSame: true, carolMenuOpen: true, erinReqSame: true, group2Same: true }, 'unchanged Friends/Requests/Groups cards must reuse DOM nodes');
 
   // 3) Sharing -> Group (#friend-list): changing custody/holder without changing members keeps member nodes.
+  await page.locator('#worlds-toggle').click();
   await page.locator('#rail-servers .rail-server[data-server-id="alpha"]').click();
   await page.waitForFunction(() => document.body.classList.contains('in-workspace'));
   await page.evaluate(() => window.seedNav.select('peers'));

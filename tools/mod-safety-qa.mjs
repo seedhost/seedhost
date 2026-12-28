@@ -170,6 +170,13 @@ export const SCENARIOS = [
       assert.equal(await qa.text('#activity-message'), 'Updating Fabric Loader to 0.20.1 so your mods work…');
       assert.equal(await qa.text('#action-loading .loading-label'), 'Updating Fabric Loader to 0.20.1 so your mods work…');
       await qa.audit({ clip: [...CLIP, '#action-loading .loading-label'], contrast: { ...READ, '#action-loading .loading-label': 3.5 } });
+      // On screen in full, clear of the dock and the window buttons.
+      const place = await page.evaluate(() => {
+        const box = s => document.querySelector(s).getBoundingClientRect(), a = box('#action-loading'), label = document.querySelector('#action-loading .loading-label');
+        const hit = b => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        return { inside: a.top >= 0 && a.left >= 0 && a.bottom <= innerHeight && a.right <= innerWidth, dock: hit(box('.server-tabs')), buttons: hit(box('.window-controls')), whole: label.scrollHeight <= label.clientHeight + 1 };
+      });
+      assert.deepEqual(place, { inside: true, dock: false, buttons: false, whole: true });
       await qa.shot('mod-safety-loader-busy');
     } finally {
       await page.evaluate(() => window.dashboardFixture.releaseCall('startServer'));

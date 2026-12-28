@@ -34,7 +34,7 @@ export async function launch(root, extraArgs = []) {
   const page = await app.firstWindow(); page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await page.waitForFunction(() => document.querySelector('#splash').hidden);
+  await page.waitForFunction(() => document.querySelector('#splash')?.hidden === true);
   return { app, page, errors };
 }
 
@@ -45,7 +45,7 @@ export function context({ app, page, root, size, theme, log = () => {} }) {
     async reset(mutate) {
       await page.bringToFront();
       await page.evaluate(() => window.dashboardFixture.reset()); await page.reload();
-      await page.waitForFunction(() => document.querySelector('#splash').hidden);
+      await page.waitForFunction(() => document.querySelector('#splash')?.hidden === true);
       await app.evaluate(({ BrowserWindow }, [w, h]) => { const win = BrowserWindow.getAllWindows()[0]; win.setFullScreen(false); if (win.isMaximized()) win.unmaximize(); win.setSize(w, h); }, size);
       await page.waitForFunction(([w]) => Math.abs(innerWidth - w) < 40, size);
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);

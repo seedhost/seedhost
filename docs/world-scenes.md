@@ -1,22 +1,25 @@
-# World card artwork
+# World landscapes
 
-The twelve panoramas in `apps/desktop/` are original SeedHost artwork. The [offline renderer](../tools/render-world-scenes.mjs) places the eye 1.62 blocks above a foreground ledge, then traces a ray per pixel through stepped terrain and trees. It draws grass fringes, bark, leaves and plant cutouts on a 16 × 16 grid near the camera. Flat face shading, canopy shadows and a layer of square cloud tiles replace cinematic lighting and reflections.
+The fifteen landscapes in `apps/desktop/worlds/` are captures of real Minecraft worlds: alpine, autumn, canyon, coast, desert, icebergs, icespikes, jungle, mangrove, mushroom, orchard, palegarden, redwood, rust and vista.
 
-| 1–4 | 5–8 | 9–12 |
-| --- | --- | --- |
-| `grove.png` – oak-lined river | `birch.png` – birch clearing | `fjord.png` – glacial inlet |
-| `alpine.png` – snowy peaks | `canyon.png` – sandstone arch | `marsh.png` – moonlit willows |
-| `mesa.png` – desert buttes | `coast.png` – chalk sea stacks | `highlands.png` – wildflower meadow |
-| `lagoon.png` – jungle islands | `orchard.png` – cherry blossoms | `sunset.png` – acacias at sundown |
+Each has five files:
 
-## Provenance and license
+| File | Use |
+| --- | --- |
+| `<scene>-day.webp`, `<scene>-night.webp` | Window-size stills. A stopped world is shown at night, a running one by day. |
+| `thumb-<scene>-day.webp`, `thumb-<scene>-night.webp` | Cards and small pictures |
+| `<scene>.webm` | Silent loop shown while the world runs and the window is in front. The still covers loading, reduced motion and inactive windows. |
 
-Official Minecraft screenshots in [Forest](https://www.minecraft.net/en-us/article/forest), [Meadow](https://www.minecraft.net/en-us/article/around-block--meadow), [Badlands](https://www.minecraft.net/en-us/article/around-block--badlands) and [Plains](https://www.minecraft.net/en-us/article/around-block--plains) were visual references for scale, terrain and cloud shapes. The renderer uses only coordinates, hand-chosen colors and deterministic noise. No screenshot pixels, game textures, models or other third-party assets are included or read by the renderer.
+## How they were made
 
-The renderer and generated images are covered by the repository’s [MIT license](../LICENSE). Commercial use and modification are permitted. Include the copyright and permission notices when distributing copies or substantial portions. This license does not cover the linked references.
+Minecraft 26.3 on Fabric with Tectonic terrain, Voxy and Voxy SeedGen for distant land, and the Photon shader through Iris. The camera moved on a scripted path. The newer views were filmed only after SeedGen reported all land out to 288 chunks finished; alpine, coast, orchard and rust are earlier takes, kept once repeated shots stopped changing.
 
-## Regeneration and review
+## Rights
 
-Run `node tools/render-world-scenes.mjs` from the repository root to regenerate all twelve 960 × 312 images. To check reproducibility without overwriting artwork, copy the script to a scratch `tools/` directory, create its sibling `apps/desktop/` directory, run the copy with the same Node version and compare the files byte for byte. Only Node built-ins are needed. The app loads the checked-in PNGs, not the renderer.
+These pictures show Minecraft and are not covered by the repository's [MIT license](../LICENSE). Their use follows the [Minecraft Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines). SeedHost is not affiliated with Mojang or Microsoft.
 
-Run `node --test tests/world-scenes.test.mjs` to check dimensions, opaque RGB format, uniqueness, the 400 KiB per-file limit and visual details including the square sun and the welcome crop’s oak. Review all twelve sharp originals and simulate a 2.35 px blur **after** scaling to card size (350 × 120 and 318 × 88). Keep the blur out of the PNGs.
+Run `node --test tests/world-scenes.test.mjs` to check that every file is present, distinct, the right shape and within its size limit.
+
+## Game type logos
+
+`apps/desktop/loader-icons/` holds the marks of Fabric, Paper, NeoForge, Forge and Rust, used only to name those projects. They belong to their owners. The Vanilla block is drawn for SeedHost.

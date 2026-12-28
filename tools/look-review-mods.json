@@ -1,0 +1,1067 @@
+[
+{
+"projectId": "P7dR8mSH",
+"slug": "fabric-api",
+"title": "Fabric API",
+"author": "modmuss50",
+"description": "Lightweight and modular API providing common hooks and intercompatibility measures utilized by mods using the Fabric toolchain.",
+"downloads": 309417129,
+"iconUrl": "https://cdn.modrinth.com/data/P7dR8mSH/icon.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "AANobbMI",
+"slug": "sodium",
+"title": "Sodium",
+"author": "jellysquid3",
+"description": "A high-performance rendering engine replacement for Minecraft, which greatly improves frame rates and reduces micro-stutter.",
+"downloads": 270933383,
+"iconUrl": "https://cdn.modrinth.com/data/AANobbMI/295862f4724dc3f78df3447ad6072b2dcd3ef0c9_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "YL57xq9U",
+"slug": "iris",
+"title": "Iris Shaders",
+"author": "coderbot",
+"description": "A modern shader pack loader for Minecraft intended to be compatible with existing OptiFine shader packs",
+"downloads": 206540341,
+"iconUrl": "https://cdn.modrinth.com/data/YL57xq9U/18d0e7f076d3d6ed5bedd472b853909aac5da202_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "NNAgCjsB",
+"slug": "entityculling",
+"title": "Entity Culling",
+"author": "tr7zw",
+"description": "Using async path-tracing to hide Block-/Entities that are not visible",
+"downloads": 204603920,
+"iconUrl": "https://cdn.modrinth.com/data/NNAgCjsB/7873452d6cede4daed12da3d7d8c193ab88b4fd6_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "9s6osm5g",
+"slug": "cloth-config",
+"title": "Cloth Config API",
+"author": "shedaniel",
+"description": "Configuration Library for Minecraft Mods",
+"downloads": 199252728,
+"iconUrl": "https://cdn.modrinth.com/data/9s6osm5g/ed8a2316cbb6f4fc5f510e8e13a59a85cbbbff4d_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "uXXizFIs",
+"slug": "ferrite-core",
+"title": "FerriteCore",
+"author": "malte0811",
+"description": "Memory usage optimizations",
+"downloads": 179144197,
+"iconUrl": "https://cdn.modrinth.com/data/uXXizFIs/222a126f26f8f9ae1eb339f3b767677f18bff31f_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "mOgUt4GM",
+"slug": "modmenu",
+"title": "Mod Menu",
+"author": "Prospector",
+"description": "Adds a mod menu to view the list of mods you have installed.",
+"downloads": 173079078,
+"iconUrl": "https://cdn.modrinth.com/data/mOgUt4GM/5a20ed1450a0e1e79a1fe04e61bb4e5878bf1d20.png",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "gvQqBUqZ",
+"slug": "lithium",
+"title": "Lithium",
+"author": "jellysquid3",
+"description": "No-compromises game logic optimization mod, useful for both single-player games and multi-player servers.",
+"downloads": 155810674,
+"iconUrl": "https://cdn.modrinth.com/data/gvQqBUqZ/bcc8686c13af0143adf4285d741256af824f70b7_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "5ZwdcRci",
+"slug": "immediatelyfast",
+"title": "ImmediatelyFast",
+"author": "RaphiMC",
+"description": "Speed up immediate mode rendering in Minecraft",
+"downloads": 148629153,
+"iconUrl": "https://cdn.modrinth.com/data/5ZwdcRci/e57b6b451425692ac17ad322d5e14bea686a383a_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "1eAoo2KR",
+"slug": "yacl",
+"title": "YetAnotherConfigLib (YACL)",
+"author": "isxander",
+"description": "A builder-based configuration library for Minecraft!",
+"downloads": 144037433,
+"iconUrl": "https://cdn.modrinth.com/data/1eAoo2KR/08c0cd32515e260f4bb20bbc0696510041523f9a_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "Ha28R6CL",
+"slug": "fabric-language-kotlin",
+"title": "Fabric Language Kotlin",
+"author": "modmuss50",
+"description": "This is a mod that enables usage of the Kotlin programming language for Fabric mods.",
+"downloads": 139281227,
+"iconUrl": "https://cdn.modrinth.com/data/Ha28R6CL/72c3d74aeb665e45aea93a945a01474cbce3b7da_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "1bokaNcj",
+"slug": "xaeros-minimap",
+"title": "Xaero's Minimap",
+"author": "thexaero",
+"description": "Displays a map of the nearby world terrain, players, mobs, entities in the corner of your screen. Lets you create waypoints which help you find the locations yo",
+"downloads": 126925086,
+"iconUrl": "https://cdn.modrinth.com/data/1bokaNcj/354080f65407e49f486fcf9c4580e82c45ae63b8_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "optional"
+},
+{
+"projectId": "BVzZfTc1",
+"slug": "entitytexturefeatures",
+"title": "[ETF] Entity Texture Features",
+"author": "Traben",
+"description": "Emissive, Random & Custom texture support for entities in resourcepacks just like Optifine but for Fabric",
+"downloads": 118899654,
+"iconUrl": "https://cdn.modrinth.com/data/BVzZfTc1/af683d206d50b05258d865b0d6e4aa2f2cee12f2_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "OhduvhIc",
+"slug": "veinminer",
+"title": "VeinMiner",
+"author": "Miraculixx",
+"description": "Mine the whole vein on mining a single ore/block. Make the tedious mining experience to something satisfying and fun! FTB Ultimine alternative",
+"downloads": 118517280,
+"iconUrl": "https://cdn.modrinth.com/data/OhduvhIc/5ea1f538e66ee4d4e5e571ad952cba0e06e0bd5c.png",
+"placement": [
+"server"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "required"
+},
+{
+"projectId": "lhGA9TYQ",
+"slug": "architectury-api",
+"title": "Architectury API",
+"author": "shedaniel",
+"description": "An intermediary api aimed to ease developing multiplatform mods.",
+"downloads": 115110389,
+"iconUrl": "https://cdn.modrinth.com/data/lhGA9TYQ/05fe3a61c28faaccaec3533b92e1b321edde7bf6_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "PtjYWJkn",
+"slug": "sodium-extra",
+"title": "Sodium Extra",
+"author": "FlashyReese",
+"description": "A Sodium addon that adds features that shouldn't be in Sodium.",
+"downloads": 115072123,
+"iconUrl": "https://cdn.modrinth.com/data/PtjYWJkn/0df4fb22a11e1dcb5e83cb0aadd275b571aca7a9_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "4I1XuqiY",
+"slug": "entity-model-features",
+"title": "[EMF] Entity Model Features",
+"author": "Traben",
+"description": "EMF is an, OptiFine format, Custom Entity Model replacement mod available for Fabric and Forge.",
+"downloads": 112668216,
+"iconUrl": "https://cdn.modrinth.com/data/4I1XuqiY/6e5bbd0d06b1741bfdab6c0cfab6de8fdaf0064c_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "NcUtCpym",
+"slug": "xaeros-world-map",
+"title": "Xaero's World Map",
+"author": "thexaero",
+"description": "Adds a full screen world map which shows you what you have explored in the world. Works great together with Xaero's Minimap.",
+"downloads": 111638795,
+"iconUrl": "https://cdn.modrinth.com/data/NcUtCpym/354080f65407e49f486fcf9c4580e82c45ae63b8_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "optional"
+},
+{
+"projectId": "EsAfCjCV",
+"slug": "appleskin",
+"title": "AppleSkin",
+"author": "squeek502",
+"description": "Food/hunger-related HUD improvements",
+"downloads": 105310746,
+"iconUrl": "https://cdn.modrinth.com/data/EsAfCjCV/icon.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "MPCX6s5C",
+"slug": "not-enough-animations",
+"title": "Not Enough Animations",
+"author": "tr7zw",
+"description": "Bringing first-person animations to the third-person",
+"downloads": 99797990,
+"iconUrl": "https://cdn.modrinth.com/data/MPCX6s5C/b97fd5f7a893165052408b747286d6eb38d57abb_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "Bh37bMuy",
+"slug": "reeses-sodium-options",
+"title": "Reese's Sodium Options",
+"author": "FlashyReese",
+"description": "Alternative Options Menu for Sodium",
+"downloads": 94103005,
+"iconUrl": "https://cdn.modrinth.com/data/Bh37bMuy/icon.png",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "u6dRKJwZ",
+"slug": "jei",
+"title": "Just Enough Items (JEI)",
+"author": "mezz",
+"description": "View Items and Recipes",
+"downloads": 90867760,
+"iconUrl": "https://cdn.modrinth.com/data/u6dRKJwZ/4a3f18ac0d096c9f8e9176984c44be4e58f94c89_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "zV5r3pPn",
+"slug": "3dskinlayers",
+"title": "3D Skin Layers",
+"author": "tr7zw",
+"description": "Render the player skin layer in 3d!",
+"downloads": 89867088,
+"iconUrl": "https://cdn.modrinth.com/data/zV5r3pPn/ff7010d4ec0275609866c8b0f603b25e25949c08_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "dxa0Bm8m",
+"slug": "veinminer-client",
+"title": "VeinMiner Hotkey",
+"author": "Miraculixx",
+"description": "Veinminer Addon - Use a hotkey to veinmine with a dynamic crosshair & block highlighting",
+"downloads": 89133430,
+"iconUrl": "https://cdn.modrinth.com/data/dxa0Bm8m/3cfaaf9dcd74090bf78a03650ee43bf864d21ea5_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "nmDcB62a",
+"slug": "modernfix",
+"title": "ModernFix",
+"author": "embeddedt",
+"description": "All-in-one mod that improves performance, reduces memory usage, and fixes many bugs. Compatible with all your favorite performance mods!",
+"downloads": 88868665,
+"iconUrl": "https://cdn.modrinth.com/data/nmDcB62a/2af94de5e08ae54567ee86b968fc7ce076d9fee5_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "1IjD5062",
+"slug": "continuity",
+"title": "Continuity",
+"author": "Pepper_Bell",
+"description": "A Minecraft mod that allows for efficient connected textures",
+"downloads": 84492101,
+"iconUrl": "https://cdn.modrinth.com/data/1IjD5062/icon.png",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "8BmcQJ2H",
+"slug": "geckolib",
+"title": "Geckolib",
+"author": "Gecko",
+"description": "A 3D animation library for entities, blocks, items, armor, and more!",
+"downloads": 83328515,
+"iconUrl": "https://cdn.modrinth.com/data/8BmcQJ2H/012d1aadbc754995de66e8c149a56aa10b63fe05_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "optional"
+},
+{
+"projectId": "eXts2L7r",
+"slug": "placeholder-api",
+"title": "Text Placeholder API",
+"author": "Patbox",
+"description": "Placeholder and Text manipulation library for your Minecraft mods.",
+"downloads": 82617866,
+"iconUrl": "https://cdn.modrinth.com/data/eXts2L7r/e9c9990896e6422bffc5f73d2c41b8f077348f83.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "9eGKb6K1",
+"slug": "simple-voice-chat",
+"title": "Simple Voice Chat",
+"author": "henkelmax",
+"description": "A working voice chat in Minecraft!",
+"downloads": 82278644,
+"iconUrl": "https://cdn.modrinth.com/data/9eGKb6K1/icon.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "51shyZVL",
+"slug": "moreculling",
+"title": "More Culling",
+"author": "FX",
+"description": "A mod that changes how multiple types of culling are handled in order to improve performance",
+"downloads": 81600187,
+"iconUrl": "https://cdn.modrinth.com/data/51shyZVL/c51b07193b56e952269ef50101d12aecba2b4747_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "nvQzSEkH",
+"slug": "jade",
+"title": "Jade 🔍",
+"author": "Snownee",
+"description": "Shows information about what you are looking at. (Hwyla/Waila fork for Minecraft 1.16+)",
+"downloads": 78415084,
+"iconUrl": "https://cdn.modrinth.com/data/nvQzSEkH/b04217bc2b7dc524c4d12f81ff42cc1cefb9b0fc_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "w7ThoJFB",
+"slug": "zoomify",
+"title": "Zoomify (Zoom)",
+"author": "isxander",
+"description": "A zoom mod with infinite customizability.",
+"downloads": 77477293,
+"iconUrl": "https://cdn.modrinth.com/data/w7ThoJFB/e2de67a0bfb9e8aa2347982ab3ec5463f26cca31_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "LQ3K71Q1",
+"slug": "dynamic-fps",
+"title": "Dynamic FPS",
+"author": "juliand665",
+"description": "Reduce resource usage while Minecraft is in the background, idle, or on battery.",
+"downloads": 77101837,
+"iconUrl": "https://cdn.modrinth.com/data/LQ3K71Q1/5056368d0d87c1a9f3efead0cb48ab39a4ea87bf_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "ohNO6lps",
+"slug": "forge-config-api-port",
+"title": "Forge Config API Port",
+"author": "Fuzs",
+"description": "NeoForge's & Forge's config systems provided to other modding ecosystems. Designed for a multiloader architecture.",
+"downloads": 75875559,
+"iconUrl": "https://cdn.modrinth.com/data/ohNO6lps/cb3b942cc18a66a0f35f802e004713f134e46cc2_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "e0M1UDsY",
+"slug": "collective",
+"title": "Collective",
+"author": "Serilum",
+"description": "🎓 Collective is a shared library with common code for all of Serilum's mods.",
+"downloads": 75742692,
+"iconUrl": "https://cdn.modrinth.com/data/e0M1UDsY/f5e4fe9ac298e2c14591920d6bda937c566accd0_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "Wq5SjeWM",
+"slug": "fancymenu",
+"title": "FancyMenu",
+"author": "Keksuccino",
+"description": "Customize Minecraft's menus with ease!",
+"downloads": 73310291,
+"iconUrl": "https://cdn.modrinth.com/data/Wq5SjeWM/e4e82d028244a1326e6d346bf5b5336140576bb9_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "optional"
+},
+{
+"projectId": "QAGBst4M",
+"slug": "puzzles-lib",
+"title": "Puzzles Lib",
+"author": "Fuzs",
+"description": "Why is it called Puzzles? That's the puzzle.",
+"downloads": 70076222,
+"iconUrl": "https://cdn.modrinth.com/data/QAGBst4M/c78216c61f65b6ce82593e4e92e9c358402bb524_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "J81TRJWm",
+"slug": "konkrete",
+"title": "Konkrete",
+"author": "Keksuccino",
+"description": "Just another boring library mod.",
+"downloads": 69200123,
+"iconUrl": "https://cdn.modrinth.com/data/J81TRJWm/f27c753fd9ec7944b49f4fe2d7cfd32527340183_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "aC3cM3Vq",
+"slug": "mouse-tweaks",
+"title": "Mouse Tweaks",
+"author": "YaLTeR",
+"description": "Enhances inventory management by adding various functions to the mouse buttons. ",
+"downloads": 68986463,
+"iconUrl": "https://cdn.modrinth.com/data/aC3cM3Vq/6c0eaa4e60a9c87f4766f222ff63286f09da32c0_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "MBAkmtvl",
+"slug": "balm",
+"title": "Balm",
+"author": "BlayTheNinth",
+"description": "Abstraction Layer for Multi-Loader Mods",
+"downloads": 68344300,
+"iconUrl": "https://cdn.modrinth.com/data/MBAkmtvl/285b7bcfd6e525c043e640b08f3efc0cde90f7dd_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "yBW8D80W",
+"slug": "lambdynamiclights",
+"title": "LambDynamicLights - Dynamic Lights",
+"author": "LambdAurora",
+"description": "Adds dynamic lights to Minecraft as the most feature-complete and optimized dynamic lighting mod.",
+"downloads": 68246584,
+"iconUrl": "https://cdn.modrinth.com/data/yBW8D80W/d4f5c3ff8df7caf024178b04eca6d69f95979cfe_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "qQyHxfxd",
+"slug": "no-chat-reports",
+"title": "No Chat Reports",
+"author": "Aizistral",
+"description": "Makes chat unreportable (where possible)",
+"downloads": 65044861,
+"iconUrl": "https://cdn.modrinth.com/data/qQyHxfxd/0a88ddeb37b96a2a9e514db545253012368fe924.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "qyVF9oeo",
+"slug": "sound-physics-remastered",
+"title": "Sound Physics Remastered",
+"author": "henkelmax",
+"description": "A Minecraft mod that provides realistic sound attenuation, reverberation, and absorption through blocks.",
+"downloads": 60154166,
+"iconUrl": "https://cdn.modrinth.com/data/qyVF9oeo/798fbfae58ec95ad51f3e1d522b43227306c326c.png",
+"placement": [
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "optional"
+},
+{
+"projectId": "OsZiaDHq",
+"slug": "creativecore",
+"title": "CreativeCore",
+"author": "creativemd",
+"description": "A core mod",
+"downloads": 58851894,
+"iconUrl": "https://cdn.modrinth.com/data/OsZiaDHq/4953ecd3c0c8b185b2a56d64cdb104b03f3e5038_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "optional"
+},
+{
+"projectId": "Wb5oqrBJ",
+"slug": "chat-heads",
+"title": "Chat Heads",
+"author": "dzwdz",
+"description": "See who you're chatting with!",
+"downloads": 56155845,
+"iconUrl": "https://cdn.modrinth.com/data/Wb5oqrBJ/icon.png",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "CVT4pFB2",
+"slug": "melody",
+"title": "Melody",
+"author": "Keksuccino",
+"description": "OpenAL-based library mod for playing background music.",
+"downloads": 56002832,
+"iconUrl": "https://cdn.modrinth.com/data/CVT4pFB2/87ac2562f06b104c827d322b4b937bad8fac5fbc_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "ccKDOlHs",
+"slug": "owo-lib",
+"title": "oωo (owo-lib)",
+"author": "glisco",
+"description": "A general utility, GUI and config library for modding on Fabric and Quilt",
+"downloads": 53604571,
+"iconUrl": "https://cdn.modrinth.com/data/ccKDOlHs/42c9fe358c72dd5afda078271c574c325e963d19_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "k2ZPuTBm",
+"slug": "essential",
+"title": "Essential Mod",
+"author": "SparkUniverse",
+"description": "Enhance your Minecraft with one simple mod. Host worlds for free, chat with friends, and so much more!",
+"downloads": 51896825,
+"iconUrl": "https://cdn.modrinth.com/data/k2ZPuTBm/7f7ac7cf2a46d5f02e9644372c44b3095ad61ffb_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "uy4Cnpcm",
+"slug": "bookshelf-lib",
+"title": "Bookshelf",
+"author": "Darkhax",
+"description": "An open source library for other mods!",
+"downloads": 51419356,
+"iconUrl": "https://cdn.modrinth.com/data/uy4Cnpcm/002e73d916fb63c9c85e212ac47fde4ef9c4a65f.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "hYykXjDp",
+"slug": "fzzy-config",
+"title": "Fzzy Config",
+"author": "fzzyhmstrs",
+"description": "Config API with automatic GUIs, powerful validation options, server-client sync, and more!",
+"downloads": 48364924,
+"iconUrl": "https://cdn.modrinth.com/data/hYykXjDp/11f469b1bf1f201a95c2e3ddc09ca47d85c3ed53.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "fQEb0iXm",
+"slug": "krypton",
+"title": "Krypton",
+"author": "astei",
+"description": "A mod to optimize the Minecraft networking stack",
+"downloads": 48074779,
+"iconUrl": "https://cdn.modrinth.com/data/fQEb0iXm/3ea60899d060a9286e03b87bfa9e71d0cbe2dde7_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "Orvt0mRa",
+"slug": "indium",
+"title": "Indium",
+"author": "comp500",
+"description": "Sodium addon providing support for the Fabric Rendering API, based on Indigo",
+"downloads": 46902352,
+"iconUrl": "https://cdn.modrinth.com/data/Orvt0mRa/13f4ab01fac350702ba20871c9f964064073a5e2_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "uLbm7CG6",
+"slug": "language-reload",
+"title": "Language Reload",
+"author": "Jerozgen",
+"description": "Reduces load times and adds fallbacks for languages",
+"downloads": 46812225,
+"iconUrl": "https://cdn.modrinth.com/data/uLbm7CG6/9cae8ec18cac3b1cc6ef1efa239f381d669264e6.png",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "kkmrDlKT",
+"slug": "terrablender",
+"title": "TerraBlender",
+"author": "Adubbz",
+"description": "A library mod for adding biomes in a simple and compatible manner!",
+"downloads": 46087703,
+"iconUrl": "https://cdn.modrinth.com/data/kkmrDlKT/ffe690c604b123c63ee77a5baf76cf008cb73663.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "Wnxd13zP",
+"slug": "clumps",
+"title": "Clumps",
+"author": "jaredlll08",
+"description": "Clumps XP orbs together to reduce lag",
+"downloads": 45939777,
+"iconUrl": "https://cdn.modrinth.com/data/Wnxd13zP/6a965bb7974c3e759a53a1c89c35de4acd4cf86a_96.webp",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "optional"
+},
+{
+"projectId": "twkfQtEc",
+"slug": "moonlight",
+"title": "Moonlight Lib",
+"author": "MehVahdJukaar",
+"description": "dynamic data pack and registration, villager activities, custom map marker and a lot more",
+"downloads": 45856030,
+"iconUrl": "https://cdn.modrinth.com/data/twkfQtEc/icon.png",
+"placement": [
+"server",
+"client"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "required",
+"serverSide": "required"
+},
+{
+"projectId": "fuuu3xnx",
+"slug": "searchables",
+"title": "Searchables",
+"author": "jaredlll08",
+"description": "Searchables is a library mod that adds helper methods that allow for searching and filtering elements based on components, as well as offering built in auto-com",
+"downloads": 45673112,
+"iconUrl": "https://cdn.modrinth.com/data/fuuu3xnx/206971d54b37b30a2e728b1c194f7f096963d05a_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "xv94TkTM",
+"slug": "controlling",
+"title": "Controlling",
+"author": "jaredlll08",
+"description": "Adds a search bar to the Key-Bindings menu",
+"downloads": 45560857,
+"iconUrl": "https://cdn.modrinth.com/data/xv94TkTM/bdb6feb3d04ca37da4ed5aa73fef062a39d8b3e5_96.webp",
+"placement": [
+"client"
+],
+"sides": [
+"client"
+],
+"clientSide": "required",
+"serverSide": "unsupported"
+},
+{
+"projectId": "VSNURh3q",
+"slug": "c2me-fabric",
+"title": "Concurrent Chunk Management Engine (Fabric)",
+"author": "ishland",
+"description": "A Fabric mod designed to improve the chunk performance of Minecraft.",
+"downloads": 45274992,
+"iconUrl": "https://cdn.modrinth.com/data/VSNURh3q/3c2ce471054466712a44c8758a03e03bb868f93b_96.webp",
+"placement": [
+"server"
+],
+"sides": [
+"server",
+"client"
+],
+"clientSide": "optional",
+"serverSide": "required"
+}
+]

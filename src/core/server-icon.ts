@@ -1,6 +1,7 @@
-import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { DEFAULT_SERVER_ICON } from './default-server-icon.js';
 import { MAX_PROFILE_PHOTO_BYTES, validateProfilePhoto } from './account-profile.js';
 
 /** Minecraft reads a 64x64 PNG named server-icon.png from the server folder for its multiplayer server list. */
@@ -53,6 +54,16 @@ export async function readServerIconDataUrl(serverDir: string): Promise<string |
 export async function readServerIcon(serverDir: string): Promise<Buffer | null> {
   const dataUrl = await readServerIconDataUrl(serverDir);
   return dataUrl ? Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64') : null;
+}
+
+const DEFAULT_ICON_URL = `data:image/png;base64,${DEFAULT_SERVER_ICON.toString('base64')}`;
+/** Whether the owner picked a picture: the SeedHost logo every new server starts with isn't one. */
+export const isOwnServerIcon = (dataUrl: string | null): boolean => dataUrl !== null && dataUrl !== DEFAULT_ICON_URL;
+
+/** Give a new server the SeedHost logo. One that brings its own picture (whatever it is) keeps it. */
+export async function addDefaultServerIcon(serverDir: string): Promise<boolean> {
+  if ((await readdir(serverDir)).some(name => name.toLowerCase() === SERVER_ICON_FILE)) return false;
+  return writeFile(path.join(serverDir, SERVER_ICON_FILE), DEFAULT_SERVER_ICON, { flag: 'wx' }).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; return false; });
 }
 
 /** Atomically writes a validated 64x64 server-icon.png, or deletes it when `bytes` is null. Refuses symlinks. */

@@ -432,7 +432,7 @@ type PackMod = { name: string; filePath: string; clientSide: 'required' | 'optio
 /** What a player's game needs for this world: its mods (with whether players need each), other files, and the loader. */
 export interface ClientPackContents { loader: ModLoader | null; gameVersion: string; dependencies: Record<string, string>; loaderVersion: string | null; mods: PackMod[]; files: Array<{ name: string; path: string }> }
 
-export async function clientPackContents(serverDir: string, client?: ModrinthClient): Promise<ClientPackContents> {
+export async function clientPackContents(serverDir: string, client?: ModrinthClient, options: { /** For a copy that already exists: "no mods" is an answer, "couldn't ask Modrinth" is an error. */ update?: boolean } = {}): Promise<ClientPackContents> {
   const index = await readModIndex(serverDir);
   const detected = await modTarget(serverDir, index);
   if (isPluginLoader(detected.loader)) {
@@ -454,12 +454,12 @@ export async function clientPackContents(serverDir: string, client?: ModrinthCli
   }
   const sent = new Set(playerMods([...combined.values()]));
   for (const [key, mod] of combined) if (!sent.has(mod)) combined.delete(key);
-  if (!combined.size) {
+  if (!combined.size && !options.update) {
     throw new Error('There are no client or server mods to export into a .mrpack');
   }
   // What Modrinth says players need.
   const projectIds = [...combined.values()].flatMap((mod) => mod.projectId ?? []);
-  const sides = client && projectIds.length ? await client.clientSides(projectIds).catch(() => null) : null;
+  const sides = client && projectIds.length ? await client.clientSides(projectIds).catch((error) => { if (options.update) throw error; return null; }) : null;
 
   const dependencies: Record<string, string> = { minecraft: gameVersion };
   let loaderVersion: string | null = null;
@@ -471,7 +471,7 @@ export async function clientPackContents(serverDir: string, client?: ModrinthCli
   } else if (loader === 'forge') {
     dependencies['forge'] = loaderVersion = await detectInstalledForgeVersion(serverDir, gameVersion) ?? gameVersion;
   }
-  return { loader, gameVersion, dependencies, loaderVersion, files: await clientFiles(serverDir),
+  return { loader, gameVersion, dependencies, loaderVersion, files: (await clientFiles(serverDir)).filter(file => file.name.toLowerCase() !== 'config/seedhost-pack.json'),
     mods: [...combined.values()].map((mod) => ({ name: mod.name, filePath: mod.filePath, versionId: mod.versionId, clientSide: (mod.projectId && sides?.get(mod.projectId)) || 'required' })) };
 }
 
@@ -483,7 +483,7 @@ export async function clientPackContents(serverDir: string, client?: ModrinthCli
 export async function exportClientMrpack(
   serverDir: string,
   destination: string,
-  options: { serverName: string; packName?: string; client?: ModrinthClient } = { serverName: 'SeedHost Pack' },
+  options: { serverName: string; packName?: string; client?: ModrinthClient; /** Small files for this PC's own instance, by path in the game folder. */ extra?: Array<{ name: string; data: Buffer }> } = { serverName: 'SeedHost Pack' },
 ): Promise<{ mods: number; remoteMods: number; overrideMods: number; bytes: number }> {
   if (typeof destination !== 'string' || !path.isAbsolute(destination) || !/\.mrpack$/i.test(destination)) {
     throw new Error('Choose an absolute destination ending in .mrpack');
@@ -526,6 +526,7 @@ export async function exportClientMrpack(
   }
 
   for (const file of files) zipEntries.push({ name: `client-overrides/${file.name}`, file: file.path });
+  for (const file of options.extra ?? []) zipEntries.push({ name: `client-overrides/${file.name}`, data: file.data });
   // Modrinth App shows this as the instance's picture.
   const icon = await readServerIcon(server);
   if (icon && !files.some((file) => file.name.toLowerCase() === 'icon.png')) zipEntries.push({ name: 'client-overrides/icon.png', data: icon });

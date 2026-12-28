@@ -66,7 +66,7 @@
   function setCollapsed(on, remember = true) {
     document.body.classList.toggle('sidebar-collapsed', on);
     const toggle = $('sidebar-collapse');
-    if (toggle) { toggle.setAttribute('aria-pressed', String(on)); toggle.setAttribute('aria-label', on ? 'Expand sidebar' : 'Collapse sidebar'); toggle.title = (on ? 'Expand sidebar' : 'Collapse sidebar') + ' (Ctrl+\\)'; }
+    if (toggle) { toggle.setAttribute('aria-pressed', String(on)); toggle.setAttribute('aria-label', on ? 'Full top bar' : 'Compact top bar'); toggle.title = (on ? 'Full top bar' : 'Compact top bar') + ' (Ctrl+\\)'; }
     if (remember) { try { localStorage.setItem(SIDEBAR_KEY, on ? 'collapsed' : 'expanded'); } catch {} }
     requestAnimationFrame(placeIndicator);
   }
@@ -135,7 +135,7 @@
     add('Actions', 'Notifications', () => press($('notifications-open')), { keywords: 'bell history' });
     add('Actions', 'Profile and account', () => press($('profile-open')), { keywords: 'avatar sign in out password username' });
     add('Actions', 'Keyboard shortcuts', openShortcuts, { keywords: 'keys help', shortcut: '?' });
-    add('Actions', document.body.classList.contains('sidebar-collapsed') ? 'Expand the sidebar' : 'Collapse the sidebar', () => setCollapsed(!document.body.classList.contains('sidebar-collapsed')), { keywords: 'sidebar navigation', shortcut: 'Ctrl \\' });
+    add('Actions', document.body.classList.contains('sidebar-collapsed') ? 'Full top bar' : 'Compact top bar', () => setCollapsed(!document.body.classList.contains('sidebar-collapsed')), { keywords: 'sidebar navigation', shortcut: 'Ctrl \\' });
     add('Actions', 'Quit safely', () => press($('quit-app')), { keywords: 'exit close' });
     // With a world open, its sections and actions are what people usually want: list them first.
     if (nav()?.worldOpen()) { const first = g => g !== 'Go to' && g !== 'Worlds' && g !== 'App settings'; return [...out.filter(i => first(i.group)), ...out.filter(i => !first(i.group))]; }

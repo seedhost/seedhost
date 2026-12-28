@@ -117,7 +117,7 @@ test('Settings: Hardcore sets Hard and Survival and locks both with the reason; 
   assert.equal(await page.locator('#property-difficulty-lock').isVisible(), false);
   const saves = async () => (await fixture()).calls.filter(c => c.method === 'saveServerSettings').map(c => c.payload.settings);
   await page.locator('#property-gamemode').selectOption('creative');
-  await page.waitForFunction(() => document.querySelector('#properties-feedback').textContent.includes('Verified'));
+  await page.waitForFunction(() => document.querySelector('#properties-status').textContent === 'Saved');
   assert.deepEqual(await saves(), [{ gamemode: 'creative' }]);
   await page.locator('#property-hardcore').check();
   assert.equal(await page.locator('#property-difficulty').inputValue(), 'hard');

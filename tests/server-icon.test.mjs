@@ -7,6 +7,7 @@ import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { RelayNode } from '../dist/src/core/relay.js';
 import { validateCall } from '../dist/src/core/ipc-policy.js';
 import { validateServerIcon, readServerIconDataUrl, writeServerIcon } from '../dist/src/core/server-icon.js';
+import { DEFAULT_SERVER_ICON } from '../dist/src/core/default-server-icon.js';
 import { makePng } from './png-fixture.mjs';
 
 const fixture = path.resolve('tools/fake-java-server.mjs');
@@ -45,8 +46,9 @@ test('setServerIcon writes 64x64 server-icon.png, exposes data URL in getState, 
   await app.importExisting(source, true);
   await app.saveProfile({ executable: process.execPath, args: [fixture, '--lifetime-ms=20000'], stopTimeoutSeconds: 5 });
   const s0 = await app.getState();
-  assert.equal(s0.server.icon, null);
-  assert.equal(s0.servers[0].icon, null);
+  const logo = `data:image/png;base64,${DEFAULT_SERVER_ICON.toString('base64')}`;
+  assert.equal(s0.server.icon, logo, 'a new server starts with the SeedHost logo');
+  assert.equal(s0.servers[0].icon, logo);
 
   const png = makePng(64, 64, [24, 180, 120, 255]);
   const saved = await app.setServerIcon(s0.server.id, png.toString('base64'));
@@ -63,11 +65,11 @@ test('setServerIcon writes 64x64 server-icon.png, exposes data URL in getState, 
   await assert.rejects(app.setServerIcon(s0.server.id, null), /stop/i);
   await app.stopServer();
 
-  // Remove clears file and state icon.
+  // Removing the photo brings the SeedHost logo back.
   const removed = await app.setServerIcon(s0.server.id, null);
-  assert.equal(removed.icon, null);
-  await assert.rejects(readFile(path.join(s0.server.serverDir, 'server-icon.png')), /ENOENT/);
-  assert.equal((await app.getState()).server.icon, null);
+  assert.equal(removed.icon, logo);
+  assert.deepEqual(await readFile(path.join(s0.server.serverDir, 'server-icon.png')), DEFAULT_SERVER_ICON);
+  assert.equal((await app.getState()).server.icon, logo);
 
   // writeServerIcon rejects wrong size directly.
   await assert.rejects(writeServerIcon(s0.server.serverDir, makePng(48, 48)), /64/);

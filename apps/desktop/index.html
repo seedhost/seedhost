@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-accent="sprout" data-background="moss" data-density="comfortable" data-depth="soft" data-motion="full">
+<html lang="en" data-theme="dark" data-accent="amber" data-background="moss" data-density="comfortable" data-depth="soft" data-motion="full">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -33,6 +33,8 @@
   <link rel="stylesheet" href="report-issue.css">
   <link rel="stylesheet" href="rust.css">
   <link rel="stylesheet" href="premium.css">
+  <link rel="stylesheet" href="stage.css">
+  <link rel="stylesheet" href="mod-drop.css">
   <script src="loading.js" defer></script>
   <script src="tooltips.js" defer></script>
   <script src="sounds.js" defer></script>
@@ -60,6 +62,8 @@
   <script src="report-issue.js" defer></script>
   <script src="rust.js" defer></script>
   <script src="premium.js" defer></script>
+  <script src="stage.js" defer></script>
+  <script src="mod-drop.js" defer></script>
 </head>
 <body class="is-splashing">
   <dialog id="profile-dialog" class="sheet account-dialog profile-dialog" aria-labelledby="profile-title">
@@ -214,7 +218,7 @@
       <div class="sidebar-brand"><img class="logo brand-logo" src="icon.png" alt=""><svg class="seed-wordmark brand-name" role="img"><title>SeedHost</title><use href="#seed-wordmark"/></svg><span id="app-channel" class="chip" hidden></span></div>
       <button id="command-open" type="button" class="command-open" aria-haspopup="dialog" aria-controls="command-palette" data-hint="Search worlds, pages and actions (Ctrl+K)"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="command-open-label">Search or jump…</span><kbd class="kbd-hint">Ctrl K</kbd></button>
       <p class="nav-heading sr-only" id="nav-heading">Navigate</p>
-      <div class="nav-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="nav-heading" aria-owns="settings-tab">
+      <div class="nav-tabs" role="tablist" aria-orientation="horizontal" aria-labelledby="nav-heading" aria-owns="settings-tab">
         <button id="operate-tab" class="nav-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="operate-panel" tabindex="0"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><span class="nav-copy"><span class="nav-text">My server</span><span class="nav-sub">Start, backups &amp; mods</span></span><span id="nav-server-led" class="led" aria-hidden="true"></span></button>
         <button id="console-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="console-panel" tabindex="-1" hidden><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-console"/></svg></span><span class="nav-copy"><span class="nav-text">Console</span><span class="nav-sub">Live server output</span></span></button>
         <button id="friends-tab" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="friends-panel" tabindex="-1"><span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-friends"/></svg></span><span class="nav-copy"><span class="nav-text">Friends</span><span class="nav-sub">People &amp; requests</span></span><span id="nav-requests-count" class="nav-count nav-alert-count" aria-hidden="true" hidden></span><span id="nav-keep-online-alert" class="nav-count nav-keep-online-alert" aria-hidden="true" hidden></span></button>
@@ -223,8 +227,11 @@
       </div>
       <section class="rail-section" aria-labelledby="rail-heading">
         <div class="rail-heading"><h2 id="rail-heading">Worlds</h2><button id="rail-add-server" type="button" class="icon-button icon-button-small" aria-label="New server" data-hint="New server (Ctrl+N)"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+        <button id="worlds-toggle" type="button" aria-expanded="false" aria-controls="worlds-menu" class="button button-small"><span>Worlds</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        <div id="worlds-menu" hidden>
         <ul id="rail-servers" class="rail-servers" aria-label="Your worlds"></ul>
         <p id="rail-empty" class="rail-empty">No servers yet. Create one to get started.</p>
+        </div>
       </section>
       <div class="sidebar-footer">
         <div class="footer-nav">
@@ -240,7 +247,7 @@
         <div class="footer-meta">
           <button id="sidebar-update-pill" type="button" class="sidebar-update-pill" hidden></button>
           <span id="app-version" class="version">Connecting to app…</span>
-          <button id="sidebar-collapse" type="button" class="icon-button icon-button-small sidebar-collapse" aria-label="Collapse sidebar" aria-pressed="false" data-hint="Collapse sidebar (Ctrl+\)"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+          <button id="sidebar-collapse" type="button" class="icon-button icon-button-small sidebar-collapse" aria-label="Compact top bar" aria-pressed="false" data-hint="Compact top bar (Ctrl+\)"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
         </div>
       </div>
     </aside>
@@ -587,6 +594,7 @@
                     <div class="mods-section-copy"><h3 data-hint="Never loaded by the server — shaders, minimaps, and client-side mods. Add it to your launcher, or save it for friends.">Client pack <span id="client-mods-count" class="mods-count">0</span></h3><p class="field-help">Add to your game or share with friends.</p></div>
                     <button id="add-client-mods" type="button" class="button button-small" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add .jar…</button>
                     <button id="export-client-pack" type="button" class="button button-small" disabled>Export .zip…</button>
+                    <span id="pack-sync-status" class="field-help" role="status" hidden></span>
                     <button id="add-to-launcher" type="button" class="button button-small button-primary" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Add to launcher…</button>
                   </div>
                   <ul id="client-mods" class="mod-list mod-grid" aria-label="Client mods"></ul>
@@ -607,6 +615,7 @@
                   <div><label for="mod-game-version">Minecraft version</label><input id="mod-game-version" type="text" maxlength="32" placeholder="e.g. 1.21.1" autocomplete="off" spellcheck="false" disabled></div>
                   <button id="save-mod-target" type="submit" class="button button-small" disabled>Save compatibility</button>
                 </form>
+                <div id="install-queue" role="status" hidden></div>
                 <p id="mod-search-status" class="field-help" role="status" aria-live="polite">Save compatibility to browse mods.</p>
                 <ul id="mod-results" class="mod-results" aria-label="Compatible Modrinth mods" aria-busy="false"></ul>
                 <div class="mod-pagination"><button id="mod-previous" type="button" class="button button-small" disabled>Previous</button><span id="mod-page" class="field-help">No results loaded</span><button id="mod-next" type="button" class="button button-small" disabled>Next</button></div>
@@ -1127,14 +1136,14 @@
               <div class="name-row"><input id="setup-name" class="input-large" type="text" maxlength="80" autocomplete="off"><button id="setup-random-name" type="button" class="button dice-button" data-hint="Suggest a world name"><svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg>Surprise me</button></div>
             </div>
             <fieldset class="form-section">
-              <legend class="form-section-head"><span><span class="section-title">Game type</span><span class="field-help">Not sure? Choose Vanilla for standard play, Paper for fast plugin servers, or Fabric for mods.</span></span></legend>
+              <legend class="form-section-head"><span><span class="section-title">Game type</span><span class="field-help">Not sure? Choose Fabric: it plays like normal Minecraft and is ready for mods when you want them.</span></span></legend>
               <div class="option-tiles option-tiles-loaders" data-bridge="setup-loader">
-                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="vanilla"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-cube"/></svg></span><span class="tile-copy"><strong>Vanilla</strong><span>Standard Minecraft, exactly as Mojang ships it.</span></span></label>
-                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="fabric"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>Fabric</strong><span>Lightweight modern mod loader on Modrinth.</span></span></label>
-                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="paper"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span><span class="tile-copy"><strong>Paper</strong><span>High-performance server with plugins. Vanilla clients join.</span></span></label>
-                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="neoforge"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>NeoForge</strong><span>Modern Forge-ecosystem modpacks and mods.</span></span></label>
-                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="forge"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-puzzle"/></svg></span><span class="tile-copy"><strong>Forge</strong><span>Classic Minecraft Forge mods and modpacks.</span></span></label>
-                <button id="setup-choose-rust" type="button" class="option-tile"><span class="tile-icon" aria-hidden="true"><svg class="icon"><use href="#i-server"/></svg></span><span class="tile-copy"><strong>Rust</strong><span>A Rust survival server, with its own setup.</span></span></button>
+                <label class="option-tile is-recommended"><input type="radio" name="setup-loader-choice" value="fabric"><span class="tile-icon loader-icon" aria-hidden="true"><img src="loader-icons/fabric.png" alt="" draggable="false"></span><span class="tile-copy"><strong>Fabric</strong><em class="tile-tag">Recommended</em><span>Fast and light. Add mods any time.</span></span></label>
+                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="vanilla"><span class="tile-icon loader-icon" aria-hidden="true"><img src="loader-icons/vanilla.png" alt="" draggable="false"></span><span class="tile-copy"><strong>Vanilla</strong><span>Standard Minecraft, exactly as Mojang ships it.</span></span></label>
+                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="paper"><span class="tile-icon loader-icon" aria-hidden="true"><img src="loader-icons/paper.png" alt="" draggable="false"></span><span class="tile-copy"><strong>Paper</strong><span>High-performance server with plugins. Vanilla clients join.</span></span></label>
+                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="neoforge"><span class="tile-icon loader-icon" aria-hidden="true"><img src="loader-icons/neoforge.png" alt="" draggable="false"></span><span class="tile-copy"><strong>NeoForge</strong><span>Modern Forge-ecosystem modpacks and mods.</span></span></label>
+                <label class="option-tile"><input type="radio" name="setup-loader-choice" value="forge"><span class="tile-icon loader-icon" aria-hidden="true"><img src="loader-icons/forge.png" alt="" draggable="false"></span><span class="tile-copy"><strong>Forge</strong><span>Classic Minecraft Forge mods and modpacks.</span></span></label>
+                <button id="setup-choose-rust" type="button" class="option-tile"><span class="tile-icon loader-icon" aria-hidden="true"><img src="loader-icons/rust.png" alt="" draggable="false"></span><span class="tile-copy"><strong>Rust</strong><span>A Rust survival server, with its own setup.</span></span></button>
               </div>
               <select id="setup-loader" class="select-bridge" tabindex="-1" aria-hidden="true"><option value="vanilla">Vanilla · the normal game</option><option value="fabric">Fabric · lightweight mods</option><option value="paper">Paper · fast plugins</option><option value="neoforge">NeoForge · modern Forge mods</option><option value="forge">Forge · classic mods</option></select>
             </fieldset>
@@ -1202,7 +1211,7 @@
           </form>
           <form id="setup-rust-form" class="setup-create-form" novalidate hidden>
             <div class="world-preview rust-preview-card">
-              <div class="world-preview-art rust-preview-art" aria-hidden="true"><img class="rust-preview-img" src="rust.png" alt=""></div>
+              <div class="world-preview-art rust-preview-art" aria-hidden="true"><img class="rust-preview-img" src="worlds/rust-day.webp" alt=""></div>
               <div class="world-preview-copy">
                 <p class="eyebrow">Your new Rust server</p>
                 <p id="setup-rust-preview-name" class="world-preview-name">My Rust Island</p>
@@ -1331,7 +1340,9 @@
             <p id="setup-friend-feedback" class="field-help" role="status"></p>
           </div>
         </section>
-        <section id="setup-ready" data-setup-panel="ready" hidden><h3 id="setup-ready-title">You’re all set</h3><ul id="setup-ready-list" class="setup-summary"></ul><div class="setup-howto"><h4>How to play</h4><ol id="setup-howto-rust" hidden><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Rust and press <strong>F1</strong> for its console.</li><li>Type <code id="setup-howto-rust-connect">client.connect 127.0.0.1:28015</code> on this PC. Friends use the join command from the server’s Overview.</li></ol><ol id="setup-howto-minecraft"><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Minecraft Java Edition → <strong>Multiplayer</strong> → <strong>Add Server</strong>.</li><li>Use the address <code>localhost</code> on this PC. Friends use the addresses shown under your server.</li></ol></div><p id="setup-ready-copy" class="field-help">You can reopen this guide any time from the sidebar.</p></section>
+        <section id="setup-ready" data-setup-panel="ready" hidden><h3 id="setup-ready-title">You’re all set</h3><ul id="setup-ready-list" class="setup-summary"></ul><div id="setup-extras" class="overview-extras" role="group" aria-label="Optional features"></div>
+          <div id="setup-launcher" hidden><strong>Play with your client mods?</strong><button id="setup-add-to-launcher" type="button" class="button button-small" aria-haspopup="dialog">Choose launcher…</button></div>
+          <div class="setup-howto"><h4>How to play</h4><ol id="setup-howto-rust" hidden><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Rust and press <strong>F1</strong> for its console.</li><li>Type <code id="setup-howto-rust-connect">client.connect 127.0.0.1:28015</code> on this PC. Friends use the join command from the server’s Overview.</li></ol><ol id="setup-howto-minecraft"><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Minecraft Java Edition → <strong>Multiplayer</strong> → <strong>Add Server</strong>.</li><li>Use the address <code>localhost</code> on this PC. Friends use the addresses shown under your server.</li></ol></div><p id="setup-ready-copy" class="field-help">You can reopen this guide any time from the sidebar.</p></section>
       </div>
       <footer class="setup-footer"><button id="setup-back" type="button" class="button">Back</button><p id="setup-status" class="setup-status" role="status" aria-live="polite"></p><button id="setup-later" type="button" class="text-button">Set up later</button><button id="setup-unskip" type="button" class="text-button" hidden>Undo skip</button><button id="setup-skip" type="button" class="button" hidden>Skip</button><button id="setup-next" type="button" class="button button-primary">Next</button></footer>
     </div>
@@ -1438,7 +1449,7 @@
   <dialog id="shortcuts-dialog" class="account-dialog shortcuts-dialog" aria-labelledby="shortcuts-title">
     <div class="compact-heading"><h1 id="shortcuts-title">Keyboard shortcuts</h1><button id="shortcuts-close" type="button" class="icon-button" aria-label="Close keyboard shortcuts"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <p class="field-help">Shortcuts never fire while you type in a field, except Esc and Ctrl K.</p>
-    <dl class="shortcut-list"><div class="shortcut-row"><dt>Search worlds, pages and actions</dt><dd><kbd>Ctrl K</kbd></dd></div><div class="shortcut-row"><dt>Home · Friends</dt><dd><kbd>Ctrl 1</kbd><kbd>Ctrl 2</kbd></dd></div><div class="shortcut-row"><dt>App settings</dt><dd><kbd>Ctrl ,</kbd></dd></div><div class="shortcut-row"><dt>New server</dt><dd><kbd>Ctrl N</kbd></dd></div><div class="shortcut-row"><dt>Import a server folder</dt><dd><kbd>Ctrl Shift O</kbd></dd></div><div class="shortcut-row"><dt>Previous · next world</dt><dd><kbd>Alt ↑</kbd><kbd>Alt ↓</kbd></dd></div><div class="shortcut-row"><dt>World tabs: Overview … Settings</dt><dd><kbd>Alt 1 … Alt 7</kbd></dd></div><div class="shortcut-row"><dt>Start the open world</dt><dd><kbd>Ctrl Enter</kbd></dd></div><div class="shortcut-row"><dt>Copy the open world’s join address</dt><dd><kbd>Ctrl Shift C</kbd></dd></div><div class="shortcut-row"><dt>Filter the page (console, mods, friends)</dt><dd><kbd>Ctrl F</kbd></dd></div><div class="shortcut-row"><dt>Search Modrinth on the Mods tab</dt><dd><kbd>/</kbd></dd></div><div class="shortcut-row"><dt>Back · forward</dt><dd><kbd>Alt ←</kbd><kbd>Alt →</kbd></dd></div><div class="shortcut-row"><dt>Collapse or expand the sidebar</dt><dd><kbd>Ctrl \</kbd></dd></div><div class="shortcut-row"><dt>This list</dt><dd><kbd>?</kbd></dd></div><div class="shortcut-row"><dt>Close a menu, dialog or fullscreen</dt><dd><kbd>Esc</kbd></dd></div><div class="shortcut-row"><dt>Fullscreen</dt><dd><kbd>F11</kbd></dd></div></dl>
+    <dl class="shortcut-list"><div class="shortcut-row"><dt>Search worlds, pages and actions</dt><dd><kbd>Ctrl K</kbd></dd></div><div class="shortcut-row"><dt>Home · Friends</dt><dd><kbd>Ctrl 1</kbd><kbd>Ctrl 2</kbd></dd></div><div class="shortcut-row"><dt>App settings</dt><dd><kbd>Ctrl ,</kbd></dd></div><div class="shortcut-row"><dt>New server</dt><dd><kbd>Ctrl N</kbd></dd></div><div class="shortcut-row"><dt>Import a server folder</dt><dd><kbd>Ctrl Shift O</kbd></dd></div><div class="shortcut-row"><dt>Previous · next world</dt><dd><kbd>Alt ↑</kbd><kbd>Alt ↓</kbd></dd></div><div class="shortcut-row"><dt>World tabs: Overview … Settings</dt><dd><kbd>Alt 1 … Alt 7</kbd></dd></div><div class="shortcut-row"><dt>Start the open world</dt><dd><kbd>Ctrl Enter</kbd></dd></div><div class="shortcut-row"><dt>Copy the open world’s join address</dt><dd><kbd>Ctrl Shift C</kbd></dd></div><div class="shortcut-row"><dt>Filter the page (console, mods, friends)</dt><dd><kbd>Ctrl F</kbd></dd></div><div class="shortcut-row"><dt>Search Modrinth on the Mods tab</dt><dd><kbd>/</kbd></dd></div><div class="shortcut-row"><dt>Back · forward</dt><dd><kbd>Alt ←</kbd><kbd>Alt →</kbd></dd></div><div class="shortcut-row"><dt>Compact or full top bar</dt><dd><kbd>Ctrl \</kbd></dd></div><div class="shortcut-row"><dt>This list</dt><dd><kbd>?</kbd></dd></div><div class="shortcut-row"><dt>Close a menu, dialog or fullscreen</dt><dd><kbd>Esc</kbd></dd></div><div class="shortcut-row"><dt>Fullscreen</dt><dd><kbd>F11</kbd></dd></div></dl>
   </dialog>
   <dialog id="server-location-dialog" class="account-dialog location-dialog" aria-labelledby="location-dialog-title">
     <div class="compact-heading">

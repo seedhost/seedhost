@@ -77,7 +77,7 @@ test('any existing project side offers enabled Repair / check through installMod
     assert.equal(await button.getAttribute('aria-label'), 'Repair / check Dual-side mod');
     await button.click();
     await page.waitForFunction(() => window.fixture.calls.some(call => call.method === 'installMod') && document.querySelector('#activity-message').textContent.startsWith('Ready'));
-    assert.deepEqual(await page.evaluate(() => window.fixture.calls.filter(call => call.method === 'installMod')), [{ method: 'installMod', payload: { projectId: hit.projectId } }]);
+    assert.deepEqual(await page.evaluate(() => window.fixture.calls.filter(call => call.method === 'installMod')), [{ method: 'installMod', payload: { serverId: 'repair-fixture', projectId: hit.projectId } }]);
     assert.deepEqual(await page.evaluate(() => window.fixture.state.server.mods), appState(sides).server.mods, 'cancelled consent must not fabricate missing-side provenance');
     assert.equal(await button.isDisabled(), false, 'repair remains retryable after read-back');
     await page.close();

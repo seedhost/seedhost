@@ -73,7 +73,7 @@ test('the guide heading names the step, and the panel does not repeat it', async
   assert.equal(new Set(titles).size, STEPS.length);
 });
 
-test('the sprout in the guide grows one stage per step and is complete on the last', async () => {
+test('the sprout in the guide always finishes growing and never rests on a half-grown frame', async () => {
   await qa().reset(solo);
   await openGuide();
   const frames = [];
@@ -85,9 +85,7 @@ test('the sprout in the guide grows one stage per step and is complete on the la
       return Math.round(-(image.offsetLeft + strip.e) / image.parentElement.clientWidth);
     }));
   }
-  assert.ok(frames[0] < 5, 'starts as a seed, got frame ' + frames[0]);
-  assert.ok(frames.every((n, i) => !i || n > frames[i - 1]), 'grows every step: ' + frames);
-  assert.equal(frames.at(-1), 11);
+  assert.ok(frames.every(n => n === 11), 'full grown on every step: ' + frames);
 });
 
 test('the welcome choices fit the minimum window with one leading choice', async () => {

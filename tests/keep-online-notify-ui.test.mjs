@@ -58,6 +58,9 @@ test('a request shows a banner across the top with Allow / Decline, and red badg
   assert.equal(await text('#keep-online-banner-text'), 'Mini PC wants to keep Mossy Hollow online.');
   assert.equal(await page.locator('#keep-online-banner-allow').isVisible(), true);
   assert.equal(await page.locator('#keep-online-banner-decline').isVisible(), true);
+  await page.waitForFunction(() => document.getElementById('worlds-toggle').classList.contains('has-alert'));
+  assert.equal(await page.locator('#worlds-toggle').getAttribute('aria-label'), 'Worlds, 1 needs attention', 'the closed menu says so too');
+  await page.locator('#worlds-toggle').click();
   assert.equal(await page.locator('#rail-servers [data-rail-id="alpha"] .rail-alert').isVisible(), true, 'red badge on the world');
   assert.equal(await page.locator('#rail-servers [data-rail-id="bravo"] .rail-alert').count(), 0, 'only on that world');
   assert.equal(await page.locator('#nav-keep-online-alert').isVisible(), true, 'red badge on Friends');

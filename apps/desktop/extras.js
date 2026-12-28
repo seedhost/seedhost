@@ -15,8 +15,8 @@
   const PLUGIN_LOADERS = new Set(['paper', 'purpur']);
 
   function createCard(kind, place = 'settings') {
-    const info = KINDS[kind], id = `${place}-${kind}`, overview = place === 'overview';
-    const card = make(overview ? 'div' : 'section', overview ? 'overview-extra' : 'card dashboard-card extra-card'); card.id = overview ? `overview-${kind}` : `server-${kind}-card`; card.dataset.extra = kind;
+    const info = KINDS[kind], id = `${place}-${kind}`, overview = place !== 'settings';
+    const card = make(overview ? 'div' : 'section', overview ? 'overview-extra' : 'card dashboard-card extra-card'); card.id = overview ? id : `server-${kind}-card`; card.dataset.extra = kind;
     const row = make('div', 'setting-row switch-row'), input = make('input'), label = make('label', 'setting-label', (overview ? info.title : info.label) + ' ');
     input.type = 'checkbox'; input.id = `${id}-switch`; input.setAttribute('role', 'switch'); input.dataset.hint = info.hint; input.setAttribute('aria-describedby', `${id}-help`);
     label.htmlFor = input.id; label.dataset.hint = info.hint; label.append(make('small', '', info.mods));
