@@ -70,12 +70,13 @@
     if (working || !hooks) return;
     working = id; errorText = ''; render();
     let result = null;
-    const ok = await hooks.runAction('addPackToLauncher', { launcher: id }, value => { result = value; }, reason => { errorText = reason; });
+    // The instance is there once the call answers, even if reading the world again fails after it.
+    await hooks.runAction('addPackToLauncher', { launcher: id }, undefined, reason => { errorText = reason; }, value => { result = value; });
     working = null;
     // The reason is shown in this dialog, over the page's own error banner.
     if (errorText) $('dismiss-error')?.click();
     render();
-    if (ok && result) showDone(result);
+    if (result) showDone(result);
     else $('launcher-list').querySelector(`[data-launcher="${id}"]`)?.focus();
   }
 

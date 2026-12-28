@@ -100,6 +100,21 @@ const flatpak = (host: LauncherEnvironment, id: string) => [path.join(host.home,
 /** `command` starts it (null: found, but SeedHost can't start it); `data` is the folder it keeps its instances or profiles in. */
 interface Found { command: string | null; args: string[]; data: string | null }
 
+/**
+ * Linux can hold two copies of a launcher, each with its own folder. The pack has to land in the copy that gets opened:
+ * one that has both, else a folder that is in use, for the person to open themselves.
+ */
+async function sameCopy(copies: Array<[commands: string[], data: string]>, inUse: (folder: string) => Promise<boolean>): Promise<Found | null> {
+  let unopened: Found | null = null;
+  for (const [commands, data] of copies) {
+    if (!await inUse(data)) continue;
+    const command = await first(commands, isFile);
+    if (command) return { command, args: [], data };
+    unopened ??= { command: null, args: [], data };
+  }
+  return unopened;
+}
+
 async function findLauncher(id: LauncherId, host: LauncherEnvironment): Promise<Found | null> {
   const windows = host.platform === 'win32', { env, home } = host;
   const programs = [env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs'), env.ProgramFiles, env['ProgramFiles(x86)']].filter((value): value is string => Boolean(value));
@@ -115,21 +130,20 @@ async function findLauncher(id: LauncherId, host: LauncherEnvironment): Promise<
     return command ? { command, args: [], data: null } : null;
   }
   if (id === 'prism') {
-    const command = windows
-      ? await first([...programs.map((base) => path.join(base, 'PrismLauncher', 'prismlauncher.exe')), path.join(home, 'scoop/apps/prismlauncher/current/prismlauncher.exe')], isFile)
-      : await first([...flatpak(host, 'org.prismlauncher.PrismLauncher'), ...onPath(host, 'prismlauncher')], isFile);
+    const set = (folder: string) => isFile(path.join(folder, 'prismlauncher.cfg'));
+    if (!windows) return sameCopy([[flatpak(host, 'org.prismlauncher.PrismLauncher'), path.join(home, '.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher')],
+      [onPath(host, 'prismlauncher'), path.join(env.XDG_DATA_HOME || path.join(home, '.local/share'), 'PrismLauncher')]], set);
+    const command = await first([...programs.map((base) => path.join(base, 'PrismLauncher', 'prismlauncher.exe')), path.join(home, 'scoop/apps/prismlauncher/current/prismlauncher.exe')], isFile);
     // A portable copy keeps everything beside its program.
     const portable = command && await isFile(path.join(path.dirname(command), 'portable.txt')) ? path.dirname(command) : null;
-    const data = await first([portable, ...(windows ? [under(env.APPDATA, 'PrismLauncher')]
-      : [path.join(home, '.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher'), path.join(env.XDG_DATA_HOME || path.join(home, '.local/share'), 'PrismLauncher')])],
-      (folder) => isFile(path.join(folder, 'prismlauncher.cfg')));
+    const data = await first([portable, under(env.APPDATA, 'PrismLauncher')], set);
     return data ? { command, args: [], data } : null;
   }
   if (id === 'minecraft') {
-    const data = await first(windows ? [under(env.APPDATA, '.minecraft')] : [path.join(home, '.minecraft'), path.join(home, '.var/app/com.mojang.Minecraft/.minecraft')],
-      async (folder) => (await profileFiles(folder)).length > 0);
+    const used = async (folder: string) => (await profileFiles(folder)).length > 0;
+    if (!windows) return sameCopy([[onPath(host, 'minecraft-launcher'), path.join(home, '.minecraft')], [flatpak(host, 'com.mojang.Minecraft'), path.join(home, '.var/app/com.mojang.Minecraft/.minecraft')]], used);
+    const data = await first([under(env.APPDATA, '.minecraft')], used);
     if (!data) return null;
-    if (!windows) return { command: await first([...onPath(host, 'minecraft-launcher'), ...flatpak(host, 'com.mojang.Minecraft')], isFile), args: [], data };
     const command = await first([...programs.map((base) => path.join(base, 'Minecraft Launcher', 'MinecraftLauncher.exe')), 'C:\\XboxGames\\Minecraft Launcher\\Content\\Minecraft.exe'], isFile);
     // The Microsoft Store version has no program file to start; Windows opens it by its app id.
     return command ? { command, args: [], data } : { command: under(env.SystemRoot, 'explorer.exe'), args: ['shell:AppsFolder\\Microsoft.4297127D64EC6_8wekyb3d8bbwe!Minecraft'], data };
@@ -227,6 +241,7 @@ async function addToPrism(data: string, pack: LauncherPack, host: LauncherEnviro
   // Built where Prism builds its own, then renamed in: it never sees half an instance.
   const staging = path.join(instances, '.tmp', `seedhost-${randomUUID()}`);
   try {
+    await mkdir(path.join(staging, 'minecraft'), { recursive: true });
     await copyInto(path.join(staging, 'minecraft'), pack.files);
     await writeFile(path.join(staging, 'mmc-pack.json'), JSON.stringify({ formatVersion: 1, components: [{ uid: 'net.minecraft', version: pack.gameVersion, important: true }, { uid: PRISM_LOADERS[pack.loader]!, version: pack.loaderVersion }] }, null, 4));
     await writeFile(path.join(staging, 'instance.cfg'), ['[General]', 'ConfigVersion=1.2', 'InstanceType=OneSix', `name=${name}`, `iconKey=${iconKey}`, 'notes=Added by SeedHost', 'OverrideMemory=true', 'MinMemAlloc=1024', `MaxMemAlloc=${java.memoryMiB}`,
@@ -319,6 +334,7 @@ export async function addPackToLauncher(id: LauncherId, pack: LauncherPack, opti
     if (!await open(file)) throw new Error('Modrinth App didn’t open. Start it once, then try again.');
     return result(name, 'handed', true);
   }
+  await mkdir(options.downloadsDir, { recursive: true });
   const file = path.join(options.downloadsDir, freeName(`${name} for CurseForge`, (await readdir(options.downloadsDir).catch(() => [])).map((entry) => entry.replace(/\.zip$/i, ''))) + '.zip');
   await writeCurseForgePack(pack, file);
   return result(name, 'pick', await open(), file);
