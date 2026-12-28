@@ -68,7 +68,8 @@
     const id = (page === 'home-panel' && preview && card(preview) ? preview : null)
       ?? document.querySelector('.rail-server[aria-current="page"]')?.dataset.serverId
       ?? document.querySelector('#server-list .server-row.is-current')?.dataset.serverId ?? rail[0]?.dataset.serverId;
-    if (id) show(sceneOf(id), lightOf(id, world)); else show('orchard', 'day');
+    if (!world && body.dataset.stage === 'tool') show(backdrop, 'day');
+    else if (id) show(sceneOf(id), lightOf(id, world)); else show('orchard', 'day');
     film();
   }
   let queued = 0;
@@ -124,7 +125,7 @@
   footage.addEventListener('error', () => footage.classList.remove('ready'));
   function film() {
     const scene = view?.dataset.scene;
-    if (!scene || view.dataset.light !== 'day' || body.dataset.stage === 'tool' || calm() || document.hidden || !document.hasFocus()) {
+    if (!scene || view.dataset.light !== 'day' || body.dataset.stage === 'tool' || still.checked || calm() || document.hidden || !document.hasFocus()) {
       footage.pause(); footage.classList.remove('ready'); return;
     }
     if (footage.dataset.scene !== scene) {
@@ -139,7 +140,7 @@
   function pace() {
     film();
     cancelAnimationFrame(frame); frame = 0;
-    if (!calm() && !document.hidden && document.hasFocus()) { last = performance.now(); frame = requestAnimationFrame(draw); } else if (calm()) { ctx.clearRect(0, 0, canvas.width, canvas.height); drift.style.transform = ''; }
+    if (!still.checked && !calm() && !document.hidden && document.hasFocus()) { last = performance.now(); frame = requestAnimationFrame(draw); } else if (still.checked || calm()) { ctx.clearRect(0, 0, canvas.width, canvas.height); drift.style.transform = ''; }
   }
   addEventListener('pointermove', event => { aimX = (.5 - event.clientX / innerWidth) * 26; aimY = (.5 - event.clientY / innerHeight) * 14; }, { passive: true });
   addEventListener('resize', fit); addEventListener('focus', pace); addEventListener('blur', pace); document.addEventListener('visibilitychange', pace);
@@ -182,5 +183,32 @@
   // Icon-only places in the bar keep their names as tooltips.
   for (const node of document.querySelectorAll('.footer-nav > button')) { const name = node.querySelector('.nav-text')?.textContent.trim(); if (name && !node.dataset.hint) node.dataset.hint = name; }
 
+  const still = $('scene-still'), shade = $('scene-shade'), key = 'seedhost.scenery';
+  const scenes = { orchard:'Cherry grove', desert:'Desert', coast:'Coast', mushroom:'Mushroom fields', autumn:'Autumn', vista:'Badlands', canyon:'Canyon', icespikes:'Ice spikes', jungle:'Jungle', mangrove:'Mangroves', icebergs:'Icebergs', redwood:'Redwoods', palegarden:'Pale garden', alpine:'Alpine' };
+  let backdrop = 'orchard';
+  function applyScene(save) {
+    $('scene-preview').dataset.scene = backdrop;
+    $('scene-title').textContent = scenes[backdrop];
+    for (const button of $('scene-choices').children) button.setAttribute('aria-pressed',String(button.dataset.pickScene === backdrop));
+    $('shade-value').textContent = shade.value + '%';
+    drift.style.filter = shade.valueAsNumber ? `brightness(${100 - shade.valueAsNumber}%)` : '';
+    if (save) {
+      try { localStorage.setItem(key, JSON.stringify({ backdrop, still: still.checked, shade: shade.value })); } catch { /* Session only. */ }
+      sync(); pace();
+    }
+  }
+  for (const [scene, name] of Object.entries(scenes)) {
+    const btn = document.createElement('button'); btn.type = 'button'; btn.dataset.pickScene = btn.dataset.scene = scene;
+    btn.setAttribute('aria-label',name); btn.dataset.hint = name;
+    btn.addEventListener('click', () => { backdrop = scene; applyScene(true); }); $('scene-choices').append(btn);
+  }
+  function loadScene(saved = {}) {
+    backdrop = Object.hasOwn(scenes, saved.backdrop) ? saved.backdrop : 'orchard';
+    still.checked = saved.still === true; shade.value = saved.shade ?? '0';
+  }
+  try { loadScene(JSON.parse(localStorage.getItem(key) || '{}')); } catch { loadScene(); }
+  applyScene(false);
+  still.addEventListener('change', () => applyScene(true)); shade.addEventListener('input', () => applyScene(true));
+  $('reset-appearance').addEventListener('click', () => { loadScene(); applyScene(true); });
   fit(); sync(); pace(); requestAnimationFrame(() => { sync(); if (body.dataset.stage === 'home') arrive($('server-list')); });
 })();

@@ -467,3 +467,30 @@ body.sidebar-collapsed .sidebar .command-open { width:38px; min-width:38px; padd
 /* The queue shares the line with the result count, so starting an install never moves the cards. */
 #install-queue:not([hidden]) { float:right; display:flex; align-items:center; gap:10px; height:0; margin:10px 0 -10px; font-weight:600; color:var(--accent-text); }
 body.sidebar-collapsed #worlds-menu :is(.rail-server-name, .rail-empty) { position:static; width:auto; height:auto; clip-path:none; }
+
+/* App preferences: a live landscape gallery beside the interface controls. */
+#settings-panel .page-inner { max-width:1120px; margin-inline:auto; gap:16px; }
+#settings-panel .settings-form {max-width:none}
+#settings-app:not([hidden]) {display:grid;grid-template-columns:1.22fr 1fr;gap:16px;align-items:start}
+#settings-panel .page-header h1 {font-size:32px;letter-spacing:-.045em}
+#settings-panel .page-lead {display:none}
+#settings-panel .category-tabs {padding:5px;gap:4px}
+#settings-panel .category-tabs button {min-height:38px;transition:background-color .18s,color .18s}
+#settings-panel .category-tabs button.is-active {color:var(--accent-text);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+#settings-appearance:not([hidden]) {display:grid;grid-template-columns:minmax(0,1.22fr) minmax(0,1fr);gap:16px;align-items:start}
+#settings-panel #landscape-settings { grid-column:2;grid-row:1;overflow:hidden; }
+#settings-panel #scene-preview {display:flex;flex-direction:column;justify-content:end;padding:20px;min-height:clamp(158px,24vh,242px);background:linear-gradient(transparent 25%,#080e18e6),var(--day-s) center/cover;color:white;gap:4px}
+#scene-preview strong {font-size:24px;letter-spacing:-.04em}
+#scene-preview span {font-weight:600;font-size:12px}
+#scene-choices {display:grid;grid-template-columns:repeat(7,1fr);gap:7px;padding:18px}
+#scene-choices button {background:var(--day-s) center/cover;min-width:0;padding:0;height:auto;aspect-ratio:1.22;border-radius:8px;border:0;transition:transform .18s}
+#scene-choices button:hover {transform:translateY(-2px)}
+#scene-choices button[aria-pressed=true] {box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--accent)}
+#settings-panel #landscape-settings .setting-block {display:block;font-weight:500}
+#shade-value {float:right;color:var(--accent-text)}
+#scene-shade {display:block;width:100%;margin-top:8px}
+#settings-panel .settings-card {margin:0;border:1px solid var(--c-border-subtle);border-radius:18px}
+#settings-panel .settings-card-head h2 {font-size:17px;letter-spacing:-.025em}
+#settings-panel #settings-appearance .setting-row {padding-block:10px;min-height:50px;gap:8px}
+#settings-panel #settings-appearance .segment > span {padding-inline:11px}
+@media(max-width:920px){#settings-appearance:not([hidden]) {grid-template-columns:1fr} #settings-panel #landscape-settings{grid-column:1;grid-row:2}}
