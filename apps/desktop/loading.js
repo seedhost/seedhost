@@ -132,7 +132,7 @@
     toast.addEventListener('mouseenter', pause); toast.addEventListener('focusin', pause);
     toast.addEventListener('mouseleave', resume); toast.addEventListener('focusout', () => queueMicrotask(resume));
     stack.append(toast);
-    while (stack.children.length > 4) stack.firstElementChild?.remove();
+    while (stack.children.length > 3) stack.firstElementChild?.remove();
     timer = setTimeout(leave, wait);
   }
   window.seedToast = showToast;

@@ -422,6 +422,21 @@ export class ModrinthClient {
     return sides;
   }
 
+  /** The newest release of an Iris shader pack that names this Minecraft version, or null. Same checks as a mod: Modrinth's CDN, exact size, SHA-512. */
+  async shaderPack(projectId: string, gameVersion: string): Promise<{ versionId: string; versionNumber: string; file: ModVersionFile } | null> {
+    if (!isProjectKey(projectId) || !isGameVersion(gameVersion)) throw new Error('Invalid shader pack request');
+    const params = new URLSearchParams({ loaders: '["iris"]', game_versions: JSON.stringify([gameVersion]) });
+    const versions = await this.json(`/project/${encodeURIComponent(projectId)}/version?${params}`);
+    if (!Array.isArray(versions)) throw new Error('Modrinth returned an unexpected version list');
+    const chosen = (versions as Record<string, unknown>[]).filter((v) => v && v.version_type === 'release' && v.project_id === projectId && Array.isArray(v.loaders) && v.loaders.includes('iris') && isProjectKey(v.id) && Array.isArray(v.game_versions) && v.game_versions.includes(gameVersion) && Array.isArray(v.files) && v.files.length)
+      .sort((a, b) => publishedTimestamp(b) - publishedTimestamp(a))[0];
+    if (!chosen) return null;
+    const files = chosen.files as Record<string, unknown>[], raw = files.find((f) => f?.primary === true) ?? files[0]!;
+    const file = { url: String(raw?.url), filename: String(raw?.filename), size: raw?.size as number, sha512: String((raw?.hashes as Record<string, unknown> | undefined)?.sha512) };
+    validateFile(file, isShaderPackName(file.filename));
+    return { versionId: chosen.id as string, versionNumber: str(chosen.version_number, 64), file };
+  }
+
   async version(id: string): Promise<ModVersion> {
     if (!isProjectKey(id)) throw new Error('Invalid Modrinth version id');
     return parseVersion(await this.json(`/version/${encodeURIComponent(id)}`) as Record<string, unknown>);
@@ -548,7 +563,7 @@ export class ModrinthClient {
 
   /** Download into `directory` under a temporary name, verify size and SHA-512, and return the verified path. */
   async download(file: ModVersionFile, directory: string): Promise<string> {
-    validateVersionFile(file);
+    validateFile(file, isModName(file?.filename) || isShaderPackName(file?.filename));
     let url: URL;
     try { url = new URL(file.url); } catch { throw new Error('Modrinth returned an invalid download URL'); }
     if (url.username || url.password || !this.downloadHosts.has(url.host)) throw new Error(`${url.host} is not an allowed download host; only Modrinth's CDN is trusted`);
@@ -620,8 +635,10 @@ function parseVersion(value: Record<string, unknown>): ModVersion {
   };
 }
 
-function validateVersionFile(file: ModVersionFile): void {
-  if (!file || !isModName(file.filename)) throw new Error('Modrinth returned an unsafe mod filename');
+const isShaderPackName = (name: unknown): boolean => typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,120}\.zip$/.test(name);
+function validateVersionFile(file: ModVersionFile): void { validateFile(file, isModName(file?.filename)); }
+function validateFile(file: ModVersionFile, safeName: boolean): void {
+  if (!file || !safeName) throw new Error('Modrinth returned an unsafe mod filename');
   if (typeof file.url !== 'string' || file.url.length > 4096 || !/^[a-f0-9]{128}$/.test(file.sha512) || !Number.isSafeInteger(file.size) || file.size < 4 || file.size > MAX_DOWNLOAD_BYTES) throw new Error('Modrinth returned a file without verifiable size or SHA-512');
 }
 function checkedFile(file: ModVersionFile): ModVersionFile { validateVersionFile(file); return file; }

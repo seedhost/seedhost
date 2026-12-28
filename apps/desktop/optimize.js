@@ -12,6 +12,8 @@
     'optimizeServer: measuring before': 'Measuring performance before optimizing…',
     'optimizeServer: switching to Fabric': 'Switching to Fabric…',
     'optimizeServer: adding performance mods': 'Adding performance mods…',
+    'optimizeServer: adding mods for players': 'Adding mods and shaders to the client pack…',
+    'optimizeServer: measuring without shorter distances': 'Checking whether full distances can stay…',
     'optimizeServer: tuning settings': 'Tuning settings and Java flags…',
     'optimizeServer: test-starting the server': 'Test-starting the server…',
     'optimizeServer: measuring after': 'Measuring performance after optimizing…',
@@ -24,7 +26,7 @@
   let lastBlocked = true;
   let serverId = null;
   let plan = null;
-  let switchToFabric = false;
+  let switchToFabric = false, fastRedstone = false;
   let lastResult = null; // { kind: 'optimized' | 'undone', ... }
   let phase = 'idle'; // idle | loading | preview | applying | undoing
   let undoConfirmOpen = false;
@@ -89,6 +91,7 @@
       '    </label>',
       '    <p id="optimize-fabric-mods" class="field-help"></p>',
       '  </div>',
+      '  <label id="optimize-redstone-offer" class="inline-check" hidden><input type="checkbox" id="optimize-redstone"><span>Faster redstone (may change dust update order)</span></label>',
       '  <p id="optimize-empty" class="field-help optimize-empty" hidden>Already optimized for this PC.</p>',
       '  <ul id="optimize-changes-list" class="optimize-changes-list" aria-label="Planned optimizations"></ul>',
       '  <p id="optimize-present" class="field-help optimize-present" hidden></p>',
@@ -107,6 +110,7 @@
       '  <p id="optimize-result-gain" class="optimize-result-gain" hidden></p>',
       '  <div id="optimize-result-metrics" class="optimize-result-metrics" hidden></div>',
       '  <p id="optimize-result-note" class="field-help" hidden></p>',
+      '  <div id="optimize-result-pack" class="optimize-result-pack" hidden><span>Your client pack changed. Press K in game to toggle installed shaders.</span><button id="optimize-add-launcher" type="button" class="button button-small">Add to launcher…</button></div>',
       '</div>',
       '<p id="optimize-error" class="field-help optimize-error" role="alert" hidden></p>',
     ].join('\n');
@@ -122,6 +126,8 @@
   function renderPreviewContents() {
     if (!plan) return;
     setText($('optimize-hardware'), `Tuned for this PC: ${plan.hardware?.summary || 'Hardware detected'}`);
+    $('optimize-redstone-offer').hidden = !plan.redstoneAvailable;
+    $('optimize-redstone').checked = fastRedstone;
     const offerBox = $('optimize-fabric-offer');
     const offerCheckbox = $('optimize-switch-fabric');
     const showOffer = Boolean(plan.fabricOffer || (switchToFabric && plan.loader === 'vanilla'));
@@ -136,7 +142,7 @@
     const list = $('optimize-changes-list');
     list.hidden = changes.length === 0;
     $('optimize-empty').hidden = changes.length > 0;
-    list.replaceChildren(...changes.map(change => {
+    const row = change => {
       const li = el('li', 'optimize-change');
       const top = el('div', 'optimize-change-top');
       const title = el('strong', 'optimize-change-title', change.title);
@@ -151,7 +157,13 @@
       if (change.notice) li.append(el('span', 'optimize-change-notice', change.notice));
       if (change.caution) li.append(el('span', 'optimize-change-caution', change.caution));
       return li;
-    }));
+    };
+    // Two parts: what makes the server faster, and what goes to the players' own games.
+    const forPlayers = changes.filter(change => change.group === 'client'), forServer = changes.filter(change => change.group !== 'client');
+    const heading = (text, hint) => { const li = el('li', 'optimize-changes-heading', text); if (hint) li.dataset.hint = hint; return li; };
+    list.replaceChildren(
+      ...(forServer.length ? [...(forPlayers.length ? [heading('Server')] : []), ...forServer.map(row)] : []),
+      ...(forPlayers.length ? [heading('Client pack', 'For the players’ own games. The server never loads these, and friends can join without them.'), ...forPlayers.map(row)] : []));
     const present = Array.isArray(plan.present) ? plan.present : [];
     $('optimize-present').hidden = present.length === 0;
     if (present.length) setText($('optimize-present'), `Already installed: ${present.join(', ')}`);
@@ -184,6 +196,7 @@
     if (lastResult.kind === 'optimized' && lastResult.before && lastResult.after) {
       const b = lastResult.before, a = lastResult.after;
       if (Number.isFinite(b.mspt) && Number.isFinite(a.mspt)) chips.push(metricChip('Tick time', `${b.mspt.toFixed(1)} ms`, `${a.mspt.toFixed(1)} ms`));
+      if (Number.isFinite(b.pauseMs) && Number.isFinite(a.pauseMs)) chips.push(metricChip('Longest Java pause', `${b.pauseMs.toFixed(1)} ms`, `${a.pauseMs.toFixed(1)} ms`));
       if (Number.isFinite(b.memoryMiB) && Number.isFinite(a.memoryMiB)) chips.push(metricChip('Memory', fmtMem(b.memoryMiB), fmtMem(a.memoryMiB)));
       if (Number.isFinite(b.startSeconds) && Number.isFinite(a.startSeconds)) chips.push(metricChip('Start', `${b.startSeconds.toFixed(1)} s`, `${a.startSeconds.toFixed(1)} s`));
     }
@@ -194,7 +207,10 @@
       ? `Restored previous settings and files. Backup “${lastResult.backupName || 'Before undoing Optimize'}” saved.`
       : `Backup “${lastResult.backupName || 'Before optimizing'}” pinned in Backups.`;
     noteEl.hidden = !noteText;
-    setText(noteEl, noteText);
+    const skipped = lastResult.skipped ?? [];
+    setText(noteEl, skipped.length ? `${noteText} Left out: ${skipped.map(item => item.title).join(', ')}.` : noteText);
+    noteEl.dataset.hint = skipped.map(item => `${item.title}: ${item.reason}`).join('\n');
+    $('optimize-result-pack').hidden = !(lastResult.kind === 'optimized' && (lastResult.applied ?? []).some(line => line.startsWith('Client pack: ')));
   }
 
   function optimizedState() {
@@ -213,14 +229,14 @@
     const blocker = editBlocker();
     const editable = !busy && !blocker && canEdit();
     const opt = optimizedState();
-    const isOptimized = Boolean(opt && opt.active !== false);
+    const isOptimized = Boolean(opt && opt.active !== false && !opt.outdated);
     const canUndo = Boolean(opt?.canUndo || (lastResult?.kind === 'optimized'));
     const optHint = opt?.summary ? `Optimized: ${opt.summary}` : 'Optimized for this PC.';
 
     if (overviewBtn) {
       overviewBtn.hidden = !server || isOptimized;
       overviewBtn.disabled = !server || Boolean(busy) || Boolean(blocker);
-      overviewBtn.dataset.hint = blocker || (opt?.versionChanged ? 'Minecraft version or loader changed — re-optimize for updated mods.' : 'Tune memory, Java, settings and performance mods for this PC.');
+      overviewBtn.dataset.hint = blocker || (opt?.versionChanged ? 'Minecraft version or loader changed — re-optimize for updated mods.' : opt?.outdated ? 'Optimize does more now. Run it again to add what’s new; Undo still takes everything back.' : 'Tune memory, Java, settings and performance mods for this PC.');
     }
     if (overviewBadge) {
       overviewBadge.hidden = !server || !isOptimized;
@@ -234,6 +250,7 @@
       : isOptimized ? (opt?.summary ? `Optimized · ${opt.summary}` : 'Optimized for this PC.')
       : blocker ? blocker
       : opt?.versionChanged ? 'Version or loader changed — re-optimize for this setup.'
+      : opt?.outdated ? 'Optimized before. Run it again to add what’s new.'
       : 'Tune this world for your PC.';
     setText($('optimize-summary'), summaryText);
     const doneBadge = $('optimize-done-badge');
@@ -292,6 +309,7 @@
     if (!quiet) { phase = 'loading'; renderControls(); }
     try {
       const payload = switchToFabric ? { id, switchToFabric: true } : { id };
+      if (fastRedstone) payload.fastRedstone = true;
       const next = await window.seedhost.call('previewOptimize', payload);
       if (token !== previewToken || lastState?.server?.id !== id) return;
       if (!next || typeof next !== 'object') throw new Error('Could not build optimization plan.');
@@ -304,7 +322,9 @@
     } catch (err) {
       if (token !== previewToken || lastState?.server?.id !== id) return;
       if (!quiet) {
-        phase = plan ? 'preview' : 'idle';
+        plan = null;
+        phase = 'idle';
+        fastRedstone = switchToFabric = false;
         errorText = cleanErr(err);
       }
       renderControls();
@@ -320,13 +340,13 @@
     phase = 'applying';
     renderControls();
     let answer = null;
-    const payload = { id, switchToFabric: Boolean(switchToFabric), signature: plan.signature };
+    const payload = { id, ...(fastRedstone ? { fastRedstone: true } : {}), switchToFabric: Boolean(switchToFabric), signature: plan.signature };
     const ok = await hooks.runAction('optimizeServer', payload, value => { answer = value; }, reason => { errorText = reason; });
     if (lastState?.server?.id !== id) return;
     if (ok && answer) {
       lastResult = { kind: 'optimized', ...answer };
       phase = 'idle';
-      switchToFabric = false;
+      switchToFabric = false; fastRedstone = false;
       renderResultBox();
       await loadPreview({ fabric: false, quiet: true });
       window.seedToast?.(answer.summary ? `Optimized: ${answer.summary}` : 'Server optimized for this PC', 'success', 4500);
@@ -363,7 +383,7 @@
   function resetForServer(nextId) {
     serverId = nextId;
     plan = null;
-    switchToFabric = false;
+    switchToFabric = false; fastRedstone = false;
     lastResult = null;
     phase = 'idle';
     undoConfirmOpen = false;
@@ -408,6 +428,7 @@
       if ($('optimize-preview-btn').disabled) return;
       void loadPreview({ fabric: switchToFabric });
     });
+    $('optimize-redstone').addEventListener('change', () => { fastRedstone = $('optimize-redstone').checked; void loadPreview(); });
     $('optimize-switch-fabric').addEventListener('change', () => {
       if ($('optimize-switch-fabric').disabled) return;
       void loadPreview({ fabric: $('optimize-switch-fabric').checked });
@@ -439,6 +460,7 @@
       if ($('optimize-undo-yes').disabled) return;
       void runUndo();
     });
+    $('optimize-add-launcher').addEventListener('click', () => { void window.seedLaunchers?.open(); });
     $('optimize-result-close').addEventListener('click', () => {
       lastResult = null;
       renderResultBox();

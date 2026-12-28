@@ -30,6 +30,9 @@
 #toast-stack .toast.is-leaving { pointer-events: none; animation: feedback-out var(--d-fast) var(--ease-in) both; }
 #toast-stack .toast-text { min-width: 0; overflow-wrap: anywhere; }
 #toast-stack .toast-action { flex: none; }
+/* Banners that had their time, or wait for a place (notice-timers.js). */
+.workspace [data-notice] { display: none !important; }
+.workspace :is(.notice, .keep-online-banner, #app-notice).is-leaving { pointer-events: none; animation: feedback-out var(--d-fast) var(--ease-in) both; }
 @keyframes feedback-in { from { opacity: 0; transform: translateY(5px) scale(.985); } }
 @keyframes feedback-out { to { opacity: 0; transform: translateY(4px) scale(.985); } }
 

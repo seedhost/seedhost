@@ -81,7 +81,7 @@
     listCrashReports: 'Scanning crash reports…', readCrashReport: 'Reading crash report…', manageOperator: 'Updating operator permissions…',
     probeTickHealth: 'Checking server TPS…', searchModpacks: 'Searching Modrinth modpacks…', pickMrpack: 'Inspecting .mrpack file…',
     createServerFromMrpack: 'Installing modpack — downloading server files, loader, Java, and mods… this can take a few minutes.',
-    exportClientMrpack: 'Exporting Modrinth .mrpack for friends…', previewServerUpgrade: 'Checking mod compatibility for upgrade…',
+    exportClientMrpack: 'Saving the client pack for friends…', addPackToLauncher: 'Adding the client pack to your launcher…', previewServerUpgrade: 'Checking mod compatibility for upgrade…',
     upgradeServer: 'Switching version: backup, mods, then a test start… this can take a few minutes.', listUpgradeVersions: 'Loading Minecraft versions…',
     previewOptimize: 'Checking this PC and the server…', optimizeServer: 'Optimizing: backup, measure, tune, test start… this can take a few minutes.', undoOptimize: 'Undoing Optimize…',
     renameServer: 'Renaming the server…', setServerIcon: 'Saving server photo…', setWindowTheme: 'Updating theme…', setBedrock: 'Changing Bedrock players…', setServerExtra: 'Changing mods…', leaveGroup: 'Leaving the group…',
@@ -219,7 +219,7 @@
     pickBackupMirrorDir: 'Couldn’t set the backup mirror folder', mirrorLatestBackup: 'Couldn’t mirror the backup', pinSnapshot: 'Couldn’t update the backup pin',
     listCrashReports: 'Couldn’t read crash reports', readCrashReport: 'Couldn’t open the crash report', manageOperator: 'Couldn’t update operator permissions',
     probeTickHealth: 'Couldn’t check server tick health', searchModpacks: 'Couldn’t search modpacks', pickMrpack: 'Couldn’t inspect the .mrpack file',
-    createServerFromMrpack: 'Couldn’t install the modpack', exportClientMrpack: 'Couldn’t export the .mrpack',
+    createServerFromMrpack: 'Couldn’t install the modpack', exportClientMrpack: 'Couldn’t save the client pack', addPackToLauncher: 'Couldn’t add the pack to that launcher',
     previewServerUpgrade: 'Couldn’t check upgrade compatibility', upgradeServer: 'Couldn’t switch version',
     previewOptimize: 'Couldn’t check optimization plan', optimizeServer: 'Couldn’t optimize the server', undoOptimize: 'Couldn’t undo optimization',
     startGroup: 'Couldn’t start the shared world', leaveGroup: 'Couldn’t leave the group',
@@ -2411,10 +2411,10 @@
     $('add-server-mods').disabled = !editable;
     $('add-client-mods').disabled = !editable;
     $('export-client-pack').disabled = !bridgeReady || isBusy() || Boolean(server?.modsError) || !mods.client.length;
-    if ($('export-client-mrpack')) {
-      const canMrpack = bridgeReady && !isBusy() && Boolean(server) && !server.modsError && !isPlugins && (mods.client.length > 0 || mods.server.length > 0);
-      $('export-client-mrpack').disabled = !canMrpack;
-      $('export-client-mrpack').title = isPlugins ? 'Paper/Purpur servers use server-side plugins — players join with normal Vanilla Minecraft.' : 'Export a Modrinth .mrpack file that friends can double-click into Modrinth App or Prism Launcher.';
+    if ($('add-to-launcher')) {
+      const canAdd = bridgeReady && !isBusy() && Boolean(server) && !server.modsError && !isPlugins && (mods.client.length > 0 || mods.server.length > 0);
+      $('add-to-launcher').disabled = !canAdd;
+      $('add-to-launcher').dataset.hint = isPlugins ? 'Players join this server with their normal game, so there is no pack to add.' : 'Puts this world’s mods into Modrinth App, Prism, CurseForge or the Minecraft Launcher as a new instance.';
     }
     const query = $('installed-mod-query').value.trim().toLocaleLowerCase();
     const signature = JSON.stringify([server?.id, mods, query, modDetailsState, modDetailsKey, modDetailsError, isPlugins]);
@@ -3682,7 +3682,7 @@
       startServer: 'Server started', stopServer: 'Server stopped and saved', createSnapshot: 'Backup saved',
       restoreSnapshot: 'Backup restored', saveProfile: 'Launch settings saved', saveSettings: 'Preferences saved',
       cleanUp: 'Old backups cleaned up', addMods: 'Mods updated', removeMod: 'Mod removed', deleteSnapshot: 'Backup deleted',
-      exportClientPack: 'Client pack exported', exportClientMrpack: 'Modrinth .mrpack exported', saveModTarget: 'Mod compatibility saved',
+      exportClientPack: 'Client pack exported', exportClientMrpack: 'Client pack saved', saveModTarget: 'Mod compatibility saved',
       mirrorLatestBackup: 'Latest backup mirrored', saveAppHostingPrefs: 'Startup preferences saved',
     };
     const responding = method === 'respondIncomingHandoff' && payload?.id === state?.incomingHandoff?.id;
@@ -3934,10 +3934,7 @@
     if ($('export-client-pack').disabled) return;
     return runAction('exportClientPack');
   });
-  $('export-client-mrpack')?.addEventListener('click', () => {
-    if ($('export-client-mrpack').disabled) return;
-    return runAction('exportClientMrpack');
-  });
+  window.seedLaunchers?.bind({ runAction });
   // Free up space scans first and shows what can be cleared; nothing is deleted until its own button is pressed.
   $('clean-up').addEventListener('click', () => {
     if ($('clean-up').disabled || !storagePanels) return;

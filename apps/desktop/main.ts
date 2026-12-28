@@ -39,6 +39,7 @@ import { playitCleanupNotice } from '../../src/core/playit-cleanup.js';
 import { AddressHealthMonitor, OldAddressChoices, addressHealthView, deletedOwnStatus, groupHealthTargets, removeOldAddress } from '../../src/core/address-health.js';
 import { GroupSharedAddress, sharedJoinRecord, type SharedAddressStatus } from '../../src/core/group-address.js';
 import { closeWindowsProbe } from '../../src/core/windows-probe.js';
+import type { LauncherId } from '../../src/core/launchers.js';
 import { inspectMrpack } from '../../src/core/mrpack.js';
 import { resolveImportTarget } from '../../src/core/server-zip.js';
 import { PlayerHeadCache } from '../../src/core/player-heads.js';
@@ -1343,11 +1344,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return backend.upgradeServer(p.id,{targetGameVersion:p.targetGameVersion,updateMods:p.updateMods,...(p.targetLoader?{targetLoader:p.targetLoader as ServerLoader}:{}),...(p.allowOlder===true?{allowOlder:true}:{})});
         }
         case 'listUpgradeVersions':return backend.listUpgradeVersions(p.id,p.loader?{loader:p.loader as ServerLoader}:{});
-        case 'previewOptimize':return backend.previewOptimize(p.id,p.switchToFabric===true?{switchToFabric:true}:{});
+        case 'previewOptimize':return backend.previewOptimize(p.id,{switchToFabric:p.switchToFabric===true,fastRedstone:p.fastRedstone===true});
         case 'optimizeServer':{
           const state=await backend.getState();
           if(!state.server||state.server.id!==p.id)throw new Error('The selected server changed. Refresh before continuing.');
-          return backend.optimizeServer(p.id,{switchToFabric:p.switchToFabric===true,...(typeof p.signature==='string'?{signature:p.signature}:{})});
+          return backend.optimizeServer(p.id,{fastRedstone:p.fastRedstone===true,switchToFabric:p.switchToFabric===true,...(typeof p.signature==='string'?{signature:p.signature}:{})});
         }
         case 'undoOptimize':{
           const state=await backend.getState();
@@ -1737,9 +1738,15 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const shared=id?await backend.groupAddressStatus(id).catch(()=>null):null;
           return backend.exportClientPack(destination,{address:shared?.address??(entry&&!entry.group?publicAddress.status(entry).reservedAddress:null)??null});
         }
+        case 'listLaunchers':return backend.listLaunchers();
+        case 'addPackToLauncher':{
+          const result=await backend.addPackToLauncher(p.launcher as LauncherId,{downloadsDir:app.getPath('downloads')});
+          if(result.file)shell.showItemInFolder(result.file);
+          return {...result,file:result.file?path.basename(result.file):null};
+        }
         case 'exportClientMrpack':{
           const state=await backend.getState();
-          const saved=await dialog.showSaveDialog(window,{title:'Export Modrinth client pack (.mrpack)',buttonLabel:'Export .mrpack',defaultPath:path.join(app.getPath('downloads'),(state.server?.name||'server').replace(/[^\w .-]+/g,'_')+'-client.mrpack'),filters:[{name:'Modrinth modpack',extensions:['mrpack']}]});
+          const saved=await dialog.showSaveDialog(window,{title:'Save the client pack for friends',buttonLabel:'Save pack',defaultPath:path.join(app.getPath('downloads'),(state.server?.name||'server').replace(/[^\w .-]+/g,'_')+'-client.mrpack'),filters:[{name:'Modrinth modpack',extensions:['mrpack']}]});
           if(saved.canceled||!saved.filePath)return;
           const destination=/\.mrpack$/i.test(saved.filePath)?saved.filePath:saved.filePath+'.mrpack';
           return backend.exportClientMrpack(destination);

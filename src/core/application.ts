@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, writeFile, readdir, lstat, realpath, open, rename, rm, copyFile, stat, statfs } from 'node:fs/promises';
-import { createReadStream, existsSync } from 'node:fs';
+import { constants, createReadStream, existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
@@ -57,8 +57,8 @@ import { launchedBeforeBoot, processImageName, sameProgram } from './process-ima
 import { OwnershipLedger, canAcceptOffer, type TransferOffer } from './ownership.js';
 import { receiveSnapshot, requireFreeSpaceFor, sendSnapshotToPeer, NOT_TAKEN } from './transfers.js';
 import { listenPeer, connectPeer, wrongPeerAnswered, type PeerIdentity } from './peer-transport.js';
-import { addMods, addModBatch, exportClientPack, isModKind, isModName, listMods, modsDirectory, ordinaryDirectory, removeMod, type ModKind } from './mods.js';
-import { ModrinthClient, assertModTarget, isGameVersion, isModLoader, isPluginLoader, isProjectKey, type ModLoader, type ModSearchFilters, type ModSide, type ModSort } from './modrinth.js';
+import { CLIENT_FILES_DIR, addMods, addModBatch, clientFiles, exportClientPack, isModKind, isModName, listMods, modsDirectory, ordinaryDirectory, removeMod, type ModKind } from './mods.js';
+import { ModrinthClient, assertModTarget, isGameVersion, isModLoader, isPluginLoader, isProjectKey, type ModLoader, type ModSearchFilters, type ModSide, type ModSort, type ModVersionFile } from './modrinth.js';
 import { adoptInstalledMods, indexedMods, modTarget, readModIndex, writeModIndex, type ModVerificationCache } from './mod-index.js';
 import { installMod, assertModInstallComplete, repairModInstall, type InstallModInput } from './mod-install.js';
 import { openRelayOperation, relayRequest, relayStatus, relayTransferVersion, relayInitialPublish, relayHostState, relayWithdrawOffer, relayRecoveryStatus, openRelayHostSession, relayLiveStats, relayHostConsole, relayHostConsoleCommand, HOST_CONSOLE_RING_MAX, HOST_CONSOLE_MIN_ASK_MS, HOST_CONSOLE_DEMAND_MS, validateConsoleCommand, type RelayConsoleCommandRequest, relayInvite, relayInviteFor, relayRemoveFriend, relayRecoverCheckout, relayRecoverStuckHosting, relayFriends, relaySetServerName, relaySetMembersCanResetWorld, relayDisbandGroup, relayDisbandStatus, relayDisbandNotice, relayLeaveGroup, RelayMembershipEnded, deniedByRelay, joinRelayInvite, validHostEndpoint, type RelayStatus, type RelayCustody, relayPublic, relaySharedAddress, relaySharedAddressKey, relaySetSharedAddress, type RelayHostSession, relayReleaseIdle, RelayTooOld, type RelayIdleRelease } from './relay-client.js';
@@ -66,7 +66,7 @@ import { decodeInvite, type Invite } from './invites.js';
 import { relayAlwaysOnStatus, relayAlwaysOnYield, type AlwaysOnView } from './keep-online.js';
 import { friendName, fingerprintOK } from './relay-friends-store.js';
 import { initializeOnboardingScope, readOnboarding, saveOnboarding, validateOnboarding, onboardingChecks, type SetupConfiguration } from './onboarding.js';
-import { readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
+import { readServerIcon, readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
 import { LIVE_BACKUP_INTERVAL_MS, excludeWhileRunning, liveBackupsToKeep, readLiveBackups, whileSavingIsPaused, writeLiveBackups, type LiveBackups } from './live-backup.js';
 import { ServerSetupClient, discoverJava, probeJava, setupNameForExistingServer, isServerLoader, type CreateServerInput, type ServerLoader } from './server-setup.js';
@@ -93,8 +93,9 @@ import { HOST_STATS_DEMAND_MS, HOST_STATS_INTERVAL_MS, HOST_STATS_MIN_ASK_MS, TI
 import { queryLocalMinecraft, type MinecraftStatusResult } from './minecraft-status.js';
 import { announcement, welcome, idleSince, countdown, computeNextScheduleRun, createSchedule, readScheduleSnapshot, writeSchedules, validateScheduleInput, type ServerSchedule } from './server-scheduler.js';
 import { worldPreset, applyGenerator, newServerProperties, propertiesForVersion, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
-import { LIBRARY_MOD_IDS, PERFORMANCE_MODS, applyJvmPlan, applyPaperChanges, describeHardware, hardwareTier, javaOptionsCollector, optimizedJvmFlags, planMemory, planPaperConfig, planPerformanceMods, planProperties, summarizeBenchmark, PAPER_CONFIG_FILES, type BenchmarkReading, type JavaCollector, type MemoryPlan, type OptimizeHardware, type PaperChange, type PlannedMod, type PropertyChange } from './server-optimize.js';
-import { changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWorld, writePcRecord, writeWorldUndo, SPRINT_SINCE, UNDO_DIR } from './optimize-service.js';
+import { CLIENT_MODS, COMFORTABLE_MSPT, DISTANCE_KEYS, SHADER_PACK, shaderSettingsFiles, zgcHeap, LIBRARY_MOD_IDS, PERFORMANCE_MODS, applyJvmPlan, applyPaperChanges, describeHardware, hardwareTier, javaOptionsCollector, optimizedJvmFlags, planMemory, planPaperConfig, planPerformanceMods, planProperties, summarizeBenchmark, PAPER_CONFIG_FILES, type BenchmarkReading, type JavaCollector, type MemoryPlan, type OptimizeHardware, type PaperChange, type PlannedMod, type PropertyChange } from './server-optimize.js';
+import { addPackToLauncher, launcherEnvironment, listLaunchers, type LauncherEnvironment, type LauncherId } from './launchers.js';
+import { clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, UNDO_DIR } from './optimize-service.js';
 import { readServerMods } from './mod-preflight.js';
 import {
   CRASH_RESTART_WINDOW_MS, DEFAULT_BACKUP_RETENTION, MAX_AUTOMATIC_PINS, MAX_BACKUP_RETENTION, MAX_CRASH_RESTARTS_WINDOW, MAX_PINNED_BACKUPS, defaultHostingPrefs, defaultServerHostingPrefs, readHostingPrefs, validateServerHostingPrefsPatch, writeHostingPrefs,
@@ -111,7 +112,7 @@ import { copyClosedWorld, copyServerSideMods, type WorldHandoff } from './world-
 import { mirrorSnapshotToFolder, validateMirrorDir, type MirrorResult } from './backup-mirror.js';
 import { buildOperatorPlayerCommand, buildRoutinePlayerCommand, editOfflineOperatorList, editOfflinePlayerList, isOperatorPlayerAction, isRoutinePlayerAction, parsePlayerLogLine, readServerPlayerLists, requiresPlayerName, sanitizePlayerReason } from './player-admin.js';
 import { TICK_PROBE_COMMANDS, TickHealthTracker, isTickProbeLine, type TickHealthSample } from './tick-health.js';
-import { exportClientMrpack, inspectMrpack, parseMrpackArchive, populateServerDirFromMrpack, type MrpackInspection } from './mrpack.js';
+import { clientPackContents, exportClientMrpack, inspectMrpack, parseMrpackArchive, populateServerDirFromMrpack, type MrpackInspection } from './mrpack.js';
 import { annotateVersions, applyPreparedServerUpgrade, compareGameVersions, previewServerUpgrade, switchBackupName, type ServerUpgradePreview } from './server-upgrade.js';
 import {
   parseSavedState, validateLaunchProfile, validatePeer, validateRelayConfig, newServerId, isServerId,
@@ -222,6 +223,8 @@ interface ApplicationOptions {
   resolveGroupLaunchProfile?: (serverDir: string, localProfile: Readonly<LaunchProfileInput>) => Promise<LaunchProfileInput>;
   /** Optional provider-retirement guard; called under the create operation lock. */
   chooseServerPort?: (id: string, occupied: number[]) => Promise<number>;
+  /** Add to launcher: another PC's folders and programs (tests). */
+  launcherHost?: Partial<LauncherEnvironment>;
   /** Optimize: this PC's readings (tests fake a PC). */
   optimizeHardware?: (serverDir: string, javaMajor: number | null) => Promise<OptimizeHardware>;
   /** Optimize: the Java environment variables the server inherits (default: this process's). */
@@ -356,11 +359,14 @@ const UNDO_OPTIMIZE_BACKUP = 'Before undoing Optimize';
 /** Names of the backups SeedHost pins by itself before a risky change (reset, Optimize, Undo, version switch). */
 const AUTOMATIC_BACKUP_NAME = /^Before (resetting world|optimizing|undoing Optimize|switching to )/;
 /** One line of Optimize's preview. `scope`: 'pc' settings belong to this PC only; 'world' ones travel with the world. */
-export interface OptimizeChange { id: string; group: 'loader' | 'memory' | 'java' | 'game' | 'paper' | 'mods'; scope: 'pc' | 'world'; title: string; notice: string | null; caution: string | null; hint: string }
+export interface OptimizeChange { id: string; group: 'loader' | 'memory' | 'java' | 'game' | 'paper' | 'mods' | 'client'; scope: 'pc' | 'world'; title: string; notice: string | null; caution: string | null; hint: string }
 interface OptimizePlanInternal {
   hardware: OptimizeHardware; collector: JavaCollector | null; loader: string | null; gameVersion: string | null; switching: boolean;
   properties: PropertyChange[]; propertiesText: string; memory: MemoryPlan | null; newArgs: string[]; paper: PaperChange[];
   mods: { add: PlannedMod[]; skipped: Array<{ title: string; reason: string }>; present: string[] };
+  clientMods: { add: PlannedMod[]; skipped: Array<{ title: string; reason: string }>; present: string[] };
+  redstoneAvailable: boolean;
+  shader: { file: ModVersionFile; mod: 'iris' | 'oculus' } | null; zgc: boolean; heldDistances: Set<string>;
   fabricOffer: { mods: string[] } | null; changes: OptimizeChange[]; signature: string; previousTarget: unknown;
 }
 /** Write a file through a temporary file and a rename, so a crash never leaves it half written. */
@@ -4704,7 +4710,7 @@ export class SeedHostApplication {
   // ---------------------------------------------------------------- Optimize
 
   /** Everything Optimize would do to this world on THIS PC, read-only (see previewOptimize / optimizeServer). */
-  private async optimizePlan(server: SavedServer, switchToFabric: boolean): Promise<OptimizePlanInternal> {
+  private async optimizePlan(server: SavedServer, switchToFabric: boolean, fastRedstone = false): Promise<OptimizePlanInternal> {
     const dir = server.serverDir;
     const index = await readModIndex(dir).catch(() => ({ version: 1 as const, target: null, mods: [] }));
     const target = await modTarget(dir, index).catch(() => ({ loader: null, gameVersion: null, detected: true }));
@@ -4733,9 +4739,11 @@ export class SeedHostApplication {
       const text = await readFile(path.resolve(dir, arg.slice(1)), 'utf8').catch(() => '');
       if (/-Xm[sx]|-XX:\+Use\w+GC/.test(text)) argFileHeap = true;
     }
-    const memory = executable && !argFileHeap ? planMemory(hardware, { loader: planLoader, modCount: serverMods.length, modBytes: serverMods.reduce((sum, mod) => sum + mod.size, 0), maxPlayers: number(values['max-players']), viewDistance: plannedView, currentHeapMiB: currentHeap }) : null;
+    let memory = executable && !argFileHeap ? planMemory(hardware, { loader: planLoader, modCount: serverMods.length, modBytes: serverMods.reduce((sum, mod) => sum + mod.size, 0), maxPlayers: number(values['max-players']), viewDistance: plannedView, currentHeapMiB: currentHeap }) : null;
+    const roomy = memory && !collector ? zgcHeap(hardware, memory.toMiB, memory.low + 512) : null, zgc = roomy !== null;
+    if (memory && roomy !== null) memory = { ...memory, toMiB: roomy };
     const heap = memory?.toMiB ?? currentHeap;
-    const flags = executable && !argFileHeap ? optimizedJvmFlags(heap ?? 2048, hardware.javaMajor, collector) : [];
+    const flags = executable && !argFileHeap ? optimizedJvmFlags(heap ?? 2048, hardware.javaMajor, collector, zgc) : [];
     const newArgs = flags.length ? applyJvmPlan(args, memory ? memory.toMiB : null, flags) : [...args];
     const withoutHeap = (list: readonly string[]) => list.filter(arg => !/^-Xm[sx]/.test(arg)).join('\u0000');
     const paperFiles: Record<string, string> = {};
@@ -4744,16 +4752,38 @@ export class SeedHostApplication {
     }
     const paper = planPaperConfig(paperFiles);
     const client = this.options.modrinth ?? new ModrinthClient();
+    const serverMetadata = modLoader && !switching ? await readServerMods(modsDirectory(dir, 'server', modLoader)) : [];
     let installedIds: string[] = [];
     let contentMods = 0;
     if (modLoader && !switching) {
-      installedIds = (await readServerMods(modsDirectory(dir, 'server', modLoader)).catch(() => [])).flatMap(mod => [mod.id, ...mod.provides.map(entry => entry.id)]);
+      installedIds = serverMetadata.flatMap(mod => [mod.id, ...mod.provides.map(entry => entry.id)]);
       const known = new Set([...PERFORMANCE_MODS.map(mod => mod.modId), ...LIBRARY_MOD_IDS]);
-      contentMods = (await readServerMods(modsDirectory(dir, 'server', modLoader)).catch(() => [])).filter(mod => !known.has(mod.id.toLowerCase())).length;
+      contentMods = serverMetadata.filter(mod => !known.has(mod.id.toLowerCase())).length;
     }
     const mods = planLoader && ['fabric', 'quilt', 'forge', 'neoforge'].includes(planLoader)
       ? await planPerformanceMods(client, { loader: planLoader, gameVersion }, { projectIds: switching ? [] : index.mods.map(mod => mod.source.projectId), modIds: installedIds, contentMods })
       : { add: [], skipped: [], present: [] };
+    const redstoneAvailable = mods.add.some(mod => mod.slug === 'alternate-current');
+    if (!fastRedstone) mods.add = mods.add.filter(mod => mod.slug !== 'alternate-current');
+    // Players' side: mods and a shader pack for the client pack. The server never loads these.
+    let clientMods: OptimizePlanInternal['clientMods'] = { add: [], skipped: [], present: [] }, shader: OptimizePlanInternal['shader'] = null;
+    if (planLoader && gameVersion && ['fabric', 'quilt', 'forge', 'neoforge'].includes(planLoader)) {
+      const clientMetadata = modLoader && !switching ? await readServerMods(modsDirectory(dir, 'client', modLoader)) : [];
+      const clientIds = clientMetadata.flatMap(mod => [mod.id, ...mod.provides.map(entry => entry.id)]);
+      const lookup = clientGraphicsLookup(client, this.root, [...clientMetadata, ...serverMetadata]);
+      clientMods = await planPerformanceMods(lookup, { loader: planLoader, gameVersion }, { projectIds: switching ? [] : index.mods.map(mod => mod.source.projectId), modIds: [...installedIds, ...clientIds], contentMods: 0 }, CLIENT_MODS);
+      const ids = new Set([...installedIds, ...clientIds, ...clientMods.add.map(mod => mod.modId)].map(id => id.toLowerCase()));
+      const shaderMod = ids.has('iris') || clientMods.present.includes('Iris Shaders') ? 'iris' as const : ids.has('oculus') || clientMods.present.includes('Oculus') ? 'oculus' as const : null;
+      const packed = switching ? [] : (await clientFiles(dir)).map(file => file.name);
+      if (shaderMod && packed.some(name => name.startsWith('shaderpacks/'))) clientMods.present.push('Shader pack');
+      else if (shaderMod) {
+        const found = await client.shaderPack(SHADER_PACK.projectId, gameVersion).catch(() => undefined);
+        if (found) shader = { file: found.file, mod: shaderMod };
+        else clientMods.skipped.push({ title: SHADER_PACK.title, reason: found === null ? `No build for Minecraft ${gameVersion} yet` : 'Couldn’t reach Modrinth. Try again later.' });
+      }
+    }
+    // Shorter distances are the one thing players notice: keep the current ones unless measured load calls for a reduction.
+    const heldDistances = new Set(properties.filter(change => DISTANCE_KEYS.has(change.key)).map(change => change.key));
     let fabricOffer: { mods: string[] } | null = null;
     if (loader === 'vanilla' && gameVersion && !switching) {
       const offer = await planPerformanceMods(client, { loader: 'fabric', gameVersion }, { projectIds: [], modIds: [], contentMods: 0 });
@@ -4766,15 +4796,17 @@ export class SeedHostApplication {
       changes.push({ id: 'memory', group: 'memory', scope: 'pc', title: memory.fromMiB === null ? `Memory ${gb(memory.toMiB)} GB` : `Memory ${gb(memory.fromMiB)} GB → ${gb(memory.toMiB)} GB`, notice: null, caution: memory.note, hint: `Sized for ${memory.reason} on this PC.` });
     }
     if (flags.length && withoutHeap(newArgs) !== withoutHeap(args)) {
-      const gc = collector && collector !== 'G1' ? collector : 'G1';
+      const gc = collector && collector !== 'G1' ? collector : zgc ? 'ZGC' : 'G1';
       changes.push({ id: 'java', group: 'java', scope: 'pc', title: `Java tuned for ${gb(heap ?? 2048)} GB (${gc})`, notice: null, caution: null,
-        hint: collector && collector !== 'G1' ? `Keeps ${collector}, which this PC sets for all Java programs. Fewer lag spikes.` : 'Garbage collection tuned for steady ticks: fewer lag spikes.' });
+        hint: collector && collector !== 'G1' ? `Keeps ${collector}, which this PC sets for all Java programs. Fewer lag spikes.` : zgc ? 'Cleans up memory while the game runs to reduce pauses.' : 'Garbage collection tuned for steady ticks: fewer lag spikes.' });
     }
-    for (const change of properties) changes.push({ id: `property:${change.key}`, group: 'game', scope: 'world', title: change.title, notice: change.notice, caution: change.caution, hint: change.hint });
+    for (const change of properties) changes.push({ id: `property:${change.key}`, group: 'game', scope: 'world', title: change.title, notice: change.notice && heldDistances.has(change.key) ? `Only if the server is still slow after everything else. ${change.notice}` : change.notice, caution: change.caution, hint: change.hint });
     for (const change of paper) changes.push({ id: `paper:${change.file}:${change.path}`, group: 'paper', scope: 'world', title: change.title, notice: null, caution: null, hint: `${change.file}: ${change.path} ${change.from} → ${change.to}` });
-    for (const mod of mods.add) changes.push({ id: `mod:${mod.projectId}`, group: 'mods', scope: 'world', title: `Add ${mod.title}`, notice: null, caution: null, hint: `${mod.hint} Server only: players don’t need it.` });
-    const signature = createHash('sha256').update(JSON.stringify({ switching, changes: changes.map(change => [change.id, change.title]), newArgs, properties: properties.map(change => [change.key, change.to]), mods: mods.add.map(mod => mod.versionId), paper: paper.map(change => [change.file, change.path, change.to]) })).digest('hex');
-    return { hardware, collector, loader, gameVersion, switching, properties, propertiesText, memory, newArgs, paper, mods, fabricOffer, changes, signature, previousTarget: index.target };
+    for (const mod of mods.add) changes.push({ id: `mod:${mod.projectId}`, group: 'mods', scope: 'world', title: `Add ${mod.title}`, notice: null, caution: mod.caution ?? null, hint: `${mod.hint} Server only: players don’t need it.` });
+    for (const mod of clientMods.add) changes.push({ id: `client:${mod.projectId}`, group: 'client', scope: 'world', title: `Add ${mod.title}`, notice: null, caution: null, hint: mod.hint });
+    if (shader) changes.push({ id: 'client:shader', group: 'client', scope: 'world', title: `Add ${SHADER_PACK.title}`, notice: 'Players can switch it off with K', caution: null, hint: SHADER_PACK.hint });
+    const signature = createHash('sha256').update(JSON.stringify({ switching, changes: changes.map(change => [change.id, change.title]), newArgs, properties: properties.map(change => [change.key, change.to]), mods: [...mods.add, ...clientMods.add].map(mod => mod.versionId), shader: shader?.file.sha512 ?? null, paper: paper.map(change => [change.file, change.path, change.to]) })).digest('hex');
+    return { hardware, collector, loader, gameVersion, switching, properties, propertiesText, memory, newArgs, paper, mods, clientMods, shader, zgc, redstoneAvailable, heldDistances, fabricOffer, changes, signature, previousTarget: index.target };
   }
 
   /** Fast read-only summary of whether Optimize is active for this world's current loader & Minecraft version. */
@@ -4795,8 +4827,11 @@ export class SeedHostApplication {
       (recordedLoader && currentLoader && recordedLoader !== currentLoader) ||
       (recordedVersion && currentVersion && recordedVersion !== currentVersion),
     );
+    const level = Math.min(...[world, pc].flatMap(record => record ? [record.level ?? 1] : []));
     return {
       active: !versionChanged,
+      /** Optimized by an older SeedHost: optimizing again adds what is new. */
+      outdated: !versionChanged && level < OPTIMIZE_LEVEL,
       canUndo: true,
       here: Boolean(pc),
       versionChanged,
@@ -4810,9 +4845,9 @@ export class SeedHostApplication {
   }
 
   /** Read-only: this PC's hardware, every change Optimize would make, what it leaves out and why, and Undo's state. */
-  async previewOptimize(id: string, input: { switchToFabric?: boolean } = {}) {
+  async previewOptimize(id: string, input: { switchToFabric?: boolean; fastRedstone?: boolean } = {}) {
     const server = this.selectedServer(id);
-    const plan = await this.optimizePlan(server, input.switchToFabric === true);
+    const plan = await this.optimizePlan(server, input.switchToFabric === true, input.fastRedstone === true);
     if (this.selectedServer(id) !== server) throw new Error('The selected server changed. Refresh before continuing.');
     const optimized = await this.optimizeStatusView(server, { loader: plan.loader, gameVersion: plan.gameVersion });
     return {
@@ -4821,8 +4856,9 @@ export class SeedHostApplication {
       collector: plan.collector,
       loader: plan.loader, gameVersion: plan.gameVersion,
       changes: plan.changes,
-      skipped: plan.mods.skipped,
-      present: plan.mods.present,
+      skipped: [...plan.mods.skipped, ...plan.clientMods.skipped],
+      present: [...plan.mods.present, ...plan.clientMods.present],
+      redstoneAvailable: plan.redstoneAvailable,
       fabricOffer: plan.fabricOffer,
       measure: { supported: Boolean(plan.gameVersion && compareGameVersions(plan.gameVersion, SPRINT_SINCE) >= 0) },
       optimized,
@@ -4873,8 +4909,8 @@ export class SeedHostApplication {
         startTimeoutMs: Math.max(300, profile.startTimeoutSeconds) * 1000, stopTimeoutMs: Math.max(60, profile.stopTimeoutSeconds) * 1000,
         ...(measure ? { runServer: (dir: string) => measure({ dir, profile }) } : {}),
       });
-      this.log(`Measured on a test copy: started in ${reading.startSeconds ?? '?'} s${reading.mspt !== null ? `, ${reading.mspt} ms per tick under load` : ''}${reading.memoryMiB !== null ? `, ${reading.memoryMiB} MiB of memory` : ''}.`, server.id);
-      return { startSeconds: reading.startSeconds, mspt: reading.mspt, memoryMiB: reading.memoryMiB };
+      this.log(`Measured on a test copy: started in ${reading.startSeconds ?? '?'} s${reading.mspt !== null ? `, ${reading.mspt} ms per tick under load` : ''}${reading.memoryMiB !== null ? `, ${reading.memoryMiB} MiB of memory` : ''}${typeof reading.pauseMs === 'number' ? `, longest freeze ${reading.pauseMs} ms` : ''}.`, server.id);
+      return { startSeconds: reading.startSeconds, mspt: reading.mspt, memoryMiB: reading.memoryMiB, ...(typeof reading.pauseMs === 'number' ? { pauseMs: reading.pauseMs } : {}) };
     } catch (error) {
       this.log('Couldn’t measure the server on a test copy: ' + String((error as Error)?.message ?? error).slice(0, 300), server.id);
       return null;
@@ -4888,7 +4924,7 @@ export class SeedHostApplication {
    * and launch settings back exactly as the backup holds them. Undo (undoOptimize) takes it back later.
    * Group worlds: the files travel with the world; memory and Java flags stay this PC's own.
    */
-  async optimizeServer(id: string, input: { switchToFabric?: boolean; signature?: string } = {}) {
+  async optimizeServer(id: string, input: { switchToFabric?: boolean; fastRedstone?: boolean; signature?: string } = {}) {
     this.assertStopped();
     const switchToFabric = input.switchToFabric === true;
     return this.operation('optimizeServer', token => this.editGroupWorld(token, async () => {
@@ -4897,7 +4933,7 @@ export class SeedHostApplication {
       if (!server.profile.executable) throw new Error('Choose Java for this server first (Settings → Memory or the setup guide).');
       await Promise.all([assertModInstallComplete(server.serverDir), assertServerFileTransactionsComplete(server.serverDir)]);
       this.setBusy('optimizeServer: checking this PC');
-      const plan = await this.optimizePlan(server, switchToFabric);
+      const plan = await this.optimizePlan(server, switchToFabric, input.fastRedstone === true);
       if (input.signature !== undefined && input.signature !== plan.signature) throw new Error('The plan changed. Review it again.');
       if (!plan.changes.length) throw new Error('Already optimized for this PC. Nothing to change.');
       const ledger = this.ledger();
@@ -4911,7 +4947,7 @@ export class SeedHostApplication {
       this.setBusy('optimizeServer: measuring before');
       const before = await this.measureOptimize(server, plan.gameVersion);
       const applied: string[] = [];
-      const skipped = [...plan.mods.skipped];
+      const skipped = [...plan.mods.skipped, ...plan.clientMods.skipped];
       const modsAdded: string[] = [];
       let touched = false, startFailed = false;
       let testStart: { ok: boolean; seconds?: number; skipped?: string } = { ok: false };
@@ -4931,7 +4967,7 @@ export class SeedHostApplication {
             server.profile = await applyPreparedServerUpgrade(server.serverDir, server.profile, prepared);
           } finally { await rm(staging, { recursive: true, force: true }).catch(() => undefined); }
           const heap = plan.memory?.toMiB ?? parseMaxHeapMiB(server.profile.args);
-          args = applyJvmPlan(server.profile.args, plan.memory ? plan.memory.toMiB : null, optimizedJvmFlags(heap ?? 2048, plan.hardware.javaMajor, plan.collector));
+          args = applyJvmPlan(server.profile.args, plan.memory ? plan.memory.toMiB : null, optimizedJvmFlags(heap ?? 2048, plan.hardware.javaMajor, plan.collector, plan.zgc));
           applied.push('Switched to Fabric');
         }
         if (plan.mods.add.length) {
@@ -4941,7 +4977,7 @@ export class SeedHostApplication {
             try {
               touched = true;
               const result = await this.guardModChange(server, 'add', mod.title,
-                () => installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId: mod.projectId, targets: ['server'] }),
+                () => installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId: mod.projectId, versionId: mod.versionId, targets: ['server'] }),
                 value => value.installed[0]?.title ?? mod.title, { restoreOnRefusal: true, restoreOnError: true });
               modsAdded.push(...result.installed.map(entry => entry.projectId));
               applied.push(`Added ${mod.title}`);
@@ -4950,13 +4986,65 @@ export class SeedHostApplication {
             }
           }
         }
+        if (plan.clientMods.add.length || plan.shader) {
+          this.setBusy('optimizeServer: adding mods for players');
+          const client = this.options.modrinth ?? new ModrinthClient();
+          const installedForPlayers = new Set<string>();
+          for (const mod of plan.clientMods.add) {
+            if (installedForPlayers.has(mod.projectId)) { applied.push(`Client pack: ${mod.title}`); continue; }
+            try {
+              touched = true;
+              const result = await this.guardModChange(server, 'add', mod.title,
+                () => installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId: mod.projectId, versionId: mod.versionId, targets: ['client'] }),
+                value => value.installed[0]?.title ?? mod.title, { restoreOnRefusal: true, restoreOnError: true });
+              modsAdded.push(...result.installed.map(entry => entry.projectId));
+              for (const entry of result.installed) installedForPlayers.add(entry.projectId);
+              applied.push(`Client pack: ${mod.title}`);
+            } catch (error) { skipped.push({ title: mod.title, reason: String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 160) }); }
+          }
+          // The shader pack is no use without the mod that runs it.
+          const runner = plan.shader && (await readServerMods(modsDirectory(server.serverDir, 'client'))).some(mod => mod.id === plan.shader?.mod);
+          if (plan.shader && !runner) skipped.push({ title: SHADER_PACK.title, reason: 'The shader loader wasn’t installed.' });
+          if (plan.shader && runner) {
+            const downloads = path.join(this.root, 'mod-downloads');
+            await mkdir(downloads, { recursive: true });
+            const staging = await mkdtemp(path.join(downloads, 'shader-'));
+            try {
+              const folder = path.join(server.serverDir, CLIENT_FILES_DIR), { file, mod } = plan.shader;
+              const downloaded = await client.download(file, staging);
+              touched = true;
+              await ordinaryDirectory(folder, true);
+              await ordinaryDirectory(path.join(folder, 'shaderpacks'), true);
+              await ordinaryDirectory(path.join(folder, 'config'), true);
+              await copyFile(downloaded, path.join(folder, 'shaderpacks', file.filename), constants.COPYFILE_EXCL);
+              for (const setting of shaderSettingsFiles(file.filename, mod)) {
+                const target = path.join(folder, ...setting.name.split('/'));
+                await writeFile(target, setting.text, { encoding: 'utf8', flag: 'wx' }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
+              }
+              applied.push(`Client pack: ${SHADER_PACK.title}`);
+            } catch (error) { skipped.push({ title: SHADER_PACK.title, reason: String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 160) }); }
+            finally { await rm(staging, { recursive: true, force: true }).catch(() => undefined); }
+          }
+        }
+        server.profile = validateLaunchProfile({ ...server.profile, args });
+        await this.persist();
+        let settings = plan.properties;
+        if (plan.heldDistances.size) {
+          const quick = (reading: BenchmarkReading | null) => typeof reading?.mspt === 'number' && reading.mspt <= COMFORTABLE_MSPT;
+          let reading = before;
+          if (before && !quick(before)) { this.setBusy('optimizeServer: measuring without shorter distances'); reading = await this.measureOptimize(server, plan.gameVersion); }
+          if (!reading || quick(reading)) {
+            settings = plan.properties.filter(change => !plan.heldDistances.has(change.key));
+            for (const change of plan.properties) if (plan.heldDistances.has(change.key)) skipped.push({ title: change.title, reason: reading ? 'The server is fast enough at the current distances' : 'Kept the current distance because no measurement was available' });
+          }
+        }
         this.setBusy('optimizeServer: tuning settings');
-        if (plan.properties.length) {
+        if (settings.length) {
           touched = true;
           const file = path.join(server.serverDir, 'server.properties');
           const current = await readFile(file, 'utf8').catch(() => '');
-          await atomicReplace(file, patchOptimizationProperties(current, Object.fromEntries(plan.properties.map(change => [change.key, change.to]))));
-          applied.push(...plan.properties.map(change => change.title));
+          await atomicReplace(file, patchOptimizationProperties(current, Object.fromEntries(settings.map(change => [change.key, change.to]))));
+          applied.push(...settings.map(change => change.title));
         }
         for (const file of new Set(plan.paper.map(change => change.file))) {
           touched = true;
@@ -4964,13 +5052,11 @@ export class SeedHostApplication {
           await atomicReplace(full, applyPaperChanges(await readFile(full, 'utf8'), plan.paper.filter(change => change.file === file)));
         }
         applied.push(...plan.paper.map(change => change.title));
-        server.profile = validateLaunchProfile({ ...server.profile, args });
-        await this.persist();
         applied.push(...plan.changes.filter(change => change.scope === 'pc').map(change => change.title));
         const changed = changedPaths(beforeFiles, await statTree(server.serverDir));
         const properties: Record<string, [string | null, string]> = {};
-        const previousValues = readPropertyValues(plan.propertiesText, plan.properties.map(change => change.key));
-        for (const change of plan.properties) properties[change.key] = [previousValues[change.key] ?? null, change.to];
+        const previousValues = readPropertyValues(plan.propertiesText, settings.map(change => change.key));
+        for (const change of settings) properties[change.key] = [previousValues[change.key] ?? null, change.to];
         const finalLoader = plan.switching ? 'fabric' : plan.loader;
         await writeWorldUndo(server.serverDir, server.storeDir, safety.id, changed, { at: Date.now(), switchedToFabric: plan.switching, modsAdded, properties, previousTarget: plan.previousTarget, summary: null, loader: finalLoader, gameVersion: plan.gameVersion });
         this.setBusy('optimizeServer: test-starting the server');
@@ -4993,7 +5079,10 @@ export class SeedHostApplication {
       const recordFile = path.join(server.serverDir, UNDO_DIR, 'undo.json');
       const record = JSON.parse(await readFile(recordFile, 'utf8'));
       await writeFile(recordFile, JSON.stringify({ ...record, summary }, null, 2), 'utf8');
-      await writePcRecord(this.root, { version: 1, at: Date.now(), serverId: server.id, previousProfile, appliedArgs: [...server.profile.args], summary, before, after, loader: plan.switching ? 'fabric' : plan.loader, gameVersion: plan.gameVersion });
+      // Optimizing again: Undo still goes back to the launch settings from before the first time.
+      const earlier = await readPcRecord(this.root, server.id).catch(() => null);
+      const firstProfile = earlier && earlier.loader === plan.loader && earlier.gameVersion === plan.gameVersion && JSON.stringify(earlier.appliedArgs) === JSON.stringify(previousProfile.args) ? earlier.previousProfile : previousProfile;
+      await writePcRecord(this.root, { version: 1, level: OPTIMIZE_LEVEL, at: Date.now(), serverId: server.id, previousProfile: firstProfile, appliedArgs: [...server.profile.args], summary, before, after, loader: plan.switching ? 'fabric' : plan.loader, gameVersion: plan.gameVersion });
       const done = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
       await ledger.updateSnapshot(done.id);
       server.snapshotId = done.id;
@@ -7406,6 +7495,33 @@ export class SeedHostApplication {
         client: this.options.modrinth ?? new ModrinthClient(),
       });
       this.log(`Exported Modrinth client pack (${result.mods} mod(s), ${result.remoteMods} from CDN) to ${destination}.`);
+      return result;
+    });
+  }
+
+  /** The Minecraft launchers SeedHost can add this world's client pack to, the ones on this PC first. */
+  async listLaunchers() {
+    const server = this.activeServer();
+    const target = server ? await modTarget(server.serverDir).catch(() => null) : null;
+    return listLaunchers(target?.loader ?? null, launcherEnvironment(this.options.launcherHost));
+  }
+
+  /** Put this world's client pack into a launcher on this PC as a new instance. The world itself is only read. */
+  async addPackToLauncher(launcher: LauncherId, options: { downloadsDir: string }) {
+    return this.operation('addPackToLauncher', async () => {
+      await this.refreshBeforeExport();
+      const server = this.activeServer();
+      if (!server) throw new Error('No server imported');
+      await assertModInstallComplete(server.serverDir);
+      const client = this.options.modrinth ?? new ModrinthClient();
+      const pack = await clientPackContents(server.serverDir, client);
+      if (!pack.loader || !pack.loaderVersion) throw new Error('This world has no mod loader, so players join with their normal game.');
+      const files = [...pack.mods.filter((mod) => mod.clientSide !== 'unsupported').map((mod) => ({ name: `mods/${mod.name}`, path: mod.filePath })), ...pack.files];
+      const result = await addPackToLauncher(launcher, { name: server.name, gameVersion: pack.gameVersion, loader: pack.loader, loaderVersion: pack.loaderVersion, files, icon: await readServerIcon(server.serverDir) }, {
+        writeMrpack: (destination, packName) => exportClientMrpack(server.serverDir, destination, { serverName: server.name, packName, client }),
+        handoverDir: this.root, downloadsDir: options.downloadsDir,
+      }, launcherEnvironment(this.options.launcherHost));
+      this.log(`Client pack for ${server.name}: “${result.instance}” ${result.state === 'pick' ? `saved for ${result.launcherName} to import` : result.state === 'handed' ? `sent to ${result.launcherName}` : `added to ${result.launcherName}`}.`, server.id);
       return result;
     });
   }

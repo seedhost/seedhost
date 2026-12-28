@@ -8,7 +8,7 @@ import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { SeedHostApplication } from '../dist/src/core/application.js';
 import { ServerSetupClient } from '../dist/src/core/server-setup.js';
 import { validateCall } from '../dist/src/core/ipc-policy.js';
-import { PERFORMANCE_MODS } from '../dist/src/core/server-optimize.js';
+import { PERFORMANCE_MODS, CLIENT_MODS, SHADER_PACK } from '../dist/src/core/server-optimize.js';
 import { runBenchmark } from '../dist/src/core/optimize-service.js';
 import { fabricServerDir, fakeModrinth, jarBytes, loaderJar, modJar } from './fabric-fixtures.mjs';
 import { javaProbeFixture } from './java-probe-fixture.mjs';
@@ -72,6 +72,19 @@ async function catalogModrinth(t, root, extra = []) {
     const game = mod.slug === 'ferrite-core' ? ['26.3'] : ['26.4'];
     projects.push({ id: mod.projectId, slug: mod.slug, title: mod.title, client_side: 'optional', server_side: 'optional', versions: [{ id: (mod.slug.replace(/[^a-z]/g, '') + 'v1').slice(0, 12), number: '1.0.0', game_versions: game, loaders: mod.loaders, bytes }] });
   }
+  for (const mod of CLIENT_MODS.filter(m => m.loaders.includes('fabric'))) {
+    const make = async (id, number, date, dependencies = []) => ({ id, number, date, dependencies,
+      bytes: await modJar(root, { id: mod.modId, name: mod.title, version: number, depends: { minecraft: '26.4' } }) });
+    const versions = [await make('v' + mod.projectId, '1.1.0', '2026-12-01T00:00:00Z',
+      mod.slug === 'iris' ? [{ project_id: 'AANobbMI', version_id: 'sodium10' }] : [])];
+    if (mod.slug === 'iris') versions.unshift({ ...versions[0], id: 'iris12', number: '1.2.0', date: '2026-12-03T00:00:00Z',
+      bytes: await modJar(root, { id: 'iris', name: 'Iris', version: '1.2.0', breaks: { distanthorizons: '<=3.3.4' } }) });
+    if (mod.slug === 'moreculling') versions.unshift({ ...versions[0], id: 'more12', number: '1.2.0', date: '2026-12-03T00:00:00Z',
+      bytes: await modJar(root, { id: 'moreculling', name: 'More Culling', version: '1.2.0', breaks: { sodium: '<=1.0.0' } }) });
+    if (mod.slug === 'sodium') versions.push(await make('sodium10', '1.0.0', '2026-11-01T00:00:00Z'));
+    projects.push({ id: mod.projectId, slug: mod.slug, title: mod.title, client_side: 'required', server_side: 'unsupported', versions });
+  }
+  projects.push({ id: SHADER_PACK.projectId, slug: 'shader', title: 'Shader', versions: [{ id: 'shader10', number: '1', loaders: ['iris'], filename: 'MakeUp.zip', bytes: await jarBytes(root, { 'shaders/shaders.properties': 'profile.low=SHADOW_CASTING' }) }] });
   return fakeModrinth(t, projects);
 }
 
@@ -152,8 +165,8 @@ test('optimize: backup first, measure, apply, test-start, measure again; the res
     await assert.rejects(access(run.dir), 'the copy is removed afterwards');
   }
   const props = await readFile(path.join(dir, 'server.properties'), 'utf8');
-  assert.match(props, /^view-distance=9$/m);
-  assert.match(props, /^simulation-distance=6$/m);
+  assert.match(props, /^view-distance=12$/m, 'a fast server keeps its view');
+  assert.match(props, /^simulation-distance=10$/m);
   assert.match(props, /^sync-chunk-writes=false$/m);
   assert.match(props, /^motd=My world$/m, 'everything else kept');
   const mods = (await readdir(path.join(dir, 'mods'))).sort();
@@ -168,7 +181,7 @@ test('optimize: backup first, measure, apply, test-start, measure again; the res
   assert.equal(backup.note, 'Before optimizing');
   const after = await app.previewOptimize(id);
   assert.equal(after.optimized?.canUndo, true);
-  assert.deepEqual(after.changes, [], 'nothing left to do on this PC');
+  assert.deepEqual(after.changes.filter(c => !c.notice?.startsWith('Only if')), [], 'only conditional distances are left');
   // The world's own record never carries this PC's memory: another PC computes its own.
   const record = await readFile(path.join(dir, '.seedhost-optimize', 'undo.json'), 'utf8');
   assert.doesNotMatch(record, /Xmx|Xms|G1/);
@@ -322,4 +335,48 @@ test('getState exposes server.optimized as active until Undo or a Minecraft vers
   assert.equal((await app.getState()).server.optimized?.active, true);
   await app.undoOptimize(id);
   assert.equal((await app.getState()).server.optimized, null, 'Undo clears server.optimized');
+});
+
+test('Iris avoids breaking Distant Horizons and selects its exact Sodium dependency; shader stays client-only', async t => {
+  const { app, id, serverDir, root } = await world(t);
+  const dir = await serverDir();
+  await mkdir(path.join(dir, 'seedhost-client-mods'), { recursive: true });
+  await writeFile(path.join(dir, 'seedhost-client-mods', 'dh.jar'), await modJar(root, { id: 'distanthorizons', name: 'Distant Horizons', version: '3.3.4' }));
+  const before = await tree(dir);
+  const res = await app.optimizeServer(id);
+  const client = await readdir(path.join(dir, 'seedhost-client-mods'));
+  assert.deepEqual(client.filter(x => x.startsWith('sodium')), ['sodium-1.0.0.jar'], JSON.stringify(res.skipped));
+  assert.ok(client.includes('iris-1.1.0.jar'));
+  assert.ok(client.includes('moreculling-1.1.0.jar'), 'More Culling must support the Sodium version Iris pins');
+  assert.ok(!(await readdir(path.join(dir, 'mods'))).some(x => /sodium|iris|culling|alternate-current/.test(x)));
+  const file = rel => readFile(path.join(dir, 'seedhost-client-files', rel), 'utf8');
+  assert.match(await file('config/iris.properties'), /shaderPack=MakeUp.zip/);
+  assert.match(await file('config/iris.properties'), /enableShaders=true/, 'the shader is on, with Far terrain too');
+  assert.match(await file('shaderpacks/MakeUp.zip.txt'), /V_CLOUDS=0/);
+  await app.undoOptimize(id); assert.deepEqual(await tree(await serverDir()), before);
+});
+
+test('redstone is opt-in, and even a slower server gets measured again before cutting distances', async t => {
+  const { app, id, serverDir } = await world(t, { benchmark: async () => ({ startSeconds: 12, mspt: 26, memoryMiB: 1900 }) });
+  const normal = await app.previewOptimize(id);
+  assert.equal(normal.redstoneAvailable, true);
+  assert.ok(!normal.changes.some(x => x.title.includes('Alternate Current')));
+  const plan = await app.previewOptimize(id, { fastRedstone: true });
+  assert.ok(plan.changes.some(x => x.title.includes('Alternate Current') && x.caution));
+  assert.notEqual(normal.signature, plan.signature);
+  await app.optimizeServer(id, { fastRedstone: true, signature: plan.signature });
+  assert.match(await readFile(path.join(await serverDir(), 'server.properties'), 'utf8'), /^view-distance=9$/m);
+});
+
+test('re-optimizing keeps the first undo point and does not delete similarly named world folders', async t => {
+  const { app, id, serverDir } = await world(t);
+  const dir = await serverDir();
+  const unrelated = path.join(dir, '.seedhost-optimize-earlier');
+  await mkdir(unrelated); await writeFile(path.join(unrelated, 'keep.txt'), 'mine');
+  const original = await tree(dir);
+  await app.optimizeServer(id);
+  await app.optimizeServer(id, { fastRedstone: true });
+  await app.undoOptimize(id);
+  assert.equal(await readFile(path.join(await serverDir(), '.seedhost-optimize-earlier', 'keep.txt'), 'utf8'), 'mine');
+  assert.deepEqual(await tree(await serverDir()), original);
 });
