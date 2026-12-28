@@ -94,7 +94,7 @@ test('both switches are on Overview, work there, and stay in step with Server se
 test('turning a switch on warns first which mods friends need; nothing changes before it is accepted', async () => {
   const calls = () => page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').map((c) => c.payload));
   await show({ voice: voice(), terrain: terrain() }, 'overview');
-  const expected = { voice: /needs the Simple Voice Chat mod to talk and hear others\. Friends without it can still join\./, terrain: /needs the Distant Horizons and SeedGen mods to see far terrain\. Friends without them can still join\./ };
+  const expected = { voice: /needs the Simple Voice Chat mod to talk and hear others\. Friends without it can still join\./, terrain: /server uses Distant Horizons and SeedGen\..*Voxy \+ Photon\. Joining players can keep the seed\. Friends without them can still join\./ };
   for (const kind of ['voice', 'terrain']) {
     const toggle = page.locator(`#overview-${kind}-switch`), confirm = page.locator(`#overview-${kind}-confirm`);
     await page.waitForFunction((k) => !document.querySelector(`#overview-${k}-switch`).disabled, kind);
@@ -127,4 +127,9 @@ test('a client pack that lacks one of the mods gets it with one button', async (
   await page.locator('#overview-voice-pack').click();
   await page.waitForFunction(() => window.dashboardFixture.read().calls.some((c) => c.method === 'setServerExtra'));
   assert.deepEqual(await page.evaluate(() => window.dashboardFixture.read().calls.filter((c) => c.method === 'setServerExtra').map((c) => c.payload)), [{ id: 'alpha', extra: 'voice', enabled: true }]);
+});
+
+test('multiplayer SeedGen has no separate switch', async () => {
+  await show({ terrain: terrain({ enabled: true, seedSharing: true }) });
+  assert.equal(await page.locator('.share-world,.voxy-sharing').count(), 0);
 });

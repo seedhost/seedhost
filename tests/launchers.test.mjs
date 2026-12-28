@@ -137,3 +137,10 @@ test('Modrinth receives the pack by path, not a shell command. Only launcher IDs
   assert.throws(() => invoke({ launcher: 'modrinth', path: exe }), /Invalid launcher/);
   assert.throws(() => invoke({ launcher: exe }), /Invalid launcher/);
 });
+
+test('Windows 26.3 Voxy SeedGen uses conservative startup concurrency without forcing a collector',async t=>{
+ const {home,pack,put,add}=await setup(t);await put('PrismLauncher/prismlauncher.cfg','[General]');
+ pack.files.push({name:'mods/Voxy SeedGen 0.3.1 26.3 Fabric.jar',path:await put('addon.jar','addon')});
+ const {instance}=await add('prism');const text=await readFile(path.join(home,'PrismLauncher/instances',instance,'instance.cfg'),'utf8');
+ assert.match(text,/ActiveProcessorCount=4/);assert.doesNotMatch(text,/UseZGC/);
+});

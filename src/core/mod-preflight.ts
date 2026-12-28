@@ -36,6 +36,7 @@ export interface ModInfo extends PlatformModMeta {
 }
 
 export interface PreflightContext {
+  client?: boolean;
   platform: ModPlatform;
   gameVersion: string | null;
   loaderVersion: string | null;
@@ -167,7 +168,7 @@ interface PartialJar {
   depends: ModDependency[]; breaks: ModDependency[]; provides: Array<{ id: string; version: string }>; clientModules?: string[];
 }
 
-async function readJar(source: ZipSource, depth: number, budget: { nested: number }): Promise<PartialJar | null> {
+async function readJar(source: ZipSource, depth: number, budget: { nested: number; client?: boolean }): Promise<PartialJar | null> {
   const entries = await centralDirectory(source);
   const platforms: ModPlatform[] = [];
   const perPlatform: Partial<Record<ModPlatform, PlatformModMeta>> = {};
@@ -180,7 +181,7 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
     const environment = fabric.environment === 'client' ? 'client' : fabric.environment === 'server' ? 'server' : '*';
     const provides: Array<{ id: string; version: string }> = [{ id: fabric.id, version }];
     if (Array.isArray(fabric.provides)) for (const id of fabric.provides) if (typeof id === 'string') provides.push({ id, version });
-    perPlatform.fabric = { id: fabric.id, name: str(fabric.name, 64) || fabric.id, version, environment, depends: fabricDeps(fabric.depends), breaks: fabricDeps(fabric.breaks), provides };
+    perPlatform.fabric = { id: fabric.id, name: str(fabric.name, 64) || fabric.id, version, environment, depends: fabricDeps(fabric.depends), breaks: [...fabricDeps(fabric.breaks), ...(budget.client ? fabricDeps(fabric.conflicts) : [])], provides };
     const nested: string[] = [];
     if (Array.isArray(fabric.jars)) for (const jar of fabric.jars) { const file = obj(jar).file; if (typeof file === 'string') nested.push(file); }
     if (nested.length) nestedByPlatform.fabric = nested;
@@ -239,7 +240,7 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
         if (typeof dep.modId !== 'string') continue;
         const required = dep.mandatory === true || dep.type === 'required' || (dep.mandatory === undefined && dep.type === undefined);
         const side = typeof dep.side === 'string' ? dep.side.toUpperCase() : 'BOTH';
-        if (side === 'CLIENT') continue;
+        if (side === (budget.client ? 'SERVER' : 'CLIENT')) continue;
         const entry = { id: dep.modId, ranges: [typeof dep.versionRange === 'string' && dep.versionRange ? dep.versionRange : '*'], style: 'maven' as const, ...(side === 'SERVER' ? { serverOnly: true as const } : {}) };
         if (dep.type === 'incompatible') breaks.push(entry);
         else if (required) depends.push(entry);
@@ -288,7 +289,8 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
         const innerMeta = inner.perPlatform[platform] ?? (platform === 'quilt' ? inner.perPlatform.fabric : undefined) ?? inner.perPlatform[inner.platforms[0]!];
         if (!innerMeta) continue;
         // Dedicated servers disable nested client-only modules before dependency resolution (Fabric: SERVER environment disabled).
-        if (innerMeta.environment === 'client' && outer.environment !== 'client') { (outer.clientModules ??= []).push(...innerMeta.provides.map((entry) => entry.id)); continue; }
+        if (budget.client && innerMeta.environment === 'server') continue;
+        if (!budget.client && innerMeta.environment === 'client' && outer.environment !== 'client') { (outer.clientModules ??= []).push(...innerMeta.provides.map((entry) => entry.id)); continue; }
         if (innerMeta.clientModules) (outer.clientModules ??= []).push(...innerMeta.clientModules);
         outer.provides.push(...innerMeta.provides);
         outer.depends.push(...innerMeta.depends);
@@ -485,7 +487,7 @@ export function checkMods(context: PreflightContext, mods: readonly ModInfo[]): 
   const needed = new Set(active.flatMap((mod) => mod.environment === 'client' ? [] : mod.depends.map((dep) => dep.id)));
   for (const mod of active) {
     if (switchesOff) for (const id of mod.clientModules ?? []) switchedOff.add(id);
-    if (mod.environment !== 'client') continue;
+    if (context.client || mod.environment !== 'client') continue;
     clientOnly.add(mod.file);
     if (switchesOff && mod.provides.some((entry) => needed.has(entry.id))) { for (const entry of mod.provides) switchedOff.add(entry.id); continue; }
     issues.push({ kind: 'client-only', file: mod.file, modName: mod.name, fixable: true, message: `${mod.name} only runs in the players' game, not on a server` });
@@ -567,3 +569,26 @@ export function describeBlockingIssues(issues: readonly PreflightIssue[]): strin
 }
 
 export { joinNames };
+
+/** Inspect the actual client classpath, never execute a downloaded jar. */
+export async function clientMetadata(files: readonly { name: string; filePath: string }[], strict = false): Promise<ModInfo[]> {
+  const mods: ModInfo[] = [];
+  for (const { name, filePath } of files) {
+    const st = await lstat(filePath);
+    if (!st.isFile() || st.isSymbolicLink()) throw new Error(`Cannot check ${name}. Replace it with a regular mod file.`);
+    const info = await withFileSource(filePath, source => readJar(source, 0, { nested: 512, client: true })).catch(() => {
+      if (strict) throw new Error(`Could not read ${name}. Replace the damaged mod and try again.`);
+      return null;
+    });
+    if (info) mods.push({ ...info, file: name });
+  }
+  return mods;
+}
+
+export async function clientIssues(files: readonly {name: string; filePath: string}[], platform: ModPlatform, gameVersion: string | null, loaderVersion: string | null, strict = false): Promise<string[]> {
+  const mods = await clientMetadata(files, strict);
+  const active = mods.filter(mod => (mod.perPlatform?.[platform] ?? mod).environment !== 'server');
+  const issues = checkMods({ platform, gameVersion, loaderVersion, javaMajor: null, client: true }, active);
+  return issues.map(issue => issue.message.replaceAll('this server', 'your client pack') + '. ' +
+    (issue.kind === 'missing' ? 'Add the required mod to the client pack first.' : issue.kind === 'duplicate' ? 'Keep only one copy.' : 'Choose a compatible version or remove the conflicting mod.'));
+}

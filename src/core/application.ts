@@ -79,7 +79,7 @@ import { readGameGateway, saveGameGatewayConfig, validateGameGateway } from './g
 import { gatewayStatus, startHostGameGateway } from './game-gateway.js';
 import { relayVoiceAddress, startHostVoiceGateway } from './voice-gateway.js';
 import { chooseVoicePort, hasVoiceChat, ownVoiceHost, pingVoiceChat, readVoiceSettings, saveVoiceSettings, voiceHostOf, type VoiceEndpoint } from './voice-chat.js';
-import { disableExtra, enableExtra, extraTitle, extraView, isServerExtra, pairedVersion, updateLimit, type ServerExtra } from './server-extras.js';
+import { DISTANT_HORIZONS_PROJECT, SEEDGEN_PROJECT, disableExtra, enableExtra, extraTitle, extraView, isServerExtra, pairedVersion, updateLimit, type ServerExtra } from './server-extras.js';
 import { privateLanAddresses, readServerPort } from './network-info.js';
 import { GROUP_ADDRESS_DELETED, GROUP_ADDRESS_DELETED_MEMBER, GroupSharedAddress, groupAddressDir, groupAddressGoneAtPlayit, groupMembershipRefused, type SharedAddressDeps, type SharedAddressRecord, type SharedAddressStatus } from './group-address.js';
 import { PlayitCleanupJobs } from './playit-cleanup.js';
@@ -115,7 +115,9 @@ import { copyClosedWorld, copyServerSideMods, type WorldHandoff } from './world-
 import { mirrorSnapshotToFolder, validateMirrorDir, type MirrorResult } from './backup-mirror.js';
 import { buildOperatorPlayerCommand, buildRoutinePlayerCommand, editOfflineOperatorList, editOfflinePlayerList, isOperatorPlayerAction, isRoutinePlayerAction, parsePlayerLogLine, readServerPlayerLists, requiresPlayerName, sanitizePlayerReason } from './player-admin.js';
 import { TICK_PROBE_COMMANDS, TickHealthTracker, isTickProbeLine, type TickHealthSample } from './tick-health.js';
-import { clientPackContents, exportClientMrpack, inspectMrpack, parseMrpackArchive, populateServerDirFromMrpack, type MrpackInspection } from './mrpack.js';
+import { setSharing, sharingOn, sharingFile } from './voxy-sharing.js';
+import { voxyPack } from './voxy-pack.js';
+import { packProblems, clientPackContents, exportClientMrpack, inspectMrpack, parseMrpackArchive, populateServerDirFromMrpack, type MrpackInspection } from './mrpack.js';
 import { annotateVersions, applyPreparedServerUpgrade, compareGameVersions, previewServerUpgrade, switchBackupName, type ServerUpgradePreview } from './server-upgrade.js';
 import {
   parseSavedState, validateLaunchProfile, validatePeer, validateRelayConfig, newServerId, isServerId,
@@ -6914,11 +6916,24 @@ export class SeedHostApplication {
     if (this.activeServer() !== selected) throw new Error('The selected server changed. Refresh before continuing.');
     this.assertStopped();
     return this.operation('setServerExtra', token => this.editGroupWorld(token, async () => {
-      const server = await this.requireEditableServer(), title = extraTitle(extra);
+      const server = await this.requireEditableServer();
+      const multiplayer = enabled && extra === 'terrain' &&
+        (await extraView(server.serverDir, 'terrain', (await modTarget(server.serverDir)).loader)).seedSharing !== undefined;
+      if (multiplayer && server.group) {
+        const peer = this.saved.peers.find(p => p.fingerprint === server.group!.fingerprint);
+        if (!peer || (await relayFriends(this.identity, peer)).owner !== this.identity.fingerprint) throw new Error('Only the group owner can enable Far terrain because it shares the world seed.');
+      }
+      const title = extraTitle(extra);
       if (enabled) {
-        const { installed } = await this.guardModChange(server, 'add', title, () => enableExtra(server.serverDir, path.join(this.root, 'mod-downloads'), this.options.modrinth ?? new ModrinthClient(), extra), value => joinTitles(value.installed), { restoreOnError: true });
-        this.log(`${title} is on${installed.length ? `: installed ${joinTitles(installed)} from Modrinth` : ''}. Players need the same mods.`);
+        const { installed } = await this.guardModChange(server, 'add', title, async () => {
+          const client = this.options.modrinth ?? new ModrinthClient();
+          const result = await enableExtra(server.serverDir, path.join(this.root, 'mod-downloads'), client, extra);
+          if (multiplayer) await setSharing(server.serverDir, this.root, client, true);
+          return result;
+        }, value => joinTitles(value.installed), { restoreOnError: true, terrainMaintenance: extra === 'terrain' });
+        this.log(`${title} is on${installed.length ? `: installed ${joinTitles(installed)} from Modrinth` : ''}. ${extra === 'terrain' ? 'Supported launcher packs use Voxy and Photon.' : 'Players need the same mods.'}`);
       } else {
+        if (extra === 'terrain') await setSharing(server.serverDir, this.root, this.options.modrinth ?? new ModrinthClient(), false);
         await this.guardModChange(server, 'remove', title, () => disableExtra(server.serverDir, extra), () => title);
         this.log(`${title} is off: its mods were removed.`);
       }
@@ -7340,7 +7355,7 @@ export class SeedHostApplication {
           // Exactly the version the banner named, not whatever the installer would pick on its own.
           return installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId: projectId!, versionId: latest.id, targets: [...new Set(affected.map(mod => mod.kind))], keepSides: true });
         }, value => value.installed.find(mod => mod.projectId === projectId)?.title ?? record?.source.title ?? input.name,
-        { restoreOnRefusal: true, restoreOnError: true, excludeFromKnownFiles: affectedNames, onRestored: () => { restoredByGuard = true; } });
+        { restoreOnRefusal: true, restoreOnError: true, terrainMaintenance: projectId === DISTANT_HORIZONS_PROJECT || projectId === SEEDGEN_PROJECT, excludeFromKnownFiles: affectedNames, onRestored: () => { restoredByGuard = true; } });
         const title = result.installed.find(mod => mod.projectId === projectId)?.title ?? record?.source.title ?? input.name;
         this.log(`Updated ${title} ${from ?? ''} → ${latest.versionNumber}. The previous version stays in earlier snapshots.`);
         return { updated: true, from, to: latest.versionNumber, title };
@@ -7405,7 +7420,7 @@ export class SeedHostApplication {
    * Run a mod change, then the mod check. Problems the change itself caused are refused: everything is put back
    * exactly (mods, players' mods, mod list, loader) and the reason is named. Fixes are applied and reported.
    */
-  private async guardModChange<T>(server: SavedServer, phase: 'add' | 'update' | 'remove', fallbackName: string, change: () => Promise<T>, describe: (value: T) => string, options: { restoreOnRefusal?: boolean; restoreOnError?: boolean; excludeFromKnownFiles?: ReadonlySet<string>; onRestored?: () => void } = {}): Promise<T> {
+  private async guardModChange<T>(server: SavedServer, phase: 'add' | 'update' | 'remove', fallbackName: string, change: () => Promise<T>, describe: (value: T) => string, options: { terrainMaintenance?: boolean; restoreOnRefusal?: boolean; restoreOnError?: boolean; excludeFromKnownFiles?: ReadonlySet<string>; onRestored?: () => void } = {}): Promise<T> {
     const target = await modTarget(server.serverDir, await readModIndex(server.serverDir)).catch(() => null);
     if (!target?.loader || !['fabric', 'quilt', 'forge', 'neoforge'].includes(target.loader)) return change();
     await mkdir(path.join(this.root, 'mod-downloads'), { recursive: true });
@@ -7415,6 +7430,14 @@ export class SeedHostApplication {
       await captureModSet(server.serverDir, stash, target.loader);
       const before = await currentModIssues(server.serverDir, server.profile.executable || null).catch(() => []);
       const namesBefore = new Set((await listMods(server.serverDir, 'server', target.loader)).map(mod => mod.name));
+      const inspectPack = async (outgoing = false) => {
+        const pack = await clientPackContents(server.serverDir, undefined, { update: true, inspectOnly: true });
+        if (outgoing && (await extraView(server.serverDir, 'terrain', target.loader)).enabled) {
+          await voxyPack(pack, this.options.modrinth ?? new ModrinthClient(), this.root, await sharingOn(server.serverDir));
+        }
+        return packProblems(pack);
+      };
+      const priorPack = new Set(phase === 'remove' ? [] : await inspectPack());
       const known = new Set(before.filter(issue => !options.excludeFromKnownFiles?.has(issue.file)).map(issueKey));
       let value: T;
       try { value = await change(); }
@@ -7427,6 +7450,17 @@ export class SeedHostApplication {
       }
       const added = new Set((await listMods(server.serverDir, 'server', target.loader)).map(mod => mod.name).filter(name => !namesBefore.has(name)));
       const report = await runModPreflight({ ...this.preflightDeps(server, phase !== 'remove', busyPrefix), added });
+      if (phase !== 'remove') {
+        try {
+          const issue = (await inspectPack(!options.terrainMaintenance && target.loader === 'fabric')).find(message => !priorPack.has(message));
+          if (issue) throw new Error(issue);
+        } catch (error) {
+          await restoreModSet(server.serverDir, stash, target.loader); options.onRestored?.();
+          const message = `Client pack unchanged. ${error instanceof Error ? error.message : 'Could not check the mods. Try again.'}`;
+          this.modNotices.set(server.id, { at: Date.now(), fixes: [], problem: message });
+          throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED' });
+        }
+      }
       if (!report) return value;
       const introduced = report.blocking.filter(issue => !known.has(issueKey(issue)) && !issue.retryAtStart);
       if (introduced.length) {
@@ -7539,7 +7573,7 @@ export class SeedHostApplication {
       if (!server) throw new Error('No server imported');
       await assertModInstallComplete(server.serverDir);
       const result = await exportClientMrpack(server.serverDir, destination, {
-        serverName: server.name,
+        cache: this.root, serverName: server.name,
         client: this.options.modrinth ?? new ModrinthClient(),
       });
       this.log(`Exported Modrinth client pack (${result.mods} mod(s), ${result.remoteMods} from CDN) to ${destination}.`);
@@ -7562,7 +7596,7 @@ export class SeedHostApplication {
       if (!server) throw new Error('No server imported');
       await assertModInstallComplete(server.serverDir);
       const client = this.options.modrinth ?? new ModrinthClient();
-      const pack = await clientPackContents(server.serverDir, client);
+      const pack = await clientPackContents(server.serverDir, client, { cache: this.root });
       if (!pack.loader || !pack.loaderVersion) throw new Error('This world has no mod loader, so players join with their normal game.');
       const files = [...pack.mods.filter((mod) => mod.clientSide !== 'unsupported').map((mod) => ({ name: `mods/${mod.name}`, path: mod.filePath })), ...pack.files.filter(file => file.name.toLowerCase() !== 'servers.dat')];
       const supplied = pack.files.find(file => file.name.toLowerCase() === 'servers.dat');
@@ -7575,7 +7609,7 @@ export class SeedHostApplication {
       const delivered: Record<string, string> = {};
       for (const file of files) { const hash = await fileHash(file.path); if (hash) delivered[file.name] = hash; }
       const result = await addPackToLauncher(launcher, { name: server.name, gameVersion: pack.gameVersion, loader: pack.loader, loaderVersion: pack.loaderVersion, files, extra, icon: await readServerIcon(server.serverDir) }, {
-        writeMrpack: (destination, packName) => exportClientMrpack(server.serverDir, destination, { serverName: server.name, packName, client, extra }),
+        writeMrpack: (destination, packName) => exportClientMrpack(server.serverDir, destination, { serverName: server.name, packName, client, extra, prepared: pack }),
         handoverDir: this.root, downloadsDir: options.downloadsDir,
       }, launcherEnvironment(this.options.launcherHost));
       this.log(`Client pack for ${server.name}: “${result.instance}” ${result.state === 'pick' ? `saved for ${result.launcherName} to import` : result.state === 'handed' ? `sent to ${result.launcherName}` : `added to ${result.launcherName}`}.`, server.id);
@@ -7603,12 +7637,13 @@ export class SeedHostApplication {
       const folder = modsDirectory(server.serverDir, kind, target?.loader ?? null);
       for (const name of (await readdir(folder).catch(() => [] as string[])).sort()) await add(`${kind}/${name}`, path.join(folder, name));
     }
+    await add(sharingFile, path.join(server.serverDir, 'config', sharingFile));
     for (const file of await clientFiles(server.serverDir)) await add(`files/${file.name}`, file.path);
     return createHash('sha256').update(JSON.stringify([server.name, address, target, server.profile, entries])).digest('hex');
   }
 
   private async wantedPack(server: SavedServer, address: string | null): Promise<WantedPack> {
-    const pack = await clientPackContents(server.serverDir, this.options.modrinth ?? new ModrinthClient(), { update: true });
+    const pack = await clientPackContents(server.serverDir, this.options.modrinth ?? new ModrinthClient(), { update: true, cache: this.root });
     if (!pack.loader || !pack.loaderVersion) throw new Error('Players join this world with their normal game now.');
     return { serverName: server.name, address, gameVersion: pack.gameVersion, loader: pack.loader, loaderVersion: pack.loaderVersion,
       files: [...pack.mods.filter(mod => mod.clientSide !== 'unsupported').map(mod => ({ name: `mods/${mod.name}`, path: mod.filePath })), ...pack.files.filter(file => file.name.toLowerCase() !== 'servers.dat')] };

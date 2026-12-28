@@ -46,6 +46,13 @@ async function modrinth(t, { broken = new Set() } = {}) {
 }
 async function world(t, target = { loader: 'fabric', gameVersion: '26.3' }, options) {
   const root = await mkdtemp(path.join(process.env.TMPDIR, 'seedhost-extras-')), provider = await modrinth(t, options);
+  const download = provider.client.download.bind(provider.client);
+  provider.client.download = async (file, dir) => {
+    if (file.filename !== VOXY) return download(file, dir);
+    const target = path.join(dir, file.filename);
+    await writeFile(target, zip(file.filename));
+    return target;
+  };
   const app = new SeedHostApplication(path.join(root, 'profile'), await createIdentity(), { modrinth: provider.client });
   t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
   await app.open();
@@ -56,17 +63,20 @@ async function world(t, target = { loader: 'fabric', gameVersion: '26.3' }, opti
   const names = async (kind) => (await app.getState()).server.mods[kind].map((mod) => mod.name).sort();
   return { app, id, names, provider, view: async (extra) => (await app.getState()).server[extra] };
 }
+const VOXY = 'Voxy SeedGen 0.3.1 26.3 Fabric.jar';
 const PAIR = ['Distant Horizons SeedGen 0.9.1 for 26.3 Fabric.jar', 'DistantHorizons-3.3.4-26.3-fabric-neoforge.jar', 'fabric-api-0.170.0+26.3.jar'];
 
 test('far terrain: SeedGen with the Distant Horizons it works with, for the server and for players, and gone when turned off', async (t) => {
   const f = await world(t);
-  assert.deepEqual(await f.view('terrain'), { supported: true, reason: null, enabled: false, mods: ['Distant Horizons', 'Distant Horizons SeedGen'], playersMissing: [] });
+  assert.deepEqual(await f.view('terrain'), { supported: true, reason: null, enabled: false, seedSharing: false, mods: ['Distant Horizons', 'Distant Horizons SeedGen'], playersMissing: [] });
   await f.app.setServerExtra(f.id, 'terrain', true);
-  assert.deepEqual(await f.names('server'), PAIR, 'not Distant Horizons 3.5.0, the newest');
+  assert.deepEqual(await f.names('server'), [...PAIR, VOXY].sort(), 'not Distant Horizons 3.5.0, the newest');
   assert.deepEqual(await f.names('client'), PAIR, 'players get the same versions');
   assert.equal((await f.view('terrain')).enabled, true);
+  assert.equal((await f.view('terrain')).seedSharing, true);
   await f.app.setServerExtra(f.id, 'terrain', false);
-  assert.deepEqual([await f.names('server'), await f.names('client')], [[PAIR[2]], [PAIR[2]]], 'Fabric API stays: other mods use it');
+  assert.equal((await f.view('terrain')).seedSharing, false);
+  assert.deepEqual([await f.names('server'), await f.names('client')], [[VOXY, PAIR[2]], [PAIR[2]]], 'Fabric API stays: other mods use it');
 });
 
 test('far terrain: updates never pull Distant Horizons past SeedGen, and do once SeedGen catches up', async (t) => {
@@ -91,7 +101,7 @@ test('far terrain: a Distant Horizons that is too new is swapped for one that wo
   assert.deepEqual([await f.names('server'), await f.names('client')], [before, []], 'a failed download changes nothing');
   f.provider.broken.clear();
   await f.app.setServerExtra(f.id, 'terrain', true);
-  assert.deepEqual(await f.names('server'), PAIR);
+  assert.deepEqual(await f.names('server'), [...PAIR, VOXY].sort());
 });
 
 test('voice chat: one switch on Fabric and Paper; other servers and versions say why not', async (t) => {

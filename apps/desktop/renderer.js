@@ -4047,7 +4047,7 @@
     if ($('export-client-pack').disabled) return;
     return runAction('exportClientPack');
   });
-  window.seedLaunchers?.bind({ runAction });
+  window.seedLaunchers?.bind({ runAction, farTerrain: () => Boolean(state?.server?.terrain?.enabled), sharing: () => state?.server?.terrain?.seedSharing });
   $('setup-add-to-launcher')?.addEventListener('click', () => {
     if (!$('setup-launcher').hidden && !isBusy()) void window.seedLaunchers?.open();
   });

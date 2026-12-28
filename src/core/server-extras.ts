@@ -1,3 +1,4 @@
+import { sharingOn, seedBuild } from './voxy-sharing.js';
 import { FABRIC_API_PROJECT } from './bedrock.js';
 import { installMod } from './mod-install.js';
 import { adoptInstalledMods, modTarget, readModIndex, writeModIndex, type ModIndex } from './mod-index.js';
@@ -33,13 +34,14 @@ const EXTRAS: Record<ServerExtra, { title: string; loaders: readonly string[]; n
 };
 export const extraTitle = (extra: ServerExtra): string => EXTRAS[extra].title;
 
-export interface ExtraView { supported: boolean; reason: string | null; enabled: boolean; mods: string[]; /** Players need these too, but the players' mods that "Export client pack" shares lack them. */ playersMissing: string[] }
+export interface ExtraView { seedSharing?: boolean; supported: boolean; reason: string | null; enabled: boolean; mods: string[]; /** Players need these too, but the players' mods that "Export client pack" shares lack them. */ playersMissing: string[] }
 export async function extraView(serverDir: string, extra: ServerExtra, loader: ModLoader | null): Promise<ExtraView> {
   const info = EXTRAS[extra], supported = Boolean(loader && info.loaders.includes(loader));
   const index = await readModIndex(serverDir).catch((): ModIndex | null => null);
   const absent = async (kind: ModKind) => { const files = await extraFiles(serverDir, extra, kind, loader, index); return info.mods.filter((_, i) => !files[i]).map((mod) => mod.title); };
   const enabled = !(await absent('server')).length;
-  return { supported, reason: supported ? null : info.needs, enabled, mods: info.mods.map((mod) => mod.title), playersMissing: enabled && loader && !isPluginLoader(loader) ? await absent('client') : [] };
+  const sharing = extra === 'terrain' && loader === 'fabric' && seedBuild(index?.target?.gameVersion ?? (await modTarget(serverDir).catch(() => null))?.gameVersion ?? '') ? { seedSharing: await sharingOn(serverDir).catch(() => false) } : {};
+  return { ...sharing, supported, reason: supported ? null : info.needs, enabled, mods: info.mods.map((mod) => mod.title), playersMissing: enabled && loader && !isPluginLoader(loader) ? await absent('client') : [] };
 }
 /** The installed file of each of its mods, in order; null where there is none. */
 async function extraFiles(serverDir: string, extra: ServerExtra, kind: ModKind, loader: ModLoader | null, index: ModIndex | null): Promise<Array<string | null>> {

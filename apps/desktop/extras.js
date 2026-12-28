@@ -4,8 +4,8 @@
   const KINDS = {
     voice: { title: 'Voice chat', label: 'Let players talk in game', mods: 'Simple Voice Chat', needs: 'Everyone who plays needs the Simple Voice Chat mod to talk and hear others. Friends without it can still join.', off: 'Off. Players hear others nearby.',
       hint: 'Adds Simple Voice Chat and gives it a public address, so friends outside your network can talk too. Everyone needs the mod.' },
-    terrain: { title: 'Far terrain', label: 'Show terrain far away', mods: 'Distant Horizons + SeedGen', needs: 'Everyone who plays needs the Distant Horizons and SeedGen mods to see far terrain. Friends without them can still join.', off: 'Off. Shows land far past render distance.',
-      hint: 'Distant Horizons draws far terrain. SeedGen works it out from the world’s seed, which is much faster than generating chunks. Everyone needs both mods, plus any world generation mods this server uses.' },
+    terrain: { title: 'Far terrain', label: 'Show terrain far away', mods: 'Distant Horizons + SeedGen', needs: 'The server uses Distant Horizons and SeedGen. Supported Fabric worlds automatically share the world seed for multiplayer SeedGen with Voxy + Photon. Joining players can keep the seed. Friends without them can still join.', off: 'Off. Shows land far past render distance.',
+      hint: 'Distant Horizons draws far terrain. SeedGen works it out from the world’s seed, which is much faster than generating chunks. On supported Fabric worlds, players can keep the shared seed.' },
   };
 
   /** The change under way per kind, shared so both copies of a switch show it. */
@@ -55,7 +55,7 @@
     if (changing) lines.push(change.enabled ? `Adding ${KINDS[kind].mods}…` : `Removing ${KINDS[kind].mods}…`);
     else if (!view.supported && !view.enabled) lines.push(view.reason);
     else if (!view.enabled) lines.push(KINDS[kind].off);
-    else lines.push(kind === 'voice' ? voiceStatus(view.live) : 'On. Players need both mods too, and the same world generation mods as the server.');
+    else lines.push(kind === 'voice' ? voiceStatus(view.live) : view.seedSharing ? 'Voxy seed sharing is on. Update the launcher pack. Players need matching world generation mods.' : view.seedSharing === false ? 'Turn Far terrain off and back on to upgrade this world to multiplayer SeedGen.' : 'On. Players need both mods too, and the same world generation mods as the server.');
     if (!changing && !busy && (view.supported || view.enabled)) {
       if (blocker) lines.push(blocker);
       else if (!editable) lines.push('Stop the server to change this.');

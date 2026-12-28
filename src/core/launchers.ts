@@ -236,7 +236,7 @@ async function addToPrism(data: string, pack: LauncherPack, host: LauncherEnviro
   const instances = folder('InstanceDir', 'instances');
   await mkdir(instances, { recursive: true });
   const name = freeName(instanceName(pack.name), await readdir(instances));
-  const java = clientJava(pack.gameVersion, pack.files.filter((file) => /^mods\//.test(file.name)).length, host);
+  const java = packJava(pack, host);
   // Prism finds a picture by its file name in the icons folder. A missing picture is no reason to fail the pack.
   let iconKey = 'default';
   if (pack.icon) {
@@ -321,7 +321,7 @@ async function addToMinecraft(data: string, pack: LauncherPack, host: LauncherEn
   const games = path.join(data, 'seedhost');
   await mkdir(games, { recursive: true });
   const name = freeName(instanceName(pack.name), [...await readdir(games), ...Object.values(value.profiles).map(profile => String(profile?.name ?? ''))]);
-  const folder = path.join(games, name), java = clientJava(pack.gameVersion, pack.files.filter((file) => /^mods\//.test(file.name)).length, host);
+  const folder = path.join(games, name), java = packJava(pack, host);
   await mkdir(folder);
   try {
     await copyInto(folder, pack);
@@ -385,4 +385,14 @@ export async function addPackToLauncher(id: LauncherId, pack: LauncherPack, opti
   const file = path.join(options.downloadsDir, freeName(`${name} for CurseForge`, (await readdir(options.downloadsDir).catch(() => [])).map((entry) => entry.replace(/\.zip$/i, ''))) + '.zip');
   await writeCurseForgePack(pack, file);
   return result(name, 'pick', await open(), file);
+}
+
+// The experimental 26.3 addon intermittently crashed during native renderer startup on Windows.
+// Keep the workaround local to new instances of this build, not the launcher or other worlds.
+function packJava(pack: LauncherPack, host: LauncherEnvironment) {
+  const java = clientJava(pack.gameVersion, pack.files.filter(file => file.name.startsWith('mods/')).length, host);
+  if (host.platform === 'win32' && pack.gameVersion === '26.3' && pack.files.some(file => file.name === 'mods/Voxy SeedGen 0.3.1 26.3 Fabric.jar')) {
+    java.args = host.cores > 4 && ![host.env.JAVA_TOOL_OPTIONS,host.env._JAVA_OPTIONS,host.env.JDK_JAVA_OPTIONS].some(arg=>arg?.includes('ActiveProcessorCount=')) ? ['-XX:ActiveProcessorCount=4'] : [];
+  }
+  return java;
 }
