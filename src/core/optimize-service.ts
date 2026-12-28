@@ -5,7 +5,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, cp, lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os';
 import path from 'node:path';
@@ -17,10 +17,62 @@ import { ServerMetrics } from './server-metrics.js';
 import { loadManifest } from './snapshots.js';
 import { compareGameVersions } from './server-upgrade.js';
 import { readPropertyValues } from './server-properties.js';
-import { parseSprintReport, type BenchmarkReading, type DiskKind, type OptimizeHardware } from './server-optimize.js';
+import { longestPause, parseSprintReport, type BenchmarkReading, type DiskKind, type OptimizeHardware } from './server-optimize.js';
 import { windowsPowerShellPath } from './windows-probe.js';
 
+import { readModJar, rangeSatisfies, type PlatformModMeta } from './mod-preflight.js';
+import type { ModLoader, ModVersion, ModrinthClient } from './modrinth.js';
+
 const run = promisify(execFile);
+
+/** Game/loader matches alone miss conflicts declared only inside the jars. Resolve the graphics stack in order,
+ * using the real mod versions (Modrinth version labels often start with the Minecraft version). No world writes. */
+export function clientGraphicsLookup(client: ModrinthClient, root: string, installed: PlatformModMeta[]) {
+  const known = [...installed];
+  let pinnedSodium: ModVersion | undefined;
+  const sodium = 'AANobbMI', iris = 'YL57xq9U', culling = '51shyZVL';
+  const conflicts = (a: PlatformModMeta, b: PlatformModMeta) =>
+    a.breaks.some(dep => dep.id === b.id && rangeSatisfies(b.version, dep) !== false) ||
+    a.depends.some(dep => dep.id === b.id && rangeSatisfies(b.version, dep) === false);
+  return { compatibleVersion: async (key: string, target: { loader: ModLoader; gameVersion: string }, title?: string) => {
+    if (key === sodium && pinnedSodium) return pinnedSodium;
+    let candidate = await client.compatibleVersion(key, target, title);
+    const platform = target.loader;
+    if (![iris, sodium, culling].includes(key) || (platform !== 'fabric' && platform !== 'quilt')) return candidate;
+    const inspect = async (version: ModVersion) => {
+      const staging = await mkdtemp(path.join(root, 'graphics-check-'));
+      try {
+        const meta = await readModJar(await client.download(version.file, staging), platform);
+        if (!meta) throw new Error(`Couldn’t verify ${version.file.filename}.`);
+        return meta;
+      } finally { await rm(staging, { recursive: true, force: true }); }
+    };
+    let reason = '';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const meta = await inspect(candidate);
+      const clash = known.find(other => conflicts(meta, other) || conflicts(other, meta));
+      if (!clash) {
+        const pin = key === iris && candidate.requiredProjects.find(dep => dep.projectId === sodium)?.versionId;
+        if (pin && !known.some(mod => mod.id === 'sodium')) {
+          const version = await client.version(pin);
+          const library = await inspect(version);
+          if (version.projectId !== sodium || library.id !== 'sodium' || conflicts(meta, library) || conflicts(library, meta) ||
+              known.some(other => conflicts(library, other) || conflicts(other, library))) throw new Error('The required Sodium build conflicts with this pack.');
+          pinnedSodium = version;
+          known.push(library);
+        }
+        known.push(meta);
+        return candidate;
+      }
+      reason = `${clash.name} ${clash.version}`;
+      if (!candidate.published || attempt === 4) break;
+      const cutoff = new Date(Date.parse(candidate.published) - 1).toISOString();
+      try { candidate = await client.compatibleVersion(key, target, title, cutoff); }
+      catch (error) { if (/has no version for/.test(String(error))) break; throw error; }
+    }
+    throw new Error(`No compatible ${title} build found for ${reason}.`);
+  } };
+}
 
 // ---------------------------------------------------------------------------------------------- hardware
 
@@ -131,7 +183,11 @@ export interface WorldUndoRecord {
   summary: string | null;
   loader?: string | null;
   gameVersion?: string | null;
+  /** Which Optimize made it (see OPTIMIZE_LEVEL); absent: 1. */
+  level?: number;
 }
+/** Raised when Optimize learns something that already optimized worlds should be offered too. */
+export const OPTIMIZE_LEVEL = 2;
 
 const safeRel = (rel: string) => typeof rel === 'string' && rel.length > 0 && rel.length < 1024 && !rel.split('/').some(part => !part || part === '.' || part === '..') && !/[\\:\u0000]/.test(rel);
 
@@ -144,12 +200,29 @@ export async function writeWorldUndo(serverDir: string, storeDir: string, backup
   const manifest = await loadManifest(storeDir, backupId);
   const inBackup = new Map(manifest.files.map(file => [file.path, file]));
   const dir = path.join(serverDir, UNDO_DIR);
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(path.join(dir, 'before'), { recursive: true });
+  // Optimizing again keeps the first "before": one Undo takes back everything Optimize ever did here.
+  const prior = await readWorldUndo(serverDir);
+  const earlier = prior && prior.loader === meta.loader && prior.gameVersion === meta.gameVersion ? prior : null;
+  const kept = path.join(serverDir, `${UNDO_DIR}-${randomUUID()}`);
+  if (prior) await rename(dir, kept);
+  await mkdir(dir);
+  await mkdir(path.join(dir, 'before'));
   const files: WorldUndoFile[] = [];
-  for (const rel of changed) {
+  const again = new Map((earlier?.files ?? []).map(file => [file.path, file]));
+  for (const rel of new Set([...changed, ...again.keys()])) {
     if (!safeRel(rel)) throw new Error('Unsafe path in Optimize’s change list');
-    const previous = inBackup.get(rel);
+    const previous = inBackup.get(rel), first = again.get(rel);
+    // Untouched since the first Optimize: its original bytes are the ones to go back to.
+    if (first && (previous?.hash ?? null) === first.afterHash) {
+      if (first.existed) {
+        const target = path.join(dir, 'before', ...rel.split('/'));
+        await mkdir(path.dirname(target), { recursive: true });
+        await copyFile(path.join(kept, 'before', ...rel.split('/')), target);
+      }
+      files.push({ path: rel, existed: first.existed, afterHash: await sha256File(path.join(serverDir, ...rel.split('/'))) });
+      continue;
+    }
+    if (!changed.includes(rel)) continue; // Changed by hand since, and not by this Optimize: it stays the person's.
     if (previous) {
       const target = path.join(dir, 'before', ...rel.split('/'));
       await mkdir(path.dirname(target), { recursive: true });
@@ -158,8 +231,16 @@ export async function writeWorldUndo(serverDir: string, storeDir: string, backup
     }
     files.push({ path: rel, existed: Boolean(previous), afterHash: await sha256File(path.join(serverDir, ...rel.split('/'))) });
   }
-  const record: WorldUndoRecord = { version: 1, files, ...meta };
+  const properties = { ...meta.properties };
+  for (const [key, [from, to]] of Object.entries(earlier?.properties ?? {})) {
+    const now = properties[key];
+    if (!now) properties[key] = [from, to]; else if (now[0] === to) properties[key] = [from, now[1]];
+  }
+  const record: WorldUndoRecord = { version: 1, files, ...meta, properties, level: OPTIMIZE_LEVEL,
+    modsAdded: [...new Set([...(earlier?.modsAdded ?? []), ...meta.modsAdded])],
+    ...(earlier?.switchedToFabric ? { switchedToFabric: true, previousTarget: earlier.previousTarget } : {}) };
   await writeFile(path.join(dir, 'undo.json'), JSON.stringify(record, null, 2), 'utf8');
+  if (prior) await rm(kept, { recursive: true, force: true });
   return record;
 }
 
@@ -245,6 +326,7 @@ export interface PcOptimizeRecord {
   summary: string | null;
   before: BenchmarkReading | null;
   after: BenchmarkReading | null;
+  level?: number;
   loader?: string | null;
   gameVersion?: string | null;
 }
@@ -334,7 +416,10 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<Benchmark
     if (options.runServer) return { ...await options.runServer(copy), tps: null };
     const lines: string[] = [];
     const waiters = new Set<{ test: (line: string) => boolean; resolve: (line: string) => void }>();
-    const server = new ServerProcess({ executable: options.executable, args: await withLaunchGuards(copy, options.args), cwd: copy, startTimeoutMs: options.startTimeoutMs, stopTimeoutMs: options.stopTimeoutMs });
+    const measurable = Boolean(options.gameVersion && compareGameVersions(options.gameVersion, SPRINT_SINCE) >= 0);
+    // Java's own record of every moment it stopped the whole server (these Minecraft versions bring Java 17 or newer).
+    const pauses = 'seedhost-pauses.log', launch = await withLaunchGuards(copy, options.args);
+    const server = new ServerProcess({ executable: options.executable, args: measurable && /^javaw?(?:\.exe)?$/i.test(path.basename(options.executable)) ? [`-Xlog:safepoint:file=${pauses}`, ...launch] : launch, cwd: copy, startTimeoutMs: options.startTimeoutMs, stopTimeoutMs: options.stopTimeoutMs });
     process_ = server;
     server.on('line', (line: string) => {
       options.onLine?.(line);
@@ -349,9 +434,9 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<Benchmark
     const started = performance.now();
     await server.start();
     const startSeconds = Math.round((performance.now() - started) / 100) / 10;
-    let mspt: number | null = null, tps: number | null = null;
+    let mspt: number | null = null, tps: number | null = null, pauseMs: number | null = null;
     const sample = options.sampleMemoryMiB ?? (async (pid: number) => (await new ServerMetrics().sample(pid)).memoryMiB);
-    if (options.gameVersion && compareGameVersions(options.gameVersion, SPRINT_SINCE) >= 0) {
+    if (measurable) {
       const send = (command: string) => server.sendCommand(command);
       const mobs = options.mobs ?? 200;
       send('forceload add -64 -64 63 63');
@@ -365,16 +450,18 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<Benchmark
         return parseSprintReport((await report) ?? '');
       };
       await sprint(200); // warm-up: the JIT, the mobs settling, the first chunks
+      const quiet = (await readFile(path.join(copy, pauses), 'utf8').catch(() => '')).length;
       send('forceload add 256 256 383 383'); // new chunks to generate during the measured run
       const measured = await sprint(600);
       if (measured) { mspt = measured.mspt; tps = measured.tps; }
+      pauseMs = longestPause((await readFile(path.join(copy, pauses), 'utf8').catch(() => '')).slice(quiet));
     } else {
       await delay(5000);
     }
     const memoryMiB = server.pid !== undefined ? await sample(server.pid).catch(() => null) : null;
     await server.stop().catch(async () => { await server.forceStop().catch(() => undefined); });
     process_ = null;
-    return { startSeconds, mspt, tps, memoryMiB };
+    return { startSeconds, mspt, tps, memoryMiB, pauseMs };
   } finally {
     if (process_) await process_.forceStop().catch(() => undefined);
     await options.beforeCleanup?.(copy).catch(() => undefined);

@@ -137,13 +137,29 @@ export function javaOptionsCollector(env: Record<string, string | undefined>): J
 }
 
 /**
+ * ZGC cleans up memory while the game keeps running. It needs Java 21's
+ * generational mode, spare CPU threads for its background work and a roomier heap, so smaller PCs keep G1.
+ */
+export const ZGC_MIN_HEAP_MIB = 4096;
+export function zgcFits(hw: OptimizeHardware): boolean {
+  return (positive(hw.javaMajor) ?? 0) >= 21 && (positive(hw.logicalCores) ?? 0) >= 8 && (positive(hw.totalMiB) ?? 0) >= 15 * 1024;
+}
+/** The heap ZGC works best with: a quarter more than G1 needs, at least 4 GB, never more than 40% of the PC. Null: no room. */
+export function zgcHeap(hw: OptimizeHardware, heapMiB: number, idealMiB: number): number | null {
+  const cap = Math.floor((positive(hw.totalMiB) ?? 0) * 0.4 / 512) * 512;
+  const heap = Math.max(heapMiB, ZGC_MIN_HEAP_MIB, Math.ceil(idealMiB * 1.25 / 512) * 512);
+  return zgcFits(hw) && heap <= cap && (hw.freeMiB === null || hw.freeMiB >= heap) ? heap : null;
+}
+
+/**
  * G1 tuned for a Minecraft server (the widely used Aikar flags), sized to the heap. Not pre-touched: a home PC keeps
  * memory the server doesn't use yet. Java 25's compact object headers make every object smaller. When this PC's Java
  * options already choose another collector, it is kept (generational on Java 21–22 for ZGC) without G1-only tuning.
  */
-export function optimizedJvmFlags(heapMiB: number, javaMajor: number | null, envCollector: JavaCollector | null = null): string[] {
+export function optimizedJvmFlags(heapMiB: number, javaMajor: number | null, envCollector: JavaCollector | null = null, chooseZgc = false): string[] {
   const big = heapMiB >= 12 * 1024;
   const java = positive(javaMajor) ?? 0;
+  if (chooseZgc && !envCollector && java >= 21) return ['-XX:+UseZGC', ...optimizedJvmFlags(heapMiB, javaMajor, 'ZGC')];
   if (envCollector && envCollector !== 'G1') {
     return ['-XX:+DisableExplicitGC', '-XX:+PerfDisableSharedMem', ...(envCollector === 'ZGC' && java >= 21 && java < 23 ? ['-XX:+ZGenerational'] : []),
       ...(java >= 25 ? ['-XX:+UseCompactObjectHeaders'] : [])];
@@ -190,6 +206,8 @@ export interface PerformanceMod {
   /** Only for worlds without other content mods (it rewrites world generation). */
   alone?: boolean;
   hint: string;
+  /** What a few players might notice; absent: nothing. */
+  caution?: string;
 }
 
 /** Server-side performance mods: players never need them, they keep vanilla gameplay. */
@@ -202,14 +220,51 @@ export const PERFORMANCE_MODS: readonly PerformanceMod[] = Object.freeze([
   { projectId: 'COlSi5iR', slug: 'c2me-neoforge', title: 'C2ME', modId: 'c2me', loaders: ['neoforge'], conflicts: [], alone: true, hint: 'Generates new chunks on all CPU cores.' },
   { projectId: 'Ps1zyz6x', slug: 'scalablelux', title: 'ScalableLux', modId: 'scalablelux', loaders: ['fabric', 'quilt', 'neoforge'], conflicts: ['starlight', 'phosphor'], hint: 'Faster lighting when chunks load.' },
   { projectId: 'wnEe9KBa', slug: 'vmp-fabric', title: 'Very Many Players', modId: 'vmp', loaders: ['fabric', 'quilt'], conflicts: [], hint: 'Less work per player.' },
+  { projectId: 'Wnxd13zP', slug: 'clumps', title: 'Clumps', modId: 'clumps', loaders: ['fabric', 'quilt', 'forge', 'neoforge'], conflicts: [], hint: 'Joins XP orbs together. Far less lag at mob farms.' },
+  { projectId: 'r0v8vy1s', slug: 'alternate-current', title: 'Alternate Current', modId: 'alternate-current', loaders: ['fabric', 'quilt', 'forge', 'neoforge'], conflicts: ['alternate_current', 'alternatecurrent'], hint: 'Much faster redstone dust.', caution: 'A few redstone builds that rely on dust order may act differently' },
   { projectId: 'qa2H4BS9', slug: 'canary', title: 'Canary', modId: 'canary', loaders: ['forge'], conflicts: ['lithium', 'radium'], hint: 'Faster game logic (Lithium for Forge).' },
 ] as PerformanceMod[]);
+
+/**
+ * Mods for the players' own games, added to the client pack: more frames, less stutter, same look. Sodium and Iris
+ * exist for Fabric, Quilt and NeoForge; Forge has their ports.
+ */
+export const CLIENT_MODS: readonly PerformanceMod[] = Object.freeze([
+  // Resolve Iris first: it can pin an older Sodium, which also determines compatible culling builds.
+  { projectId: 'YL57xq9U', slug: 'iris', title: 'Iris Shaders', modId: 'iris', loaders: ['fabric', 'quilt', 'neoforge'], conflicts: ['oculus', 'optifabric', 'optifine'], hint: 'Runs shader packs on top of Sodium. K turns shaders on and off.' },
+  { projectId: 'AANobbMI', slug: 'sodium', title: 'Sodium', modId: 'sodium', loaders: ['fabric', 'quilt', 'neoforge'], conflicts: ['embeddium', 'rubidium', 'optifabric', 'optifine'], hint: 'A much faster way to draw the world.' },
+  { projectId: 'sk9rgfiA', slug: 'embeddium', title: 'Embeddium', modId: 'embeddium', loaders: ['forge'], conflicts: ['sodium', 'rubidium', 'optifine'], hint: 'A much faster way to draw the world (Sodium for Forge).' },
+  { projectId: 'GchcoXML', slug: 'oculus', title: 'Oculus', modId: 'oculus', loaders: ['forge'], conflicts: ['iris', 'optifine'], hint: 'Runs shader packs (Iris for Forge). K turns shaders on and off.' },
+  { projectId: 'NNAgCjsB', slug: 'entityculling', title: 'Entity Culling', modId: 'entityculling', loaders: ['fabric', 'quilt', 'forge', 'neoforge'], conflicts: [], hint: 'Skips drawing mobs and chests hidden behind walls.' },
+  { projectId: '51shyZVL', slug: 'moreculling', title: 'More Culling', modId: 'moreculling', loaders: ['fabric', 'quilt', 'neoforge'], conflicts: [], hint: 'Skips drawing block sides and items nobody can see.' },
+  { projectId: '5ZwdcRci', slug: 'immediatelyfast', title: 'ImmediatelyFast', modId: 'immediatelyfast', loaders: ['fabric', 'quilt', 'forge', 'neoforge'], conflicts: [], hint: 'Faster menus, text, mobs and particles.' },
+  { projectId: 'g96Z4WVZ', slug: 'badoptimizations', title: 'BadOptimizations', modId: 'badoptimizations', loaders: ['fabric', 'quilt', 'forge', 'neoforge'], conflicts: [], hint: 'Removes small repeated work every frame.' },
+  { projectId: 'LQ3K71Q1', slug: 'dynamic-fps', title: 'Dynamic FPS', modId: 'dynamic_fps', loaders: ['fabric', 'quilt', 'forge', 'neoforge'], conflicts: [], hint: 'Rests the game while it’s in the background.' },
+] as PerformanceMod[]);
+
+/**
+ * The shader pack for the client pack: low shadow distance, no volumetric clouds, still water reflections.
+ * `settings` are its own options, saved beside it the way Iris does.
+ */
+export const SHADER_PACK = Object.freeze({ projectId: 'izsIPI7a', title: 'MakeUp Ultra Fast shaders', settings: {
+    SHADOW_CASTING: 'true', SHADOW_QTY_SLIDER: '1', SHADOW_DISTANCE_SLIDER: '0', REFLECTION_SLIDER: '1', AO: '0', AA_TYPE: '0',
+    V_CLOUDS: '0', BLOOM: 'false', VOL_LIGHT: '0', CLOUD_REFLECTION: 'false', COLORED_SHADOW: 'false', WAVING: '1', REFRACTION: '1',
+  },
+  hint: 'Soft light, real shadows and moving water, made to run on ordinary PCs. Press K in the game to toggle it.' });
+/** The files that make Iris (or Oculus) select this shader pack. Paths are inside the player's game folder. */
+export function shaderSettingsFiles(filename: string, mod: 'iris' | 'oculus'): Array<{ name: string; text: string }> {
+  const lines = (values: Record<string, string>) => Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join('');
+  return [
+    ...(Object.keys(SHADER_PACK.settings).length ? [{ name: `shaderpacks/${filename}.txt`, text: lines(SHADER_PACK.settings) }] : []),
+    { name: `config/${mod}.properties`, text: lines({ shaderPack: filename, enableShaders: 'true' }) },
+  ];
+}
 
 /** Mod ids that are libraries or the loader itself: they don't make a world "modded" for C2ME. */
 export const LIBRARY_MOD_IDS: ReadonlySet<string> = new Set(['fabric-api', 'fabricloader', 'minecraft', 'java', 'quilted_fabric_api', 'qsl', 'cloth-config', 'architectury', 'fabric-language-kotlin', 'forge', 'neoforge']);
 const MOD_NAMES: Record<string, string> = { radium: 'Radium', canary: 'Canary', lithium: 'Lithium', starlight: 'Starlight', phosphor: 'Phosphor' };
 
-export interface PlannedMod { projectId: string; slug: string; title: string; modId: string; versionId: string; versionNumber: string; hint: string }
+export interface PlannedMod { projectId: string; slug: string; title: string; modId: string; versionId: string; versionNumber: string; hint: string; caution?: string }
 export interface ModPlan { add: PlannedMod[]; skipped: Array<{ title: string; reason: string }>; present: string[] }
 
 /**
@@ -229,6 +284,7 @@ export async function planPerformanceMods(
   const gameVersion = target.gameVersion;
   const modIds = new Set(installed.modIds.map(id => id.toLowerCase()));
   const projectIds = new Set(installed.projectIds);
+  const pinnedBy = new Map<string, string>();
   let offline = false;
   for (const mod of catalog) {
     if (!mod.loaders.includes(loader as ModLoader)) continue;
@@ -249,8 +305,12 @@ export async function planPerformanceMods(
       plan.skipped.push({ title: mod.title, reason: 'Doesn’t work with a mod this world has' });
       continue;
     }
-    plan.add.push({ projectId: mod.projectId, slug: mod.slug, title: mod.title, modId: mod.modId, versionId: version.id, versionNumber: version.versionNumber, hint: mod.hint });
+    // Install the parent before its pinned library (e.g. Iris can require an older Sodium than the latest release).
+    for (const dep of version.requiredProjects ?? []) if (dep.projectId && dep.versionId) pinnedBy.set(dep.projectId, mod.projectId);
+    plan.add.push({ projectId: mod.projectId, slug: mod.slug, title: mod.title, modId: mod.modId, versionId: version.id, versionNumber: version.versionNumber, hint: mod.hint, ...(mod.caution ? { caution: mod.caution } : {}) });
   }
+  // Keep both names in the preview. installMod verifies and installs the parent's full dependency graph atomically.
+  plan.add.sort((a, b) => Number(pinnedBy.has(a.projectId)) - Number(pinnedBy.has(b.projectId)));
   return plan;
 }
 
@@ -325,7 +385,21 @@ export function applyPaperChanges(text: string, changes: readonly PaperChange[])
 
 // ---------------------------------------------------------------------------------------------- benchmark results
 
-export interface BenchmarkReading { startSeconds: number | null; mspt: number | null; memoryMiB: number | null }
+export interface BenchmarkReading { startSeconds: number | null; mspt: number | null; memoryMiB: number | null; /** The longest moment Java froze the whole server to clean up memory. */ pauseMs?: number | null }
+
+/** The longest stop in a `-Xlog:safepoint` log, in ms: Java writes one line per stop, ending in "Total: 1234567 ns". */
+export function longestPause(log: string): number | null {
+  let longest: number | null = null;
+  for (const match of log.matchAll(/\bTotal:\s*(\d+) ns/g)) longest = Math.max(longest ?? 0, Number(match[1]) / 1e6);
+  return longest === null ? null : Math.round(longest * 10) / 10;
+}
+
+/**
+ * A server this quick under the test load has room for full distances: a quarter of the 50 ms every tick may take.
+ * Players notice shorter distances, so they are lowered only when the measurement says the server needs it.
+ */
+export const COMFORTABLE_MSPT = 12;
+export const DISTANCE_KEYS: ReadonlySet<string> = new Set(['view-distance', 'simulation-distance', 'entity-broadcast-range-percentage']);
 
 /** Minecraft's `/tick sprint` report: "Sprint completed with 812.5 ticks per second, or 1.23 ms per tick". */
 export function parseSprintReport(line: string): { tps: number; mspt: number } | null {
@@ -343,6 +417,9 @@ export function summarizeBenchmark(before: BenchmarkReading | null, after: Bench
   if (positive(before.mspt) !== null && positive(after.mspt) !== null) {
     const pct = Math.round((before.mspt! - after.mspt!) / before.mspt! * 100);
     if (pct >= 5) parts.push(`ticks ${pct}% faster`);
+  }
+  if (typeof before.pauseMs === 'number' && typeof after.pauseMs === 'number' && before.pauseMs >= 10 && after.pauseMs <= before.pauseMs * 0.7) {
+    parts.push(`longest freeze ${Math.round(before.pauseMs)} → ${after.pauseMs < 1 ? 'under 1' : Math.round(after.pauseMs)} ms`);
   }
   if (positive(before.memoryMiB) !== null && positive(after.memoryMiB) !== null) {
     const saved = before.memoryMiB! - after.memoryMiB!;

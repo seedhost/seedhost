@@ -10,9 +10,17 @@ Only versions declaring the selected loader and game version are selected. Quilt
 
 ## Server versus client
 
-Project side metadata determines placement: client-only mods go into `seedhost-client-mods/`; server mods go into `mods/`; projects requiring both sides go into both. Optional-on-both projects default to server placement. Required dependencies follow their parent's placement, and unsupported destinations are refused. Export the client pack to distribute its files to players; SeedHost does not edit a player's launcher instance.
+Project side metadata determines placement: client-only mods go into `seedhost-client-mods/`; server mods go into `mods/`; projects requiring both sides go into both. Optional-on-both projects default to server placement. Required dependencies follow their parent's placement, and unsupported destinations are refused. The plain client ZIP contains the client pack. Launcher installs and `.mrpack` exports also consider server mods, using Modrinth project metadata when available. Local jars cannot always be classified. Check the mod list before sharing a pack.
 
-Client pack export contains only the client pack, not every server mod. Imported/local jars are not automatically classified or copied to the client pack; add the appropriate player-side files yourself.
+## Add to launcher
+
+Open **Mods → Installed mods → Add to launcher**. Installed launchers appear first. Prism creates a new instance; Minecraft Launcher creates a separate Fabric or Quilt installation and needs to be closed first. Modrinth App opens the `.mrpack` for import. CurseForge requires an extra import step using the ZIP in Downloads. **Save as a file** makes a `.mrpack` to send to friends. Adding again creates another instance rather than changing an existing one. The new instance shows the server photo in Prism, Minecraft Launcher and Modrinth App; CurseForge imports have no place for one.
+
+**Optimize server** previews separate server and client changes. Available mods depend on Minecraft version, loader, and existing mods. A compatible shader loader gets a lightweight MakeUp Ultra Fast preset unless the pack already has a shader. It starts on, with Far terrain too. Press **K** to toggle shaders or **I** to choose a pack in Iris. Use Add to launcher again to get the updated client; Undo does not change copies already installed in launchers. A pack with a shader loader leaves out SeedGen: it works on the server, and its drawing code crashed the game in singleplayer with a shader on. Players still get far terrain from the server.
+
+### Launcher artwork
+
+Local icons identify third-party applications, not an endorsement. Modrinth App uses its Windows application icon; [Prism Launcher](https://prismlauncher.org/img/favicon.png), [Minecraft Launcher](https://apps.microsoft.com/detail/9pgw18npbzv5) and [CurseForge](https://www.overwolf.com/app/overwolf-curseforge) use their respective site or store icons. Names and marks belong to their owners.
 
 ## Verification and limits
 

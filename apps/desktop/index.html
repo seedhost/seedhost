@@ -48,10 +48,12 @@
   <script src="server-names.js" defer></script>
   <script src="storage.js" defer></script>
   <script src="optimize.js" defer></script>
+  <script src="launchers.js" defer></script>
   <script src="renderer.js" defer></script>
   <script src="playit.js" defer></script>
   <script src="shell.js" defer></script>
   <script src="notifications.js" defer></script>
+  <script src="notice-timers.js" defer></script>
   <script src="profiles.js" defer></script>
   <script src="accounts.js" defer></script>
   <script src="nav.js" defer></script>
@@ -582,10 +584,10 @@
                 <div class="mods-column" data-kind="client">
                   <div class="compact-heading mods-section-head">
                     <span class="mods-section-icon" aria-hidden="true"><svg class="icon"><use href="#i-cube"/></svg></span>
-                    <div class="mods-section-copy"><h3 data-hint="Never loaded by the server — shaders, minimaps, and client-side mods. Export for friends as .zip or .mrpack.">Client pack <span id="client-mods-count" class="mods-count">0</span></h3><p class="field-help">Player-side only; export for friends.</p></div>
+                    <div class="mods-section-copy"><h3 data-hint="Never loaded by the server — shaders, minimaps, and client-side mods. Add it to your launcher, or save it for friends.">Client pack <span id="client-mods-count" class="mods-count">0</span></h3><p class="field-help">Add to your game or share with friends.</p></div>
                     <button id="add-client-mods" type="button" class="button button-small" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add .jar…</button>
                     <button id="export-client-pack" type="button" class="button button-small" disabled>Export .zip…</button>
-                    <button id="export-client-mrpack" type="button" class="button button-small" disabled>Export .mrpack…</button>
+                    <button id="add-to-launcher" type="button" class="button button-small button-primary" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Add to launcher…</button>
                   </div>
                   <ul id="client-mods" class="mod-list mod-grid" aria-label="Client mods"></ul>
                 </div>
@@ -1466,6 +1468,21 @@
       <button id="location-cancel" type="button" class="button">Cancel</button>
       <button id="location-confirm" type="button" class="button button-primary">Download &amp; start</button>
     </footer>
+  </dialog>
+  <dialog id="launcher-dialog" class="sheet account-dialog launcher-dialog" aria-labelledby="launcher-title">
+    <div class="sheet-head"><div><h2 id="launcher-title">Add to launcher</h2></div><button id="launcher-close" type="button" class="icon-button" aria-label="Close Add to launcher" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div id="launcher-choose">
+      <p class="field-help">Pick where you play. You get a new instance with everything this world needs.</p>
+      <ul id="launcher-list" class="launcher-list" aria-label="Minecraft launchers"></ul>
+      <p id="launcher-error" class="field-help is-error" role="alert" hidden></p>
+      <div class="launcher-share"><span><strong>For a friend</strong><small>Opens in Modrinth App, Prism and ATLauncher.</small></span><button id="export-client-mrpack" type="button" class="button button-small">Save as a file…</button></div>
+    </div>
+    <div id="launcher-done" class="launcher-done" role="status" tabindex="-1" hidden>
+      <span class="launcher-done-icon" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>
+      <h3 id="launcher-done-title"></h3>
+      <ol id="launcher-done-steps" class="launcher-steps"></ol>
+      <div class="page-actions"><button id="launcher-again" type="button" class="button">Pick another</button><button id="launcher-finish" type="button" class="button button-primary">Done</button></div>
+    </div>
   </dialog>
   <dialog id="reset-world-dialog" class="sheet account-dialog reset-world-dialog" aria-labelledby="reset-world-title">
     <div class="sheet-head"><div><h2 id="reset-world-title">Reset world</h2></div><button id="reset-world-close" type="button" class="icon-button" aria-label="Close Reset world" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>

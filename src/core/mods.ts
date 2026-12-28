@@ -235,6 +235,17 @@ Exported by SeedHost (https://seedhost.org).
 `;
 };
 
+export const SEEDGEN_FILE = /^Distant[ ._+-]*Horizons[ ._+-]*SeedGen/i;
+const SHADER_LOADER_FILE = /^(?:iris|oculus)[-_]/i;
+/**
+ * The mods players are sent. SeedGen works far terrain out on the server, and players get it from there without having
+ * SeedGen. Its own drawing code crashes the player's game with a shader on (0.9.1, Distant Horizons 3.3.4 and Iris
+ * 1.11.7, measured in singleplayer), so a pack that can run shaders goes out without it.
+ */
+export function playerMods<T extends { name: string }>(mods: readonly T[]): T[] {
+  return mods.some((mod) => SHADER_LOADER_FILE.test(mod.name)) ? mods.filter((mod) => !SEEDGEN_FILE.test(mod.name)) : [...mods];
+}
+
 /** Zip the client pack (plus install instructions) for players. The destination must be outside the server folder. */
 export async function exportClientPack(serverDir: string, destination: string, info: ClientPackInfo = {}): Promise<{ mods: number; bytes: number }> {
   if (typeof destination !== 'string' || !path.isAbsolute(destination) || !/\.zip$/i.test(destination)) {
@@ -245,7 +256,7 @@ export async function exportClientPack(serverDir: string, destination: string, i
   if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
     throw new Error('Save the client pack outside the server folder, or it would be copied into every snapshot');
   }
-  const mods = await listMods(serverDir, 'client');
+  const mods = playerMods(await listMods(serverDir, 'client'));
   const extras = await clientFiles(serverDir);
   if (!mods.length && !extras.length) throw new Error('There are no client mods to export. Add some to the client pack first.');
   const directory = modsDirectory(serverDir, 'client');

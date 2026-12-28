@@ -4,6 +4,10 @@
 
 Stable release for Windows and Linux x64. The downloads are unsigned. This update gives the whole app a calmer, tidier look, rebuilds the setup guide and adds a proper Windows installer. How your worlds are hosted, backed up and shared does not change, and PCs on 1.1.8 and 1.1.9 can share a hosting group.
 
+- **Notifications:** At most two banners show at once. They fade after reading time, pause on hover or keyboard focus, and leave unread items in the bell.
+- **Add to launcher:** In Mods → Installed mods, create a separate Prism or Minecraft Launcher instance, open a pack in Modrinth App, or save a CurseForge import. The new instance shows the server’s photo (CurseForge can’t import one). Save as a file still makes a `.mrpack` for friends.
+- **Optimize:** Now tunes Java for the host, checks tick time before shortening distances, and adds compatible performance mods and the MakeUp Ultra Fast shader to the client pack. The shader works with Far terrain, so packs with it leave out SeedGen, which crashed the game with shaders on. The server keeps SeedGen and sends players the terrain. Faster redstone is opt-in. Previously optimized worlds can run it again without losing the original Undo point.
+
 - **Windows installer:** The Windows download is now one `.exe`. Open it and SeedHost installs and starts, with Start menu and desktop shortcuts. No unzipping and no administrator prompt. It asks you to quit SeedHost first if it is running, and uninstalling keeps your worlds. The portable `.zip` stays available, and in-app updates work with both.
 - **A calmer look:** Colours now come from the logo: slate from its soil, green from its leaf. Stripes, glows, capital-letter labels and extra boxes are gone, so your worlds and the one main button stand out. The logo and icons are the same.
 - **Setup guide:** Rebuilt to be easier to follow. Each step has its own title, **Create a new world** leads with a clear picture, and the create form shows a scene that changes with the game type. The sprout grows from a seed to a full plant as you go through the steps.

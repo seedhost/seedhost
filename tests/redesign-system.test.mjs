@@ -120,11 +120,11 @@ test('updates: one sidebar cue (the pill), no extra toast, a progress bar while 
   assert.deepEqual(errors, []);
 });
 
-test('toasts carry an icon for their tone and keep their text', async () => {
+test('toasts carry an icon for their tone and keep their text, three at most', async () => {
   await reset();
-  await page.evaluate(() => { window.seedToast('Saved', 'success'); window.seedToast('Couldn’t save', 'error'); window.seedToast('Heads up', 'info'); window.seedToast('Removed a mod', 'info', 6000, null, { label: 'Undo', run: () => {} }); });
+  await page.evaluate(() => { window.seedToast('An older one', 'info'); window.seedToast('Saved', 'success'); window.seedToast('Couldn’t save', 'error'); window.seedToast('Removed a mod', 'info', 6000, null, { label: 'Undo', run: () => {} }); });
   const icons = await page.locator('#toast-stack .toast').evaluateAll(nodes => nodes.map(n => [n.textContent.trim(), n.querySelector('.toast-icon use')?.getAttribute('href') ?? null]));
-  assert.deepEqual(icons, [['Saved', '#i-check'], ['Couldn’t save', '#i-alert'], ['Heads up', '#i-info'], ['Removed a modUndo', '#i-info']]);
+  assert.deepEqual(icons, [['Saved', '#i-check'], ['Couldn’t save', '#i-alert'], ['Removed a modUndo', '#i-info']]);
   assert.deepEqual(errors, []);
 });
 

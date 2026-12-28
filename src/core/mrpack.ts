@@ -4,9 +4,10 @@ import { lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { durableWriteFile, renameRetryingWindowsLock } from './atomic-fs.js';
 import { streamDownloadToFile } from './download-stream.js';
+import { readServerIcon } from './server-icon.js';
 import { readZip, writeZip, type ZipEntry } from './zip.js';
 import { validateRelativePath } from './paths.js';
-import { CLIENT_FILES_DIR, CLIENT_PACK_DIR, clientFiles, isModName, modsDirectory } from './mods.js';
+import { CLIENT_FILES_DIR, CLIENT_PACK_DIR, clientFiles, isModName, modsDirectory, playerMods } from './mods.js';
 import { indexedMods, modTarget, readModIndex } from './mod-index.js';
 import { isGameVersion, isPluginLoader, ModrinthClient, type ModLoader } from './modrinth.js';
 import type { ServerLoader } from './server-setup.js';
@@ -427,24 +428,11 @@ async function detectInstalledForgeVersion(serverDir: string, gameVersion: strin
   return null;
 }
 
-/**
- * Export a Modrinth v1 `.mrpack` directly importable by Modrinth App / Prism Launcher.
- * Combines client-pack mods plus client-compatible server mods; Modrinth-verified jars with resolved CDN URLs
- * go into `modrinth.index.json` while custom/offline jars embed cleanly under `overrides/mods/`.
- */
-export async function exportClientMrpack(
-  serverDir: string,
-  destination: string,
-  options: { serverName: string; client?: ModrinthClient } = { serverName: 'SeedHost Pack' },
-): Promise<{ mods: number; remoteMods: number; overrideMods: number; bytes: number }> {
-  if (typeof destination !== 'string' || !path.isAbsolute(destination) || !/\.mrpack$/i.test(destination)) {
-    throw new Error('Choose an absolute destination ending in .mrpack');
-  }
-  const server = path.resolve(serverDir), target = path.resolve(destination);
-  const relative = path.relative(server, target);
-  if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
-    throw new Error('Save the .mrpack outside the server folder');
-  }
+type PackMod = { name: string; filePath: string; clientSide: 'required' | 'optional' | 'unsupported'; versionId?: string };
+/** What a player's game needs for this world: its mods (with whether players need each), other files, and the loader. */
+export interface ClientPackContents { loader: ModLoader | null; gameVersion: string; dependencies: Record<string, string>; loaderVersion: string | null; mods: PackMod[]; files: Array<{ name: string; path: string }> }
+
+export async function clientPackContents(serverDir: string, client?: ModrinthClient): Promise<ClientPackContents> {
   const index = await readModIndex(serverDir);
   const detected = await modTarget(serverDir, index);
   if (isPluginLoader(detected.loader)) {
@@ -456,41 +444,69 @@ export async function exportClientMrpack(
   const clientEntries = await indexedMods(serverDir, 'client', index, undefined, loader);
   const serverEntries = await indexedMods(serverDir, 'server', index, undefined, loader);
   // Collect unique jars: client-pack entries take precedence over server entries of the same filename.
-  const combined = new Map<string, { name: string; filePath: string; source?: { versionId: string; projectId?: string; sha512: string } }>();
+  const combined = new Map<string, { name: string; filePath: string; versionId?: string; projectId?: string }>();
   for (const entry of serverEntries) {
-    combined.set(entry.name.toLowerCase(), {
-      name: entry.name,
-      filePath: path.join(modsDirectory(serverDir, 'server', loader), entry.name),
-      source: entry.source ? { versionId: entry.source.versionId, projectId: entry.source.projectId, sha512: entry.source.sha512 } : undefined,
-    });
+    combined.set(entry.name.toLowerCase(), { name: entry.name, filePath: path.join(modsDirectory(serverDir, 'server', loader), entry.name), versionId: entry.source?.versionId, projectId: entry.source?.projectId });
   }
   for (const entry of clientEntries) {
-    combined.set(entry.name.toLowerCase(), {
-      name: entry.name,
-      filePath: path.join(modsDirectory(serverDir, 'client', loader), entry.name),
-      source: entry.source ? { versionId: entry.source.versionId, sha512: entry.source.sha512 } : undefined,
-    });
+    // No project id: a mod the owner put in the client pack stays required, whatever Modrinth says.
+    combined.set(entry.name.toLowerCase(), { name: entry.name, filePath: path.join(modsDirectory(serverDir, 'client', loader), entry.name), versionId: entry.source?.versionId });
   }
+  const sent = new Set(playerMods([...combined.values()]));
+  for (const [key, mod] of combined) if (!sent.has(mod)) combined.delete(key);
   if (!combined.size) {
     throw new Error('There are no client or server mods to export into a .mrpack');
   }
+  // What Modrinth says players need.
+  const projectIds = [...combined.values()].flatMap((mod) => mod.projectId ?? []);
+  const sides = client && projectIds.length ? await client.clientSides(projectIds).catch(() => null) : null;
 
-  // What Modrinth says players need. Mods the owner put in the client pack themselves stay required.
-  const projectIds = [...combined.values()].flatMap((mod) => mod.source?.projectId ?? []);
-  const sides = options.client && projectIds.length ? await options.client.clientSides(projectIds).catch(() => null) : null;
+  const dependencies: Record<string, string> = { minecraft: gameVersion };
+  let loaderVersion: string | null = null;
+  if (loader === 'fabric') dependencies['fabric-loader'] = loaderVersion = await clientPackFabricLoader(serverDir);
+  else if (loader === 'quilt') dependencies['quilt-loader'] = loaderVersion = await detectInstalledQuiltLoader(serverDir) ?? '0.26.4';
+  else if (loader === 'neoforge') {
+    dependencies['neoforge'] = loaderVersion = await detectInstalledNeoForgeVersion(serverDir)
+      ?? (gameVersion.startsWith('1.') ? `${gameVersion.slice(2)}.0` : `${gameVersion}.0`);
+  } else if (loader === 'forge') {
+    dependencies['forge'] = loaderVersion = await detectInstalledForgeVersion(serverDir, gameVersion) ?? gameVersion;
+  }
+  return { loader, gameVersion, dependencies, loaderVersion, files: await clientFiles(serverDir),
+    mods: [...combined.values()].map((mod) => ({ name: mod.name, filePath: mod.filePath, versionId: mod.versionId, clientSide: (mod.projectId && sides?.get(mod.projectId)) || 'required' })) };
+}
+
+/**
+ * Export a Modrinth v1 `.mrpack` directly importable by Modrinth App / Prism Launcher.
+ * Combines client-pack mods plus client-compatible server mods; Modrinth-verified jars with resolved CDN URLs
+ * go into `modrinth.index.json` while custom/offline jars embed cleanly under `overrides/mods/`.
+ */
+export async function exportClientMrpack(
+  serverDir: string,
+  destination: string,
+  options: { serverName: string; packName?: string; client?: ModrinthClient } = { serverName: 'SeedHost Pack' },
+): Promise<{ mods: number; remoteMods: number; overrideMods: number; bytes: number }> {
+  if (typeof destination !== 'string' || !path.isAbsolute(destination) || !/\.mrpack$/i.test(destination)) {
+    throw new Error('Choose an absolute destination ending in .mrpack');
+  }
+  const server = path.resolve(serverDir), target = path.resolve(destination);
+  const relative = path.relative(server, target);
+  if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
+    throw new Error('Save the .mrpack outside the server folder');
+  }
+  const { mods, files, dependencies } = await clientPackContents(serverDir, options.client);
 
   const indexFiles: Array<{ path: string; hashes: { sha1: string; sha512: string }; env: { client: string; server: string }; downloads: string[]; fileSize: number }> = [];
   const zipEntries: ZipEntry[] = [];
   let remoteMods = 0;
   let overrideMods = 0;
 
-  for (const mod of combined.values()) {
+  for (const mod of mods) {
     const hashes = await fileHashes(mod.filePath);
-    const clientSide = (mod.source?.projectId && sides?.get(mod.source.projectId)) || 'required';
+    const { clientSide } = mod;
     let remoteUrl: string | null = null;
-    if (options.client && mod.source?.versionId) {
+    if (options.client && mod.versionId) {
       try {
-        const version = await options.client.version(mod.source.versionId);
+        const version = await options.client.version(mod.versionId);
         if (version.file.sha512 === hashes.sha512) remoteUrl = version.file.url;
       } catch { /* fall back to override */ }
     }
@@ -509,28 +525,21 @@ export async function exportClientMrpack(
     }
   }
 
-  for (const file of await clientFiles(serverDir)) zipEntries.push({ name: `client-overrides/${file.name}`, file: file.path });
-
-  const dependencies: Record<string, string> = { minecraft: gameVersion };
-  if (loader === 'fabric') dependencies['fabric-loader'] = await clientPackFabricLoader(serverDir);
-  else if (loader === 'quilt') dependencies['quilt-loader'] = await detectInstalledQuiltLoader(serverDir) ?? '0.26.4';
-  else if (loader === 'neoforge') {
-    dependencies['neoforge'] = await detectInstalledNeoForgeVersion(serverDir)
-      ?? (gameVersion.startsWith('1.') ? `${gameVersion.slice(2)}.0` : `${gameVersion}.0`);
-  } else if (loader === 'forge') {
-    dependencies['forge'] = await detectInstalledForgeVersion(serverDir, gameVersion) ?? gameVersion;
-  }
+  for (const file of files) zipEntries.push({ name: `client-overrides/${file.name}`, file: file.path });
+  // Modrinth App shows this as the instance's picture.
+  const icon = await readServerIcon(server);
+  if (icon && !files.some((file) => file.name.toLowerCase() === 'icon.png')) zipEntries.push({ name: 'client-overrides/icon.png', data: icon });
 
   const mrpackIndex = {
     formatVersion: 1,
     game: 'minecraft',
     versionId: new Date().toISOString().slice(0, 10),
-    name: `${options.serverName.slice(0, 64)} (Client Pack)`,
+    name: options.packName ?? `${options.serverName.slice(0, 64)} (Client Pack)`,
     summary: `Exported by SeedHost for ${options.serverName}. Import directly in Modrinth App or Prism Launcher.`,
     files: indexFiles,
     dependencies,
   };
   zipEntries.unshift({ name: 'modrinth.index.json', data: Buffer.from(JSON.stringify(mrpackIndex, null, 2)) });
   const { bytes } = await writeZip(target, zipEntries);
-  return { mods: combined.size, remoteMods, overrideMods, bytes };
+  return { mods: mods.length, remoteMods, overrideMods, bytes };
 }

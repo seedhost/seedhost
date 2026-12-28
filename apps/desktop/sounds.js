@@ -32,7 +32,7 @@
     withdrawDirectHandoff: 'confirm', cleanUp: 'confirm', removeMod: 'confirm',
     accountSend: 'confirm', accountFriendSend: 'confirm',
     updateDownload: 'transfer', installMod: 'transfer', updateMod: 'transfer', addMods: 'transfer',
-    exportClientPack: 'transfer', exportClientMrpack: 'transfer', mirrorLatestBackup: 'transfer',
+    exportClientPack: 'transfer', exportClientMrpack: 'transfer', addPackToLauncher: 'transfer', mirrorLatestBackup: 'transfer',
     errorShown: 'error', successShown: 'success', requestReceived: 'receive', toggle: 'click',
   }));
   const actionSound = (action) => (typeof action === 'string' && Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : null);

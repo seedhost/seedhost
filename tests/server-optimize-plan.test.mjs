@@ -152,7 +152,7 @@ test('performance mods: only builds for this exact loader and version; conflicts
   const { client } = await catalogModrinth(t, root);
   const titles = list => list.map(m => m.title).sort();
   const fabric = await planPerformanceMods(client, { loader: 'fabric', gameVersion: '26.4' }, { projectIds: [], modIds: [], contentMods: 0 });
-  assert.deepEqual(titles(fabric.add), ['C2ME', 'Krypton', 'Lithium', 'ModernFix', 'ScalableLux', 'Very Many Players']);
+  assert.deepEqual(titles(fabric.add), ['Alternate Current', 'C2ME', 'Clumps', 'Krypton', 'Lithium', 'ModernFix', 'ScalableLux', 'Very Many Players']);
   assert.deepEqual(fabric.skipped.map(s => [s.title, s.reason]), [['FerriteCore', 'No build for Minecraft 26.4 yet']]);
   // A world with other content mods: C2ME (it rewrites world generation) is left out.
   const modded = await planPerformanceMods(client, { loader: 'fabric', gameVersion: '26.4' }, { projectIds: ['AAAAAAAA'], modIds: ['create'], contentMods: 3 });
@@ -211,4 +211,14 @@ test('benchmark: the sprint report is read and the result says what got better, 
   assert.equal(summarizeBenchmark(before, { startSeconds: 14, mspt: 6.2, memoryMiB: 1900 }), 'Ticks 38% faster · uses 1.1 GB less memory · starts 6 s sooner');
   assert.equal(summarizeBenchmark(before, { startSeconds: 20, mspt: 9.9, memoryMiB: 3050 }), 'No big change measured');
   assert.equal(summarizeBenchmark(null, { startSeconds: 12, mspt: 5, memoryMiB: 1000 }), null, 'no before reading: no comparison');
+});
+
+test('ZGC respects spare threads, memory and heap limits; pauses are read in milliseconds', async () => {
+  const { zgcHeap, longestPause } = await import('../dist/src/core/server-optimize.js');
+  assert.equal(zgcHeap(PCS.office, 3072, 3072), null);
+  assert.equal(zgcHeap(PCS.gaming, 3072, 3072), 4096);
+  assert.equal(zgcHeap(PCS.gaming, 8192, 8192), null);
+  assert.equal(zgcHeap({ ...PCS.gaming, freeMiB: 1024 }, 3072, 3072), null);
+  assert.equal(longestPause('Total: 1234567 ns\nTotal: 13200000 ns'), 13.2);
+  assert.equal(longestPause(''), null);
 });

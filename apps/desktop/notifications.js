@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   // The one notification system, window side. Each event has a level from KINDS (the same table as
-  // apps/desktop/notify-center.ts; a test keeps them equal). Important events show a banner until dismissed or acted on,
+  // apps/desktop/notify-center.ts; a test keeps them equal). Important events show a banner for a while (notice-timers.js),
   // a red count on the bell and a red badge on the screen they are about, and go to the main process (`notify`), which
   // shows the Windows notification with its sound or answers that this window should play the sound. Quiet events are
   // only added to the bell list. Everything is kept per signed-in account, so an unresolved one survives a restart.
@@ -24,7 +24,7 @@
     if(!n||!text(n.id)||!text(n.title)||typeof n.read!=='boolean'||!Number.isFinite(n.at)||!DESTINATIONS.includes(n.destination)||(n.serverId&&!text(n.serverId)))return null;
     // Entries saved before levels existed: requests were the only important ones.
     const kind=typeof n.kind==='string'&&Object.hasOwn(KINDS,n.kind)?n.kind:n.id.startsWith('friend:')?'friend-request':n.id.startsWith('hosting:')?'group-invite':'info';
-    return {id:n.id,title:n.title,read:n.read,at:n.at,destination:n.destination,kind,level:levelOf(kind),resolved:n.resolved===true,...(n.serverId?{serverId:n.serverId}:{}),...(text(n.fingerprint)?{fingerprint:n.fingerprint}:{}),...(text(n.notifyKey)?{notifyKey:n.notifyKey}:{}),...(text(n.merge)?{merge:n.merge}:{})};
+    return {id:n.id,title:n.title,read:n.read,at:n.at,destination:n.destination,kind,level:levelOf(kind),resolved:n.resolved===true,shown:n.shown===true,...(n.serverId?{serverId:n.serverId}:{}),...(text(n.fingerprint)?{fingerprint:n.fingerprint}:{}),...(text(n.notifyKey)?{notifyKey:n.notifyKey}:{}),...(text(n.merge)?{merge:n.merge}:{})};
   }
   function setAccount(status){
     const next=status?.signedIn&&username(status.username)?JSON.stringify([status.directoryFingerprint||status.directory||'configured-directory',status.username]):null;
@@ -136,7 +136,7 @@
     $('notifications-mark-read').disabled=!history.some(n=>!n.read);
     $('notifications-clear').disabled=!history.length;
     window.seedDashboard?.setNotifyAlerts?.([...new Set(live.filter(n=>n.destination==='server'&&n.serverId).map(n=>n.serverId))]);
-    renderBanner(live.filter(n=>!OWN_PANEL.includes(n.kind)));
+    renderBanner(live.filter(n=>!n.shown&&!OWN_PANEL.includes(n.kind)));
     const nodes=history.map(n=>{
       const li=document.createElement('li');li.className='account-request notification-item'+(n.read?'':' notification-unread')+(active(n)?' notification-important':'');li.dataset.notification=n.id;li.dataset.level=n.level;
       const button=document.createElement('button');button.type='button';button.className='text-button';button.textContent=n.title;
@@ -146,6 +146,10 @@
     if(!nodes.length){const li=document.createElement('li');li.className='field-help';li.textContent=scope?'No notifications yet.':'Sign in to see your notification history.';nodes.push(li);}
     $('notifications-list').replaceChildren(...nodes);
   }
+  // The banner had its time: everything it stood for ("+2 more" too) stays unread in the bell, without coming back.
+  function bannerShown(){for(const n of history)if(active(n)&&!OWN_PANEL.includes(n.kind))n.shown=true;save();render();}
+  // An error banner that left by itself can still be read in the bell list.
+  function missed(message){const line=typeof message==='string'?message.replace(/\s+/g,' ').trim():'';if(line)add({id:`missed:${Date.now()}`,kind:'info',title:line.length>160?line.slice(0,159)+'…':line,destination:'home'},{sound:false});}
   let bannerFor=null;
   function renderBanner(live){
     const banner=$('notify-banner');if(!banner)return;
@@ -199,5 +203,5 @@
   }
   for(const id of ['notify-windows','notify-sound'])$(id)?.addEventListener('change',()=>{void saveSettings();});
   renderSettings();void loadSettings();
-  window.seedNotifications=Object.freeze({setAccount,requests,servers,failure,crash,captureFailure,keepOnline,handoff,backupFailed,groupWentOn,post,seen:seenAt,kinds:()=>({...KINDS}),levelOf});render();
+  window.seedNotifications=Object.freeze({setAccount,requests,servers,failure,crash,captureFailure,keepOnline,handoff,backupFailed,groupWentOn,post,bannerShown,missed,seen:seenAt,kinds:()=>({...KINDS}),levelOf});render();
 })();

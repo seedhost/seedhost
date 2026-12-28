@@ -49,6 +49,12 @@ export async function readServerIconDataUrl(serverDir: string): Promise<string |
   }
 }
 
+/** The server photo's PNG bytes; null when there is none or it isn't usable. */
+export async function readServerIcon(serverDir: string): Promise<Buffer | null> {
+  const dataUrl = await readServerIconDataUrl(serverDir);
+  return dataUrl ? Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64') : null;
+}
+
 /** Atomically writes a validated 64x64 server-icon.png, or deletes it when `bytes` is null. Refuses symlinks. */
 export async function writeServerIcon(serverDir: string, bytes: Buffer | null): Promise<void> {
   const dirInfo = await lstat(serverDir);

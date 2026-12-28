@@ -274,3 +274,28 @@
 
 /* Rust servers: hide what only exists for Minecraft (rust.js sets data-game for the selected server). */
 body[data-game="rust"] :is(#optimize-card, .properties-card, #server-bedrock-card, .extra-card, #overview-extras, #server-memory-card, #server-upgrade-card, #mods-tab, #overview-optimize) { display: none !important; }
+
+/* Add to launcher */
+.launcher-list { display: grid; gap: var(--s-4); margin: var(--s-6) 0; padding: 0; list-style: none; }
+.launcher-option { display: flex; align-items: center; gap: var(--s-5); width: 100%; padding: var(--s-5) var(--s-6); border: 1px solid var(--c-border-strong); border-radius: var(--r-md); background: var(--c-surface-2); color: var(--c-text); text-align: left; cursor: pointer; }
+.launcher-option:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+.launcher-option:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.launcher-option:disabled { cursor: default; opacity: .55; }
+.launcher-mark { display: block; flex: none; width: 36px; height: 36px; object-fit: contain; border-radius: var(--r-md); }
+.launcher-copy, .launcher-share span { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.launcher-copy strong, .launcher-share strong { font: var(--t-label); font-weight: 600; }
+.launcher-copy small, .launcher-share small { color: var(--c-text-2); font: var(--t-small); }
+#launcher-error { margin: 0 0 var(--s-6); color: var(--c-danger-text); }
+.launcher-share { display: flex; align-items: center; gap: var(--s-5); padding-top: var(--s-6); border-top: 1px solid var(--c-border); }
+.launcher-share .button { flex: none; }
+.launcher-done { display: grid; justify-items: start; gap: var(--s-5); padding-top: var(--s-6); outline: none; }
+.launcher-done[hidden], #launcher-choose[hidden], #launcher-error[hidden] { display: none; }
+.launcher-done h3 { margin: 0; font: var(--t-heading); }
+.launcher-done-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); }
+.launcher-steps { display: grid; gap: var(--s-4); margin: 0; padding-left: 1.4em; font: var(--t-body); }
+
+/* Optimize: server part and client pack part */
+.optimize-changes-heading { grid-column: 1 / -1; list-style: none; margin-top: var(--s-4); color: var(--c-text-2); font: var(--t-label); font-weight: 600; }
+.optimize-changes-heading:first-child { margin-top: 0; }
+.optimize-result-pack { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-4) var(--s-6); margin-top: var(--s-5); }
+.optimize-result-pack[hidden] { display: none; }

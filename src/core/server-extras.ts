@@ -2,7 +2,7 @@ import { FABRIC_API_PROJECT } from './bedrock.js';
 import { installMod } from './mod-install.js';
 import { adoptInstalledMods, modTarget, readModIndex, writeModIndex, type ModIndex } from './mod-index.js';
 import { assertModInstallComplete } from './mod-transaction.js';
-import { listMods, removeMod, type ModKind } from './mods.js';
+import { SEEDGEN_FILE, listMods, removeMod, type ModKind } from './mods.js';
 import { isGameVersion, isPluginLoader, type ModLoader, type ModrinthClient, type ModVersion } from './modrinth.js';
 import { VOICE_CHAT_PROJECT, forgetVoiceSettings } from './voice-chat.js';
 
@@ -16,6 +16,7 @@ import { VOICE_CHAT_PROJECT, forgetVoiceSettings } from './voice-chat.js';
  *   the newest Distant Horizons that was already out when that SeedGen was published, in updates too.
  * Everything is downloaded from Modrinth through the app's verified installer; SeedGen's licence forbids shipping it.
  * Players need the same mods, so they also go into the players' mods that "Export client pack" shares.
+ * (A pack with a shader goes out without SeedGen: see playerMods in mods.ts.)
  */
 
 export type ServerExtra = 'voice' | 'terrain';
@@ -28,7 +29,7 @@ const EXTRAS: Record<ServerExtra, { title: string; loaders: readonly string[]; n
   voice: { title: 'Voice chat', loaders: ['fabric', 'quilt', 'forge', 'neoforge', 'paper', 'purpur'], needs: 'Voice chat needs a Fabric, Quilt, Forge, NeoForge, Paper or Purpur server.', fabricApi: false,
     mods: [{ projectId: VOICE_CHAT_PROJECT, title: 'Simple Voice Chat', file: /^voicechat-/i }] },
   terrain: { title: 'Far terrain', loaders: ['fabric', 'forge', 'neoforge'], needs: 'Far terrain needs a Fabric, Forge or NeoForge server.', fabricApi: true,
-    mods: [{ projectId: DISTANT_HORIZONS_PROJECT, title: 'Distant Horizons', file: /^DistantHorizons/i }, { projectId: SEEDGEN_PROJECT, title: 'Distant Horizons SeedGen', file: /^Distant[ ._+-]*Horizons[ ._+-]*SeedGen/i }] },
+    mods: [{ projectId: DISTANT_HORIZONS_PROJECT, title: 'Distant Horizons', file: /^DistantHorizons/i }, { projectId: SEEDGEN_PROJECT, title: 'Distant Horizons SeedGen', file: SEEDGEN_FILE }] },
 };
 export const extraTitle = (extra: ServerExtra): string => EXTRAS[extra].title;
 
