@@ -123,6 +123,20 @@ test('Server settings: grouped sections with plain labels; edits autosave and cl
   assert.equal(await page.locator('#properties-dirty').textContent(), '');
 });
 
+test('Start waits for a setting that was changed a moment before', async () => {
+  await reset(); await openWorld(); await openSub('world-settings-tab', 'server-settings-tab');
+  await page.waitForFunction(() => !document.querySelector('#property-max-players').disabled);
+  await page.evaluate(() => {
+    const input = document.querySelector('#property-max-players'); input.value = '14';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#start-server').click();
+  });
+  await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'startServer'));
+  const order = (await page.evaluate(() => window.dashboardFixture.read().calls)).filter(c => ['saveServerSettings', 'startServer'].includes(c.method));
+  assert.deepEqual(order.map(c => c.method), ['saveServerSettings', 'startServer']);
+  assert.deepEqual(order[0].payload.settings, { 'max-players': 14 });
+});
+
 test('Mods: adding a mod ends with a toast that offers Undo, and Undo puts back the mods that last worked', async () => {
   await reset(f => { f.simulateMods = true; }); await openWorld(); await click('#mods-tab');
   await click('#installed-mods-toggle');

@@ -7,7 +7,7 @@ Stable release for Windows and Linux x64. The downloads are unsigned. SeedHost h
 - **Adding mods:** Queue as many as you like without waiting for the last one. Each mod turns into a block and drops into the **Server** or **Client pack** chest it was added to. Result pages no longer end with an empty slot.
 - **Server settings save in the background:** Nothing locks while you change them.
 - **Setup guide:** Game types show their own logos and Fabric is recommended. **Voice chat** and **Far terrain** are on the last step, and if you added mods for players it offers to put them in your launcher.
-- **Launcher packs stay up to date:** A pack added to Prism Launcher or Minecraft Launcher follows the world’s mods and address while SeedHost is open. Packs added before this update need adding once more.
+- **Launcher packs stay up to date:** A pack added to Prism Launcher or Minecraft Launcher follows the world’s mods and address while SeedHost is open. If the world moves to another Minecraft or loader version, SeedHost may ask you to add the pack again. For a group world, open it in SeedHost first to fetch the group’s changes. Packs added before this update need adding once more.
 - **Rename a backup:** Click its name.
 - **Server photo:** New servers start with the SeedHost logo until you choose a picture.
 

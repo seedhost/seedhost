@@ -471,7 +471,7 @@ export async function clientPackContents(serverDir: string, client?: ModrinthCli
   } else if (loader === 'forge') {
     dependencies['forge'] = loaderVersion = await detectInstalledForgeVersion(serverDir, gameVersion) ?? gameVersion;
   }
-  return { loader, gameVersion, dependencies, loaderVersion, files: (await clientFiles(serverDir)).filter(file => !/^(?:config\/seedhost-pack\.json|servers\.dat)$/i.test(file.name)),
+  return { loader, gameVersion, dependencies, loaderVersion, files: (await clientFiles(serverDir)).filter(file => file.name.toLowerCase() !== 'config/seedhost-pack.json'),
     mods: [...combined.values()].map((mod) => ({ name: mod.name, filePath: mod.filePath, versionId: mod.versionId, clientSide: (mod.projectId && sides?.get(mod.projectId)) || 'required' })) };
 }
 

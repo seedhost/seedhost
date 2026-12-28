@@ -81,7 +81,9 @@ test('the server list keeps every field it doesn’t know, and a damaged one is 
   const pack = await install({ 'mods/a.jar': 'a' }), damaged = original.subarray(0, 40);
   await writeFile(path.join(game(), 'servers.dat'), damaged);
   const outcome = await syncLauncherPack(pack, await want({ 'mods/a.jar': 'a', 'mods/b.jar': 'b' }, { address: 'moved.example' }), 'sig', host);
-  assert.equal(outcome.pack.problem, null);
+  assert.match(outcome.pack.problem, /server list can’t be read/);
+  assert.equal(outcome.pack.signature, null, 'tried again once the list is readable');
+  assert.equal(outcome.pack.address, 'hills.example:25565', 'the address still counts as not delivered');
   assert.deepEqual(await readFile(path.join(game(), 'servers.dat')), damaged);
   assert.deepEqual(await mods(game()), ['a.jar', 'b.jar']);
 });
@@ -154,4 +156,27 @@ test('a matching player file is never claimed and an invalid server list is not 
   assert.deepEqual(await mods(game()), ['mine.jar']);
   const bytes = withServer(null, {name:'A',address:'a.test'});
   assert.throws(() => readServerList(Buffer.concat([bytes, Buffer.from([5])])));
+});
+
+test('mods that may need a newer loader wait until the instance has it', async t => {
+  const { host, want, install, game } = await setup(t);
+  const pack = await install({ 'mods/a.jar': 'a' });
+  const outcome = await syncLauncherPack(pack, await want({ 'mods/a.jar': 'a', 'mods/needs-new.jar': 'n' }, { loaderVersion: '0.21.0' }), 'sig', host);
+  assert.match(outcome.pack.problem, /0\.21\.0/);
+  assert.deepEqual(await mods(game()), ['a.jar']);
+  assert.equal(outcome.pack.loaderVersion, '0.20.1');
+});
+
+test('an unexpected folder stops the update before anything is touched, and the next try finishes', async t => {
+  const { host, want, install, game } = await setup(t);
+  const pack = await install({ 'mods/a.jar': 'a', 'mods/z.jar': 'z' });
+  const wanted = await want({ 'mods/a.jar': 'a2', 'mods/z.jar': 'z2' });
+  await mkdir(path.join(game(), 'mods/late.jar'), { recursive: true });
+  const blocked = { ...wanted, files: [...wanted.files, ...(await want({ 'mods/late.jar': 'l' })).files] };
+  await assert.rejects(syncLauncherPack(pack, blocked, 'sig', host), /unexpected launcher path/);
+  await rm(path.join(game(), 'mods/late.jar'), { recursive: true });
+  const done = await syncLauncherPack(pack, blocked, 'sig', host);
+  assert.equal(done.pack.problem, null);
+  assert.equal(await readFile(path.join(game(), 'mods/a.jar'), 'utf8'), 'a2');
+  assert.deepEqual(await mods(game()), ['a.jar', 'late.jar', 'z.jar']);
 });

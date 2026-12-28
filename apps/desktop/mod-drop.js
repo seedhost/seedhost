@@ -84,6 +84,7 @@
     const lid = setTimeout(() => target.node.classList.add('is-open'), delay + FLIGHT * .42);
     try { await path.finished; } catch { /* The window is closing. */ }
     clearInterval(trail); clearTimeout(lid); node.remove();
+    if (layer !== host) return; // Another world is open now.
     target.incoming--; flying--;
     target.count.textContent = String(++target.shown); target.count.classList.add('has-landed');
     if (!target.incoming) target.node.classList.remove('is-open');
@@ -99,11 +100,13 @@
 
   /** added: { server: [names], client: [names] } from the app's own read-back; totals: how many each side has now.
    *  from: the element the mod came from (may be gone or off screen). */
-  async function play({ title, picture = null, from = null, added, totals }) {
+  async function play({ world = null, title, picture = null, from = null, added, totals }) {
     const used = Object.keys(SIDES).filter(side => added[side]?.length);
     if (!used.length || document.hidden) return false;
     const before = Object.fromEntries(Object.keys(SIDES).map(side => [side, Math.max(0, totals[side] - (added[side]?.length ?? 0))]));
-    open(before);
+    if (layer && layer.dataset.world !== String(world)) { layer.remove(); layer = tray = sides = null; flying = 0; }
+    open(before); layer.dataset.world = String(world);
+    const mine = layer;
     const extra = names => names.length > 1 ? `${title} +${names.length - 1}` : title;
     if (calm()) {
       for (const side of used) { const it = sides[side]; it.node.classList.add('is-target'); it.shown = totals[side]; it.count.textContent = String(totals[side]); it.count.classList.add('has-landed'); say(side, extra(added[side]), true); }
@@ -117,11 +120,11 @@
       const names = added[side], blocks = names.slice(0, MAX_BLOCKS), lean = used.length > 1 ? (side === 'server' ? -1 : 1) : 0;
       // The mod itself leads; anything it brought along follows it in.
       await Promise.all(blocks.map((name, i) => fly(i ? name : title, i ? null : picture, start, side, 120 + i * 130, lean)));
-      if (!sides) return;
+      if (layer !== mine) return;
       sides[side].shown = Math.max(sides[side].shown, totals[side]); sides[side].count.textContent = String(sides[side].shown);
       say(side, extra(names));
     }));
-    if (!flying) leaveSoon();
+    if (!flying && layer === mine) leaveSoon();
     return true;
   }
   window.seedModDrop = { play };

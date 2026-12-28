@@ -84,3 +84,15 @@ test('launcher address uses the hosting PC only for a group without a shared add
   entry.sharedGroupAddress = true; entry.state = 'running'; assert.equal(await lookup(entry.id), null);
   address = 'shared.example'; assert.equal(await lookup(entry.id), address);
 });
+
+test('renaming or clearing the name of a protected backup keeps it protected', async t => {
+  const { readBackupNotes, readOriginalBackupNotes, saveBackupNote } = await import('../dist/src/core/backup-notes.js');
+  const f = await setup(t), server = await f.server(), [first] = await f.app.listSnapshots(), profile = path.join(f.root, 'profile');
+  await saveBackupNote(profile, server.id, first.id, 'Played here without the group');
+  for (const name of ['My weekend', 'Second name', '']) {
+    await f.app.renameSnapshot(server.id, first.id, name);
+    assert.equal((await readBackupNotes(profile))[server.id]?.[first.id], name || undefined);
+    assert.equal((await readOriginalBackupNotes(profile))[server.id][first.id], 'Played here without the group');
+    assert.deepEqual(await f.app.resetBackups(f.app.activeServer()), [first.id], 'clean-up still leaves it');
+  }
+});

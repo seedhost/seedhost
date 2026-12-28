@@ -3766,7 +3766,6 @@
   /** `onResult` gets the answer at once, for work that is finished whether or not the world can be read again. */
   // Adding a mod plays its block into the chest of the side it really landed on, read back from the app. A new
   // version of a mod that was already there is not an arrival.
-  const MODS_ARRIVE = new Set(['installMod', 'addMods', 'setServerExtra']);
   const modSides = () => Object.fromEntries(['server', 'client'].map(side => [side, [...(state?.server?.mods?.[side] || [])]]));
   function showModsArrive(method, payload, before) {
     const now = modSides(), added = {}, key = mod => mod.source?.projectId || mod.name;
@@ -3781,7 +3780,7 @@
     const from = card?.querySelector('.mod-icon') ?? (method === 'addMods' ? $(`add-${payload?.kind}-mods`) : null);
     const title = method === 'installMod' ? modHits.find(hit => hit.projectId === payload?.projectId)?.title ?? installQueue[0]?.title ?? first
       : method === 'setServerExtra' ? (payload.extra === 'voice' ? 'Voice chat' : 'Far terrain') : first;
-    void window.seedModDrop?.play({ title, picture: card?.querySelector('.mod-icon img')?.src ?? null, from, added, totals: { server: now.server.length, client: now.client.length } })?.catch?.(() => undefined);
+    void window.seedModDrop?.play({ world: state?.server?.id, title, picture: card?.querySelector('.mod-icon img')?.src ?? null, from, added, totals: { server: now.server.length, client: now.client.length } })?.catch?.(() => undefined);
   }
 
   async function runAction(method, payload, onVerified, onFailure, onResult) {
@@ -3794,9 +3793,13 @@
     };
     const responding = method === 'respondIncomingHandoff' && payload?.id === state?.incomingHandoff?.id;
     if (!bridgeReady || pendingMethod || (state?.busy && !responding)) return false;
+    if (['startServer', 'startGroup', 'createSnapshot'].includes(method) && typeof window.seedDashboard?.flushProperties === 'function') {
+      if (await window.seedDashboard.flushProperties() === false) { showError('Your last settings change could not be saved. Check Settings, then try again.'); return false; }
+      if (!bridgeReady || pendingMethod || state?.busy) return false;
+    }
     const actionServerId = state?.server?.id;
     const notifyFailure = window.seedNotifications?.captureFailure();
-    const modsBefore = MODS_ARRIVE.has(method) ? modSides() : null;
+    const modsBefore = ['installMod', 'addMods', 'setServerExtra'].includes(method) ? modSides() : null;
     pendingMethod = method;
     // Every Start begins with an empty console (the app clears its copy too; files on disk are kept).
     if ((method === 'startServer' || method === 'startGroup') && actionServerId) window.seedDashboard?.clearLogs?.(actionServerId);

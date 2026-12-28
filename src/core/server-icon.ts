@@ -1,4 +1,4 @@
-import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DEFAULT_SERVER_ICON } from './default-server-icon.js';
@@ -62,6 +62,7 @@ export const isOwnServerIcon = (dataUrl: string | null): boolean => dataUrl !== 
 
 /** Give a new server the SeedHost logo. One that brings its own picture (whatever it is) keeps it. */
 export async function addDefaultServerIcon(serverDir: string): Promise<boolean> {
+  if ((await readdir(serverDir)).some(name => name.toLowerCase() === SERVER_ICON_FILE)) return false;
   return writeFile(path.join(serverDir, SERVER_ICON_FILE), DEFAULT_SERVER_ICON, { flag: 'wx' }).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; return false; });
 }
 

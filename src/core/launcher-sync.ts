@@ -103,16 +103,20 @@ async function locate(pack: SyncedPack, host: ReturnType<typeof launcherEnvironm
   return found;
 }
 
+/** Whether the instance this pack went into is still on this PC. */
+export const launcherPackThere = async (pack: SyncedPack, host = launcherEnvironment()): Promise<boolean> => (await locate(pack, host)).length > 0;
+
 /** Put a file in place whole: the game or launcher never sees half of it. */
-async function place(source: string, target: string): Promise<void> {
+async function place(source: string, target: string, hash: string): Promise<void> {
   await mkdir(path.dirname(target), { recursive: true });
   const temp = `${target}.${randomUUID().slice(0, 8)}.seedhost-tmp`;
-  try { await copyFile(source, temp); await rename(temp, target); } finally { await rm(temp, { force: true }).catch(() => undefined); }
+  try { await copyFile(source, temp); if (await fileHash(temp) !== hash) throw new Error('The world’s mods changed while its launcher pack was being updated.'); await rename(temp, target); } finally { await rm(temp, { force: true }).catch(() => undefined); }
 }
 
 async function syncFolder(folder: string, pack: SyncedPack, wanted: Map<string, { path: string; hash: string }>) {
   let changed = 0;
   const owned = { ...pack.files }, busy: string[] = [];
+  let failure: string | null = null;
   const attempt = async (name: string, run: () => Promise<void>) => {
     try { await run(); changed++; }
     catch (error) { if (['EBUSY', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) busy.push(name); else throw error; }
@@ -121,6 +125,8 @@ async function syncFolder(folder: string, pack: SyncedPack, wanted: Map<string, 
     if (!safeName(name)) throw new Error('Invalid managed file name.');
     await checkedPath(folder, name);
   }
+  // Whatever was finished before an error is remembered, or the next try would take it for the player's own change.
+  try {
   for (const [name, { path: source, hash }] of wanted) {
     const before = pack.files[name];
     if (before === hash) continue;
@@ -133,7 +139,7 @@ async function syncFolder(folder: string, pack: SyncedPack, wanted: Map<string, 
     }
     // A file not previously delivered by this pack stays the player's, even if its bytes match.
     if (there !== (before ?? null)) continue;
-    await attempt(name, async () => { await place(source, target); owned[name] = hash; });
+    await attempt(name, async () => { await place(source, target, hash); owned[name] = hash; });
   }
   if (!busy.length) for (const [name, hash] of Object.entries(pack.files)) {
     if (wanted.has(name)) continue;
@@ -142,7 +148,8 @@ async function syncFolder(folder: string, pack: SyncedPack, wanted: Map<string, 
     else if (name.startsWith('mods/') && await fileHash(await checkedPath(folder, name + '.disabled')) === hash) await attempt(name, () => rm(target + '.disabled'));
     if (!busy.includes(name)) delete owned[name];
   }
-  return { changed, busy, owned };
+  } catch (error) { failure = String((error as Error)?.message ?? error).slice(0, 200); }
+  return { changed, busy, owned, failure };
 }
 
 export interface SyncOutcome { pack: SyncedPack; changed: boolean }
@@ -157,12 +164,11 @@ export async function syncLauncherPack(pack: SyncedPack, want: WantedPack, signa
   const versionChanged = pack.gameVersion !== want.gameVersion || pack.loader !== want.loader || pack.loaderVersion !== want.loaderVersion;
   if (versionChanged) {
     const updated = pack.launcher === 'prism' && (await Promise.all(folders.map((folder) => updatePrismVersion(path.dirname(folder), want)))).every(Boolean);
-    // Mods for the new version would only stop the old version of the game from starting.
-    if (!updated && (pack.gameVersion !== want.gameVersion || pack.loader !== want.loader)) {
-      const problem = `The world now uses Minecraft ${want.gameVersion}. Add the pack to ${LAUNCHER_NAMES[pack.launcher]} again.`;
+    // Mods for another version, or for a newer loader, could stop the instance from starting.
+    if (!updated) {
+      const problem = `The world now uses ${pack.gameVersion !== want.gameVersion ? `Minecraft ${want.gameVersion}` : `another mod loader version (${want.loaderVersion})`}. Add the pack to ${LAUNCHER_NAMES[pack.launcher]} again.`;
       return { pack: { ...pack, found: true, signature, problem }, changed: pack.problem !== problem };
     }
-    // Only the loader's build differs: the instance keeps its own and works.
   }
   const wanted = new Map<string, { path: string; hash: string }>();
   for (const file of want.files) {
@@ -174,20 +180,26 @@ export async function syncLauncherPack(pack: SyncedPack, want: WantedPack, signa
   let owned = pack.files;
   let changed = versionChanged && pack.launcher === 'prism';
   const busy = new Set<string>();
+  let failure: string | null = null;
   for (const folder of folders) {
     const result = await syncFolder(folder, pack, wanted);
     owned = result.owned;
     changed ||= result.changed > 0;
     result.busy.forEach((name) => busy.add(name));
-    if (want.address && (want.address !== pack.address || want.serverName !== pack.serverName)) {
+    failure ??= result.failure;
+    try {
+    if (!failure && want.address && (want.address !== pack.address || want.serverName !== pack.serverName)) {
       const file = await checkedPath(folder, 'servers.dat');
       if (((await lstat(file).catch(() => null))?.size ?? 0) > 8 * 1024 * 1024) throw new Error('The server list is too large.');
       const bytes = await readFile(file).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
       let next: Buffer | null = null;
-      try { next = withServer(bytes, { name: want.serverName, address: want.address, oldName: pack.serverName, oldAddress: pack.address }); } catch { /* A list that can't be read stays as it is. */ }
+      try { next = withServer(bytes, { name: want.serverName, address: want.address, oldName: pack.serverName, oldAddress: pack.address }); } catch { failure = 'The game’s server list can’t be read, so its address was not updated.'; }
       if (next) { const temp = `${file}.${randomUUID().slice(0, 8)}.seedhost-tmp`; try { await writeFile(temp, next); await rename(temp, file); changed = true; } finally { await rm(temp, { force: true }).catch(() => undefined); } }
     }
+    } catch (error) { failure = String((error as Error)?.message ?? error).slice(0, 200); }
   }
+  if (failure) return { pack: { ...pack, found: true, files: owned, signature: null, problem: failure,
+    ...(versionChanged ? { gameVersion: want.gameVersion, loader: want.loader, loaderVersion: want.loaderVersion } : {}) }, changed: changed || pack.problem !== failure };
   if (busy.size) {
     // The game is open and holds its mods: remember only what is really there, and try again later.
     const files = owned;

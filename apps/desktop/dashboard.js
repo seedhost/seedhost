@@ -669,6 +669,16 @@
       }
     }
   }
+  /** Start and the like use the settings on screen: save what is still waiting first. False when it could not be saved. */
+  async function flushProperties() {
+    for (let turn = 0; turn < 400 && (propertiesSaving || propertiesDirty.size); turn++) {
+      if (propertiesSaving) { await new Promise(done => setT(done, 25)); continue; }
+      if (blocked || !stoppedShared() || !dashboard || dashboard.settingsError || [...propertiesDirty].some(field => validatePropertyField(field))) return true;
+      await savePropertiesNow();
+      if (propertiesStatusTone === 'error') return false;
+    }
+    return true;
+  }
   function schedulePropertiesAutosave(immediate = false) {
     clearT(propertiesSaveTimer); propertiesSaveTimer = null;
     if (propertiesSaving) { propertiesSaveQueued = true; return; }
@@ -2247,11 +2257,13 @@
     const id = selectedId(); if (!id || !hooks || blocked || (dashboardInFlight && !force)) return false;
     const finishLoading = force ? window.seedLoading?.begin('Refreshing performance and server details…') : null;
     const token = ++dashboardRequest; dashboardInFlight = true; requestedAt = Date.now(); dashboardStatus.textContent = 'Loading server data…'; dashboardStatus.classList.remove('is-error');
-    const stateLogs = JSON.stringify(state?.logs || []);
+    const stateLogs = JSON.stringify(state?.logs || []), savedBefore = propertiesSaving ? {} : { ...propertiesSaved };
     try {
       const next = await window.seedhost.call('getServerDashboard', { id });
       if (token !== dashboardRequest || selectedId() !== id) return false;
       if (!next || next.serverId !== id) throw new Error('The response belongs to a different server. Refresh to try again.');
+      // This read began after those saves, so it is the newer truth.
+      for (const [field, value] of Object.entries(savedBefore)) if (propertiesSaved[field] === value) delete propertiesSaved[field];
       dashboard = next; dashboardId = id; dashboardStateLogs = stateLogs; renderDashboard(); dashboardStatus.textContent = 'Updated from this server'; return true;
     } catch (error) {
       if (token === dashboardRequest && selectedId() === id) { dashboard = null; renderDashboard(); dashboardStatus.textContent = `Couldn’t load server data: ${reason(error)}. Trying again…`; dashboardStatus.classList.add('is-error'); }
@@ -2796,5 +2808,5 @@
   }
   document.addEventListener?.('visibilitychange', () => syncRemoteConsole(document.visibilityState === 'visible'));
   window.addEventListener?.('seedhost-hosting-changed', () => syncRemoteConsole(true));
-  window.seedDashboard = Object.freeze({ bind, update, refresh: () => refreshDashboard(true), renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
+  window.seedDashboard = Object.freeze({ flushProperties, bind, update, refresh: () => refreshDashboard(true), renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
 })();

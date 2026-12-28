@@ -52,7 +52,7 @@
     seed(scene);
   }
   function lightOf(id, open) {
-    if (open) { const phase = document.querySelector('.server-workspace-header')?.dataset.phase; if (phase === 'starting') return 'dawn'; if (phase === 'stopping') return 'dusk'; if (phase === 'running') return 'day'; }
+    if (open) { const phase = document.querySelector('.server-workspace-header')?.dataset.phase; if (phase === 'starting') return 'dawn'; if (phase === 'stopping') return 'dusk'; }
     const led = document.querySelector(`.rail-server[data-server-id="${CSS.escape(id)}"] .led`)?.classList;
     return led?.contains('is-on') || card(id)?.classList.contains('is-hosted-elsewhere') ? 'day' : led?.contains('is-busy') ? 'dawn' : 'night';
   }

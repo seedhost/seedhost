@@ -466,3 +466,4 @@ body.sidebar-collapsed .sidebar .command-open { width:38px; min-width:38px; padd
 
 /* The queue shares the line with the result count, so starting an install never moves the cards. */
 #install-queue:not([hidden]) { float:right; display:flex; align-items:center; gap:10px; height:0; margin:10px 0 -10px; font-weight:600; color:var(--accent-text); }
+body.sidebar-collapsed #worlds-menu :is(.rail-server-name, .rail-empty) { position:static; width:auto; height:auto; clip-path:none; }

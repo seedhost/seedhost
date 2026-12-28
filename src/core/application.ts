@@ -68,7 +68,7 @@ import { friendName, fingerprintOK } from './relay-friends-store.js';
 import { initializeOnboardingScope, readOnboarding, saveOnboarding, validateOnboarding, onboardingChecks, type SetupConfiguration } from './onboarding.js';
 import { DEFAULT_SERVER_ICON } from './default-server-icon.js';
 import { addDefaultServerIcon, isOwnServerIcon, readServerIcon, readServerIconDataUrl, validateServerIcon, writeServerIcon } from './server-icon.js';
-import { PACK_MARKER, fileHash, markerData, readLauncherPacks, syncLauncherPack, writeLauncherPacks, type SyncedPack, type WantedPack } from './launcher-sync.js';
+import { PACK_MARKER, fileHash, markerData, readLauncherPacks, syncLauncherPack, launcherPackThere, writeLauncherPacks, type SyncedPack, type WantedPack } from './launcher-sync.js';
 import { withServer } from './server-list-file.js';
 import { renameRetryingWindowsLock } from './atomic-fs.js';
 import { LIVE_BACKUP_INTERVAL_MS, excludeWhileRunning, liveBackupsToKeep, readLiveBackups, whileSavingIsPaused, writeLiveBackups, type LiveBackups } from './live-backup.js';
@@ -87,7 +87,7 @@ import { GeyserDownloads, bedrockSupport, chooseBedrockPort, preferredBedrockPor
 import { STUCK_HOST_TIMEOUT_MS } from './relay.js';
 import { freemem, hostname, totalmem } from 'node:os';
 import { adviseMemory, type MemoryAdvice } from './memory-advice.js';
-import { deleteBackupNotesForServer, readBackupNotes, saveBackupNote } from './backup-notes.js';
+import { deleteBackupNotesForServer, readBackupNotes, readOriginalBackupNotes, saveBackupNote } from './backup-notes.js';
 import { listManagedFiles, readManagedText, writeManagedText, resolveServerPath } from './server-files.js';
 import { assertServerFileTransactionsComplete } from './server-file-recovery.js';
 import { PATH_TOO_LONG, SERVER_BACKUPS_FOLDER, SERVER_LOCATION_FOLDER, STORE_LONGEST_RELATIVE, ServerLocationError, checkServerLocation, chosenFolderOf, claimServerContainer, ownsContainer, chosenStoreFolderOf, clearMoveJournal, copyServerFolder, copyServerStore, defaultServerContainer, formatBytes, freeBytesAt, isDedicatedStoreDir, isServerFolderName, isStoreFolderName, newStoreFolderId, pathTooLong, readLastLocation, readMoveJournal, removeMovedFromSharedStore, samePath, scanServerFolder, scanServerStore, serverContainerFor, sharedDefaultStore, storeContainerFor, tidyEmptyContainer, tidyEmptyStoreContainer, within, writeLastLocation, writeMoveJournal } from './server-location.js';
@@ -2615,7 +2615,7 @@ export class SeedHostApplication {
 
   /** The newest backup made before a world reset, and of a session played apart from the group: the only copies, so clean-up never takes them. */
   private async resetBackups(server: SavedServer): Promise<string[]> {
-    const notes = (await readBackupNotes(this.root).catch(() => ({} as Awaited<ReturnType<typeof readBackupNotes>>)))[server.id] ?? {};
+    const notes = (await readOriginalBackupNotes(this.root).catch(() => ({} as Awaited<ReturnType<typeof readBackupNotes>>)))[server.id] ?? {};
     const newest = new Map<string, { id: string; at: number }>();
     for (const [id, note] of Object.entries(notes)) {
       const kind = note === APART_BACKUP ? 'apart' : note === RESET_BACKUP || /^Before (?:map|full) Rust wipe$/.test(note) ? 'reset' : null;
@@ -3126,8 +3126,10 @@ export class SeedHostApplication {
     return this.operation('renameSnapshot', async () => {
       const rows = await this.listSnapshots();
       if (!rows.some(row => row.id === snapshotId)) throw new Error('That backup is no longer there. Refresh and try again.');
-      const note = name.trim();
-      await saveBackupNote(this.root, server.id, snapshotId, note, rows.map(row => row.id));
+      const note = name.trim(), notes = (await readBackupNotes(this.root))[server.id] ?? {}, existing = [snapshotId];
+      for (const known of Object.keys(notes)) if (known !== snapshotId && await this.hasBackup(server, known)) existing.push(known);
+      const original = notes[snapshotId], automatic = original && (original === APART_BACKUP || original === RESET_BACKUP || /^Before (?:map|full) Rust wipe$/.test(original));
+      await saveBackupNote(this.root, server.id, snapshotId, note, existing, automatic ? original : undefined);
       return { id: snapshotId, note: note || null };
     });
   }
@@ -7562,10 +7564,13 @@ export class SeedHostApplication {
       const client = this.options.modrinth ?? new ModrinthClient();
       const pack = await clientPackContents(server.serverDir, client);
       if (!pack.loader || !pack.loaderVersion) throw new Error('This world has no mod loader, so players join with their normal game.');
-      const files = [...pack.mods.filter((mod) => mod.clientSide !== 'unsupported').map((mod) => ({ name: `mods/${mod.name}`, path: mod.filePath })), ...pack.files];
+      const files = [...pack.mods.filter((mod) => mod.clientSide !== 'unsupported').map((mod) => ({ name: `mods/${mod.name}`, path: mod.filePath })), ...pack.files.filter(file => file.name.toLowerCase() !== 'servers.dat')];
+      const supplied = pack.files.find(file => file.name.toLowerCase() === 'servers.dat');
       // The marker lets SeedHost find this instance again and keep it up to date; the world is already in its server list.
       const id = randomUUID(), address = await this.playerAddress(server.id), extra: Array<{ name: string; data: Buffer }> = [{ name: PACK_MARKER, data: markerData(id) }];
-      const list = address && !files.some(file => file.name.toLowerCase() === 'servers.dat') ? withServer(null, { name: server.name, address }) : null;
+      const own = supplied ? await readFile(supplied.path) : null;
+      let list: Buffer | null = own;
+      if (address) try { list = withServer(own, { name: server.name, address }); } catch { /* A supplied list that can’t be read goes along as it is. */ }
       if (list) extra.push({ name: 'servers.dat', data: list });
       const delivered: Record<string, string> = {};
       for (const file of files) { const hash = await fileHash(file.path); if (hash) delivered[file.name] = hash; }
@@ -7639,7 +7644,7 @@ export class SeedHostApplication {
     const replace = (next: SyncedPack | null) => { this.launcherPacks = this.launcherPacks.flatMap(entry => entry.id !== pack.id ? [entry] : next ? [next] : []); };
     try {
       const address = await this.playerAddress(server.id) ?? pack.address, signature = await this.packSignature(server, address);
-      if (pack.signature === signature && pack.found) return;
+      if (pack.signature === signature && pack.found && await launcherPackThere(pack, launcherEnvironment(this.options.launcherHost))) return;
       await assertModInstallComplete(server.serverDir);
       const wanted = await this.wantedPack(server, address);
       if (this.busy || this.closing || !this.launcherPacks.includes(pack) || await this.packSignature(server, address) !== signature) return;
