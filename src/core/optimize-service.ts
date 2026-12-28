@@ -4,7 +4,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os';
@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { ServerProcess } from './launcher.js';
 import { withLaunchGuards } from './launch-guards.js';
 import { ServerMetrics } from './server-metrics.js';
+import { ordinaryDirectory } from './mods.js';
 import { loadManifest } from './snapshots.js';
 import { compareGameVersions } from './server-upgrade.js';
 import { readPropertyValues } from './server-properties.js';
@@ -167,6 +168,29 @@ async function sha256File(file: string): Promise<string | null> {
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
 }
 
+/**
+ * Put a shader pack and the settings that select it into the client pack's files: all of it, or nothing, because a pack
+ * that is there without its settings looks finished. Settings the player already has stay as they are.
+ */
+export async function addShaderFiles(folder: string, source: string, filename: string, settings: ReadonlyArray<{ name: string; text: string }>): Promise<void> {
+  for (const sub of ['', 'shaderpacks', 'config']) await ordinaryDirectory(path.join(folder, sub), true);
+  const added: string[] = [];
+  const add = async (rel: string, write: (target: string) => Promise<void>) => {
+    const target = path.join(folder, ...rel.split('/'));
+    if (await lstat(target).then(() => true, () => false)) return false;
+    added.push(target);
+    await write(target);
+    return true;
+  };
+  try {
+    for (const setting of settings) await add(setting.name, target => writeFile(target, setting.text, { encoding: 'utf8', flag: 'wx' }));
+    if (!await add(`shaderpacks/${filename}`, target => copyFile(source, target, constants.COPYFILE_EXCL))) throw new Error(`${filename} is already in the client pack.`);
+  } catch (error) {
+    for (const target of added) await rm(target, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 export const UNDO_DIR = '.seedhost-optimize';
 export interface WorldUndoFile { path: string; existed: boolean; afterHash: string | null }
 export interface WorldUndoRecord {
@@ -189,6 +213,8 @@ export interface WorldUndoRecord {
 /** Raised when Optimize learns something that already optimized worlds should be offered too. */
 export const OPTIMIZE_LEVEL = 2;
 
+/** Files Undo can take back value by value, so an edit made by hand in between is kept. */
+const BY_VALUE = new Set(['server.properties', 'seedhost-mods.json']);
 const safeRel = (rel: string) => typeof rel === 'string' && rel.length > 0 && rel.length < 1024 && !rel.split('/').some(part => !part || part === '.' || part === '..') && !/[\\:\u0000]/.test(rel);
 
 /**
@@ -212,17 +238,18 @@ export async function writeWorldUndo(serverDir: string, storeDir: string, backup
   for (const rel of new Set([...changed, ...again.keys()])) {
     if (!safeRel(rel)) throw new Error('Unsafe path in Optimize’s change list');
     const previous = inBackup.get(rel), first = again.get(rel);
-    // Untouched since the first Optimize: its original bytes are the ones to go back to.
-    if (first && (previous?.hash ?? null) === first.afterHash) {
+    const untouched = first && (previous?.hash ?? null) === first.afterHash;
+    // The first Optimize's original stays the one to go back to, unless this Optimize changed a file that was edited by
+    // hand since. Undo can take its own values back out of an edited BY_VALUE file: no hash sends it down that path.
+    if (first && (untouched || BY_VALUE.has(rel) || !changed.includes(rel))) {
       if (first.existed) {
         const target = path.join(dir, 'before', ...rel.split('/'));
         await mkdir(path.dirname(target), { recursive: true });
         await copyFile(path.join(kept, 'before', ...rel.split('/')), target);
       }
-      files.push({ path: rel, existed: first.existed, afterHash: await sha256File(path.join(serverDir, ...rel.split('/'))) });
+      files.push({ path: rel, existed: first.existed, afterHash: untouched ? await sha256File(path.join(serverDir, ...rel.split('/'))) : BY_VALUE.has(rel) ? null : first.afterHash });
       continue;
     }
-    if (!changed.includes(rel)) continue; // Changed by hand since, and not by this Optimize: it stays the person's.
     if (previous) {
       const target = path.join(dir, 'before', ...rel.split('/'));
       await mkdir(path.dirname(target), { recursive: true });

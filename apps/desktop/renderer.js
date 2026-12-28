@@ -296,10 +296,12 @@
 
   function showError(message, kind = 'action') {
     // A failed background state read ('state') is shown but never sounded; the same message re-shown is one event.
-    const repeated = !$('error-banner').hidden && $('error-text').textContent === message;
+    const repeated = !$('error-banner').hidden && !('notice' in $('error-banner').dataset) && $('error-text').textContent === message;
     errorKind = kind;
     $('error-text').textContent = message;
     $('error-banner').hidden = false;
+    // Something the person did failed again: show it again, even if the same message already had its time.
+    if (kind !== 'state' && !repeated) window.seedNoticeTimers?.reopen('error-banner');
     if ($('setup-dialog').open) { $('setup-error').textContent = message; $('setup-error').hidden = false; }
     if (kind !== 'state' && !repeated) window.seedSounds?.action('errorShown');
     window.seedModSafety?.render(state, typeof modUndoReady === 'function' ? !modUndoReady() : isBusy());
@@ -3677,7 +3679,8 @@
       : '';
   }
 
-  async function runAction(method, payload, onVerified, onFailure) {
+  /** `onResult` gets the answer at once, for work that is finished whether or not the world can be read again. */
+  async function runAction(method, payload, onVerified, onFailure, onResult) {
     const actionToasts = {
       startServer: 'Server started', stopServer: 'Server stopped and saved', createSnapshot: 'Backup saved',
       restoreSnapshot: 'Backup restored', saveProfile: 'Launch settings saved', saveSettings: 'Preferences saved',
@@ -3697,6 +3700,7 @@
     render();
     try {
       const result = await window.seedhost.call(method, payload);
+      if (result !== null) onResult?.(result);
       // A polling read begun before the mutation must finish before the read-back.
       if (refreshInFlight) await refreshInFlight;
       const verified = await refresh();

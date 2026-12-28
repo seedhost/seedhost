@@ -38,9 +38,65 @@ for (const [size, theme] of [[[960, 660], 'dark'], [[1280, 820], 'light']]) test
   assert.ok(calls.some(c => c.method === 'exportClientMrpack'));
 });
 
+/** Banners run 15 times faster. */
+const quick = page => page.addInitScript(() => { new MutationObserver((_, obs) => { if (document.documentElement) { document.documentElement.dataset.noticeSpeed = '15'; obs.disconnect(); } }).observe(document, { childList: true }); });
+const gone = (page, id) => page.waitForFunction(id => document.getElementById(id).dataset.notice === 'done', id);
+/** Fill a banner in the way renderer.js does. */
+const show = (page, id, textId, text) => page.evaluate(([id, textId, text]) => { document.getElementById(textId).textContent = text; document.getElementById(id).hidden = false; }, [id, textId, text]);
+
+/** A real failed action: copying with the clipboard blocked. */
+const failCopy = page => page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('blocked'); } } }); const b = document.getElementById('copy-fingerprint'); b.disabled = false; b.click(); });
+
+test('An error that left makes room for the update; an update nobody could see is still there afterwards', async t => {
+  const { qa, page } = await setup(t, [1000, 700], 'dark');
+  await quick(page); await qa.reset();
+  const update = page.locator('#update-banner');
+  await show(page, 'update-banner', 'update-banner-title', 'SeedHost 9.9.9 is available'); await update.waitFor(); await failCopy(page);
+  await page.locator('#error-banner').waitFor(); await update.waitFor({ state: 'hidden', timeout: 700 });
+  await gone(page, 'error-banner'); await update.waitFor();
+  await page.evaluate(() => { document.getElementById('update-banner').hidden = true; });
+  await page.evaluate(() => { document.getElementById('incoming-handoff').hidden = false; });
+  await show(page, 'update-banner', 'update-banner-title', 'SeedHost 9.9.9 is available');
+  await page.waitForTimeout(1300); // Longer than its reading time.
+  await page.evaluate(() => { document.getElementById('incoming-handoff').hidden = true; });
+  await update.waitFor(); await gone(page, 'update-banner');
+});
+
+test('Signed out too, a missed error is in the bell, and the same failure again shows again', async t => {
+  const { qa, page } = await setup(t, [1000, 700], 'dark');
+  await quick(page); await qa.reset();
+  await failCopy(page); await page.locator('#error-banner').waitFor(); await gone(page, 'error-banner');
+  assert.match(await page.locator('#notifications-list').textContent(), /Copy failed: blocked/);
+  await failCopy(page); await page.locator('#error-banner').waitFor({ timeout: 700 });
+});
+
+test('A missed address warning is in the bell, and opening it there brings the banner back', async t => {
+  const { qa, page } = await setup(t, [1000, 700], 'dark');
+  await quick(page); await qa.reset(f => { f.accountStatus = { configured: true, signedIn: true, online: true, username: 'pugsy' }; f.state.addressHealth = { deleted: [{ serverId: 'alpha', name: 'Mossy Hollow', kind: 'own', what: 'tunnel' }], offers: [] }; });
+  await page.waitForFunction(() => document.querySelector('#account-heading').textContent === '@pugsy');
+  await gone(page, 'address-health-banner');
+  const entry = page.locator('#notifications-list button', { hasText: 'was deleted on playit.gg' });
+  assert.equal(await entry.count(), 1);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('seedhost-notification-open', { detail: { destination: 'server', serverId: 'alpha' } })));
+  assert.equal(await page.evaluate(() => 'notice' in document.getElementById('address-health-banner').dataset), false);
+});
+
+test('The launcher result shows even when reading the world again fails', async t => {
+  const { qa, page } = await setup(t, [1000, 700], 'dark');
+  await qa.reset(f => {
+    f.serverMap.alpha.mods = f.state.server.mods = { server: [], client: [{ name: 'sodium.jar', size: 1250000 }] };
+    f.responses = { listLaunchers: { value: [{ id: 'curseforge', name: 'CurseForge', installed: true, reason: null }] }, addPackToLauncher: { value: { launcher: 'curseforge', launcherName: 'CurseForge', instance: 'Mossy Hollow (SeedHost)', state: 'pick', opened: true, file: 'C:/Downloads/pack.zip' } } };
+  });
+  await qa.open(); await qa.tab('mods-tab'); await page.click('#installed-mods-toggle'); await page.click('#add-to-launcher');
+  await page.waitForSelector('#launcher-list button');
+  await page.evaluate(() => { const f = window.dashboardFixture.read(); f.responses.getState = { error: 'read failed' }; window.dashboardFixture.set(f); });
+  await page.click('[data-launcher=curseforge]'); await page.waitForSelector('#launcher-done');
+  assert.match(await page.innerText('#launcher-done'), /pack\.zip/);
+});
+
 test('Timers survive polling and hovering; expired requests stay unread and do not return', async t => {
   const { qa, page } = await setup(t, [1000, 700], 'dark');
-  await page.addInitScript(() => { new MutationObserver((_, obs) => { if (document.documentElement) { document.documentElement.dataset.noticeSpeed = '15'; obs.disconnect(); } }).observe(document, { childList: true }); });
+  await quick(page);
   await qa.reset(f => { f.accountStatus = { configured: true, signedIn: true, online: true, username: 'pugsy' }; });
   await page.waitForFunction(() => document.querySelector('#account-heading').textContent === '@pugsy');
   await page.evaluate(() => window.seedNotifications.crash('alpha', { category: 'memory', headline: 'Mossy Hollow needs memory' }));

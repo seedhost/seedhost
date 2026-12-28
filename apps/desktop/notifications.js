@@ -14,7 +14,7 @@
   const OWN_PANEL=['keep-online-request','handoff-request'];
   // Ids that polling re-reports while the thing is still waiting: remembered so clearing the list never re-announces.
   const POLLED=/^(friend|hosting|keep-online|handoff|group-host):/;
-  let scope=null, history=[], seen=[], serverStates=new Map(), serverNames=new Map(), accountGeneration=0, requestsPrimed=false;
+  let scope=null, history=[], seen=[], serverStates=new Map(), serverNames=new Map(), accountGeneration=0, requestsPrimed=false, missedCount=0;
   const text=v=>typeof v==='string'&&v.length>0&&v.length<=160;
   const username=v=>typeof v==='string'&&/^[a-z0-9_]{3,24}$/.test(v);
   const key=()=>`seedhost.notifications.v1:${scope}`;
@@ -148,8 +148,14 @@
   }
   // The banner had its time: everything it stood for ("+2 more" too) stays unread in the bell, without coming back.
   function bannerShown(){for(const n of history)if(active(n)&&!OWN_PANEL.includes(n.kind))n.shown=true;save();render();}
-  // An error banner that left by itself can still be read in the bell list.
-  function missed(message){const line=typeof message==='string'?message.replace(/\s+/g,' ').trim():'';if(line)add({id:`missed:${Date.now()}`,kind:'info',title:line.length>160?line.slice(0,159)+'…':line,destination:'home'},{sound:false});}
+  // A banner that left by itself can still be read in the bell list. Signed out there is no saved history, so it stays
+  // there until the app closes.
+  function missed(message,serverId){
+    const line=typeof message==='string'?message.replace(/\s+/g,' ').trim():'';if(!line)return;
+    const about=text(serverId)?{destination:'server',serverId}:{destination:'home'};
+    history=[{id:`missed:${Date.now()}:${++missedCount}`,kind:'info',level:levelOf('info'),title:line.length>160?line.slice(0,159)+'…':line,read:false,resolved:false,at:Date.now(),...about},...history].slice(0,MAX);
+    save();render();
+  }
   let bannerFor=null;
   function renderBanner(live){
     const banner=$('notify-banner');if(!banner)return;

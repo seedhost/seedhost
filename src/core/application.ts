@@ -95,7 +95,7 @@ import { announcement, welcome, idleSince, countdown, computeNextScheduleRun, cr
 import { worldPreset, applyGenerator, newServerProperties, propertiesForVersion, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
 import { CLIENT_MODS, COMFORTABLE_MSPT, DISTANCE_KEYS, SHADER_PACK, shaderSettingsFiles, zgcHeap, LIBRARY_MOD_IDS, PERFORMANCE_MODS, applyJvmPlan, applyPaperChanges, describeHardware, hardwareTier, javaOptionsCollector, optimizedJvmFlags, planMemory, planPaperConfig, planPerformanceMods, planProperties, summarizeBenchmark, PAPER_CONFIG_FILES, type BenchmarkReading, type JavaCollector, type MemoryPlan, type OptimizeHardware, type PaperChange, type PlannedMod, type PropertyChange } from './server-optimize.js';
 import { addPackToLauncher, launcherEnvironment, listLaunchers, type LauncherEnvironment, type LauncherId } from './launchers.js';
-import { clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, UNDO_DIR } from './optimize-service.js';
+import { addShaderFiles, clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, UNDO_DIR } from './optimize-service.js';
 import { readServerMods } from './mod-preflight.js';
 import {
   CRASH_RESTART_WINDOW_MS, DEFAULT_BACKUP_RETENTION, MAX_AUTOMATIC_PINS, MAX_BACKUP_RETENTION, MAX_CRASH_RESTARTS_WINDOW, MAX_PINNED_BACKUPS, defaultHostingPrefs, defaultServerHostingPrefs, readHostingPrefs, validateServerHostingPrefsPatch, writeHostingPrefs,
@@ -5010,17 +5010,10 @@ export class SeedHostApplication {
             await mkdir(downloads, { recursive: true });
             const staging = await mkdtemp(path.join(downloads, 'shader-'));
             try {
-              const folder = path.join(server.serverDir, CLIENT_FILES_DIR), { file, mod } = plan.shader;
+              const { file, mod } = plan.shader;
               const downloaded = await client.download(file, staging);
               touched = true;
-              await ordinaryDirectory(folder, true);
-              await ordinaryDirectory(path.join(folder, 'shaderpacks'), true);
-              await ordinaryDirectory(path.join(folder, 'config'), true);
-              await copyFile(downloaded, path.join(folder, 'shaderpacks', file.filename), constants.COPYFILE_EXCL);
-              for (const setting of shaderSettingsFiles(file.filename, mod)) {
-                const target = path.join(folder, ...setting.name.split('/'));
-                await writeFile(target, setting.text, { encoding: 'utf8', flag: 'wx' }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
-              }
+              await addShaderFiles(path.join(server.serverDir, CLIENT_FILES_DIR), downloaded, file.filename, shaderSettingsFiles(file.filename, mod));
               applied.push(`Client pack: ${SHADER_PACK.title}`);
             } catch (error) { skipped.push({ title: SHADER_PACK.title, reason: String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 160) }); }
             finally { await rm(staging, { recursive: true, force: true }).catch(() => undefined); }
@@ -5028,28 +5021,31 @@ export class SeedHostApplication {
         }
         server.profile = validateLaunchProfile({ ...server.profile, args });
         await this.persist();
-        let settings = plan.properties;
-        if (plan.heldDistances.size) {
-          const quick = (reading: BenchmarkReading | null) => typeof reading?.mspt === 'number' && reading.mspt <= COMFORTABLE_MSPT;
-          let reading = before;
-          if (before && !quick(before)) { this.setBusy('optimizeServer: measuring without shorter distances'); reading = await this.measureOptimize(server, plan.gameVersion); }
-          if (!reading || quick(reading)) {
-            settings = plan.properties.filter(change => !plan.heldDistances.has(change.key));
-            for (const change of plan.properties) if (plan.heldDistances.has(change.key)) skipped.push({ title: change.title, reason: reading ? 'The server is fast enough at the current distances' : 'Kept the current distance because no measurement was available' });
-          }
-        }
         this.setBusy('optimizeServer: tuning settings');
-        if (settings.length) {
+        const setProperties = async (list: typeof plan.properties) => {
+          if (!list.length) return;
           touched = true;
           const file = path.join(server.serverDir, 'server.properties');
           const current = await readFile(file, 'utf8').catch(() => '');
-          await atomicReplace(file, patchOptimizationProperties(current, Object.fromEntries(settings.map(change => [change.key, change.to]))));
-          applied.push(...settings.map(change => change.title));
-        }
+          await atomicReplace(file, patchOptimizationProperties(current, Object.fromEntries(list.map(change => [change.key, change.to]))));
+          applied.push(...list.map(change => change.title));
+        };
+        let settings = plan.properties.filter(change => !plan.heldDistances.has(change.key));
+        await setProperties(settings);
         for (const file of new Set(plan.paper.map(change => change.file))) {
           touched = true;
           const full = path.join(server.serverDir, ...file.split('/'));
           await atomicReplace(full, applyPaperChanges(await readFile(full, 'utf8'), plan.paper.filter(change => change.file === file)));
+        }
+        // Players notice shorter distances, so they come last: only when a measurement with everything else in place says
+        // the server is still slow. No tick time (Minecraft before 1.20.3) is not a reason to shorten them.
+        const distances = plan.properties.filter(change => plan.heldDistances.has(change.key));
+        if (distances.length) {
+          const slow = (reading: BenchmarkReading | null) => typeof reading?.mspt === 'number' && reading.mspt > COMFORTABLE_MSPT;
+          let reading = before;
+          if (slow(before)) { this.setBusy('optimizeServer: measuring without shorter distances'); reading = await this.measureOptimize(server, plan.gameVersion); }
+          if (slow(reading)) { await setProperties(distances); settings = [...settings, ...distances]; }
+          else for (const change of distances) skipped.push({ title: change.title, reason: typeof reading?.mspt === 'number' ? 'The server is fast enough at the current distances' : 'Kept the current distance because no measurement was available' });
         }
         applied.push(...plan.paper.map(change => change.title));
         applied.push(...plan.changes.filter(change => change.scope === 'pc').map(change => change.title));

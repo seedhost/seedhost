@@ -230,7 +230,7 @@ dialog.sheet[open] { animation: seed-sheet-in var(--d-slow) var(--ease-out); }
 .notice:not(.update-banner) { color: var(--c-danger-text); background: color-mix(in srgb, var(--c-danger) 7%, var(--c-surface-1)); border-color: color-mix(in srgb, var(--c-danger) 35%, transparent); }
 .notice:not(.update-banner) .text-button { color: var(--c-danger-text); }
 .notice.notice-warning { color: var(--c-attention); background: color-mix(in srgb, var(--c-attention) 7%, var(--c-surface-1)); border-color: color-mix(in srgb, var(--c-attention) 40%, transparent); }
-.workspace:has(#error-banner:not([hidden])) #update-banner,
+.workspace:has(#error-banner:not([hidden], [data-notice])) #update-banner,
 .workspace:has(#incoming-handoff:not([hidden])) #update-banner { display: none; }
 
 /* ======================================================================== app shell */
