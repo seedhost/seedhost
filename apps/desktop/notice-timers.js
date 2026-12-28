@@ -1,7 +1,7 @@
 // In-app banners leave by themselves. Each one stays long enough to read (longer for more text and for one that asks a
 // question), waits while the pointer or keyboard is on it or the window is out of sight, and never comes back for the
 // same news. At most two show at once; the rest wait their turn. Nothing is lost: what still needs an answer keeps its
-// bell entry and badge, and an error that left unread is added to the bell.
+// bell entry and badge, and an error or address warning that left unread is added to the bell.
 'use strict';
 (() => {
   // Most urgent first. `asks`: has an answer button, so it stays longer. `text`: what makes it different news.
@@ -19,8 +19,14 @@
   const banners = BANNERS.map(rule => ({ ...rule, node: document.getElementById(rule.id), words: document.getElementById(rule.text), generation: 0, news: null, left: 0, since: 0, timer: null, expired: false })).filter(banner => banner.node && banner.words);
   // Downloading and restarting are progress, not news: that banner stays until it is done.
   const working = banner => banner.id === 'update-banner' && (banner.node.dataset.state === 'downloading' || /restarting/i.test(document.getElementById('update-banner-pill')?.textContent ?? ''));
-  const wanted = banner => !banner.node.hidden && !banner.expired;
+  // An error or an incoming hand-off takes the update's place (components.css); its time only runs once it can be seen.
+  const handoff = document.getElementById('incoming-handoff');
+  const covered = banner => banner.id === 'update-banner' && (handoff?.hidden === false || banners.some(other => other.id === 'error-banner' && !other.node.hidden && !other.expired));
+  const wanted = banner => !banner.node.hidden && !banner.expired && !covered(banner);
   const held = banner => banner.node.matches(':hover, :focus-within');
+
+  /** The world an address warning is about (renderer.js puts it first in the key). */
+  const addressServer = banner => (banner.node.dataset.noticeKey ?? '').split('|')[0];
 
   function stop(banner) {
     if (banner.timer === null) return;
@@ -36,6 +42,7 @@
       banner.node.classList.remove('is-leaving');
       if (banner.id === 'notify-banner') window.seedNotifications?.bannerShown?.();
       if (banner.id === 'error-banner') window.seedNotifications?.missed?.(banner.words.textContent);
+      if (banner.id === 'address-health-banner') window.seedNotifications?.missed?.(banner.words.textContent, addressServer(banner));
       arrange();
     };
     banner.leaving = true;
@@ -67,6 +74,17 @@
     banner.news = news; banner.expired = false; banner.leaving = false; banner.node.classList.remove('is-leaving');
     banner.left = readingTime(banner);
   }
+  /** Show a banner that had its time once more: the same thing failed again, or the person came back to it. */
+  function reopen(id) {
+    const banner = banners.find(item => item.id === id);
+    if (!banner || banner.node.hidden) return;
+    changed(banner, true); arrange();
+  }
+  window.addEventListener('seedhost-notification-open', event => {
+    const banner = banners.find(item => item.id === 'address-health-banner');
+    if (banner?.expired && event.detail?.serverId && event.detail.serverId === addressServer(banner)) reopen(banner.id);
+  });
+  if (handoff) new MutationObserver(arrange).observe(handoff, { attributes: true, attributeFilter: ['hidden'] });
   for (const banner of banners) {
     new MutationObserver(records => {
       // Hidden and shown again in one go (the same action failed twice) is news again.
@@ -80,4 +98,5 @@
   }
   document.addEventListener('visibilitychange', arrange);
   arrange();
+  window.seedNoticeTimers = Object.freeze({ reopen });
 })();

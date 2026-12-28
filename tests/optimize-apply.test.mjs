@@ -9,7 +9,7 @@ import { SeedHostApplication } from '../dist/src/core/application.js';
 import { ServerSetupClient } from '../dist/src/core/server-setup.js';
 import { validateCall } from '../dist/src/core/ipc-policy.js';
 import { PERFORMANCE_MODS, CLIENT_MODS, SHADER_PACK } from '../dist/src/core/server-optimize.js';
-import { runBenchmark } from '../dist/src/core/optimize-service.js';
+import { addShaderFiles, runBenchmark } from '../dist/src/core/optimize-service.js';
 import { fabricServerDir, fakeModrinth, jarBytes, loaderJar, modJar } from './fabric-fixtures.mjs';
 import { javaProbeFixture } from './java-probe-fixture.mjs';
 
@@ -366,6 +366,49 @@ test('redstone is opt-in, and even a slower server gets measured again before cu
   assert.notEqual(normal.signature, plan.signature);
   await app.optimizeServer(id, { fastRedstone: true, signature: plan.signature });
   assert.match(await readFile(path.join(await serverDir(), 'server.properties'), 'utf8'), /^view-distance=9$/m);
+});
+
+test('hand edits between two Optimize runs survive Undo, and everything both runs set still goes back', async t => {
+  const { app, id, serverDir } = await world(t);
+  const dir = await serverDir(), at = rel => path.join(dir, ...rel.split('/'));
+  const values = text => Object.fromEntries(text.split(/\r?\n/).filter(line => /^[a-z]/.test(line)).map(line => line.split(/=(.*)/s).slice(0, 2)));
+  const originalValues = values(await readFile(at('server.properties'), 'utf8')), originalMods = (await readdir(at('mods'))).sort();
+  const originalIndex = JSON.parse(await readFile(at('seedhost-mods.json'), 'utf8').catch(() => '{"mods":[]}')).mods.map(mod => mod.source.projectId).sort();
+  await app.optimizeServer(id);
+  assert.notDeepEqual(values(await readFile(at('server.properties'), 'utf8')), originalValues);
+  await writeFile(at('server.properties'), (await readFile(at('server.properties'), 'utf8')).replace(/^motd=.*\r?\n/m, '') + 'motd=Edited by hand\n');
+  const index = JSON.parse(await readFile(at('seedhost-mods.json'), 'utf8'));
+  await writeFile(at('seedhost-mods.json'), JSON.stringify({ ...index, mods: [...index.mods, { ...index.mods[0], name: 'mine.jar', source: { ...index.mods[0].source, projectId: 'MINEMINE' } }] }));
+  await writeFile(at('mods/mine.jar'), await readFile(at('mods/' + (await readdir(at('mods')))[0])));
+  await app.optimizeServer(id, { fastRedstone: true });
+  await app.undoOptimize(id);
+  assert.deepEqual(values(await readFile(at('server.properties'), 'utf8')), { ...originalValues, motd: 'Edited by hand' });
+  assert.deepEqual((await readdir(at('mods'))).sort(), [...originalMods, 'mine.jar'].sort());
+  assert.ok(!JSON.parse(await readFile(at('seedhost-mods.json'), 'utf8')).mods.some(mod => mod.source.projectId !== 'MINEMINE' && !originalIndex.includes(mod.source.projectId)), 'no entry is left for a jar Undo removed');
+});
+
+test('distances only get shorter after a measurement with everything else applied says so', async t => {
+  for (const [name, reading] of [['no tick time (before 1.20.3)', () => null], ['fast once tuned', tuned => tuned ? 8 : 26]]) {
+    const { app, id, serverDir } = await world(t, { benchmark: async ({ dir }) => ({ startSeconds: 12, memoryMiB: 1900, mspt: reading(/^sync-chunk-writes=false$/m.test(await readFile(path.join(dir, 'server.properties'), 'utf8'))) }) });
+    const before = /^view-distance=.*$/m.exec(await readFile(path.join(await serverDir(), 'server.properties'), 'utf8'))?.[0];
+    const { skipped } = await app.optimizeServer(id);
+    const text = await readFile(path.join(await serverDir(), 'server.properties'), 'utf8');
+    assert.equal(/^view-distance=.*$/m.exec(text)?.[0], before, name);
+    assert.match(text, /^sync-chunk-writes=false$/m);
+    assert.ok(skipped.some(item => /distance/i.test(item.reason)), name);
+  }
+});
+
+test('a shader pack that can’t be set up completely leaves nothing behind, and never replaces a player’s settings', async t => {
+  const root = await mkdtemp(path.join(process.env.TMPDIR, 'shader-files-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = path.join(root, 'client'), settings = [{ name: 'shaderpacks/Pack.zip.txt', text: 'A=1\n' }, { name: 'config/iris.properties', text: 'shaderPack=Pack.zip\n' }];
+  await mkdir(path.join(folder, 'config'), { recursive: true }); await writeFile(path.join(folder, 'config', 'iris.properties'), 'mine');
+  await assert.rejects(addShaderFiles(folder, path.join(root, 'missing.zip'), 'Pack.zip', settings));
+  assert.deepEqual(await readdir(path.join(folder, 'shaderpacks')), []);
+  await writeFile(path.join(root, 'Pack.zip'), 'zip');
+  await addShaderFiles(folder, path.join(root, 'Pack.zip'), 'Pack.zip', settings);
+  assert.deepEqual((await readdir(path.join(folder, 'shaderpacks'))).sort(), ['Pack.zip', 'Pack.zip.txt']);
+  assert.equal(await readFile(path.join(folder, 'config', 'iris.properties'), 'utf8'), 'mine');
 });
 
 test('re-optimizing keeps the first undo point and does not delete similarly named world folders', async t => {

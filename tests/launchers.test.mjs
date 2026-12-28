@@ -26,7 +26,7 @@ async function setup(t) {
   const pack = { name: 'Hills', gameVersion: '26.3', loader: 'fabric', loaderVersion: '0.20.1',
     files: [{ name: 'mods/demo.jar', path: await put('demo.jar', 'mod') }, { name: 'config/iris.properties', path: await put('iris.properties', 'preset') }] };
   const options = { handoverDir: home, downloadsDir: home, writeMrpack: file => writeFile(file, 'pack') };
-  return { home, host, put, opens, pack, add: id => addPackToLauncher(id, pack, options, host) };
+  return { home, host, put, opens, pack, options, add: id => addPackToLauncher(id, pack, options, host) };
 }
 
 test('Prism uses the configured folder and creates new instances without changing existing ones or forcing a second GC', async t => {
@@ -60,6 +60,31 @@ test('Minecraft adds a separate installation, preserving existing profiles and r
   await assert.rejects(add('minecraft'), /changed/);
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), original);
   assert.deepEqual(await readdir(path.join(home, '.minecraft/seedhost')), [first.instance]);
+});
+
+test('A world without player mods still makes an instance, and a missing Downloads folder is created', async t => {
+  const { home, put, pack, options, host } = await setup(t);
+  await put('PrismLauncher/prismlauncher.cfg', '[General]\n'); await put('Programs/CurseForge Windows/CurseForge.exe');
+  const { instance } = await addPackToLauncher('prism', { ...pack, files: [] }, options, host);
+  assert.ok((await readdir(path.join(home, 'PrismLauncher/instances', instance))).includes('mmc-pack.json'));
+  const downloadsDir = path.join(home, 'No', 'Downloads');
+  const { file } = await addPackToLauncher('curseforge', pack, { ...options, downloadsDir }, host);
+  assert.deepEqual(await readdir(downloadsDir), [path.basename(file)]);
+});
+
+test('Linux: the pack goes to the same copy of the launcher that SeedHost opens', async t => {
+  const { home, put, pack, options, host, opens } = await setup(t);
+  Object.assign(host, { platform: 'linux', env: { PATH: '' } });
+  // Prism from Flatpak was installed but never opened; the native one is in use. For Minecraft it is the other way round.
+  await put('.local/share/flatpak/exports/bin/org.prismlauncher.PrismLauncher');
+  const native = await put('.local/bin/prismlauncher'); await put('.local/share/PrismLauncher/prismlauncher.cfg', '[General]\n');
+  await addPackToLauncher('prism', pack, options, host);
+  assert.equal(opens.at(-1)[0], native);
+  await put('.minecraft/launcher_profiles.json', '{"profiles":{}}');
+  const flatpak = await put('.local/share/flatpak/exports/bin/com.mojang.Minecraft'), used = await put('.var/app/com.mojang.Minecraft/.minecraft/launcher_profiles.json', '{"profiles":{}}');
+  await addPackToLauncher('minecraft', pack, options, host);
+  assert.equal(opens.at(-1)[0], flatpak);
+  assert.equal(Object.keys(JSON.parse(await readFile(used, 'utf8')).profiles).length, 1);
 });
 
 test('The new instance carries the server photo, and keeps the launcher’s own picture when there is none', async t => {
