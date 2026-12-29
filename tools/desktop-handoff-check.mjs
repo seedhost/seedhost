@@ -35,7 +35,7 @@ async function launch(name){
  }
  await app.evaluate(({dialog,shell},realFolder)=>{
   globalThis.__messages=[];globalThis.__folderPaths=[];globalThis.__deleteAnswer=0;globalThis.__nativePick=null;
-  dialog.showOpenDialog=async()=>({canceled:!globalThis.__nativePick,filePaths:globalThis.__nativePick?[globalThis.__nativePick]:[]});
+  globalThis.__picked=0;dialog.showOpenDialog=async()=>({attempt:++globalThis.__picked,canceled:!globalThis.__nativePick,filePaths:globalThis.__nativePick?[globalThis.__nativePick]:[]});
   dialog.showMessageBox=async(...args)=>{const o=args.at(-1);globalThis.__messages.push(o);if(o.buttons?.[1]!=='Delete server')throw Error('Unexpected native confirmation: '+o.message);return{response:globalThis.__deleteAnswer};};
   const original=shell.openPath;shell.openPath=async folder=>{globalThis.__folderPaths.push(folder);return realFolder?original(folder):'';};
  },realFolder);return{app,page};
@@ -62,8 +62,8 @@ try{
  const a=await launch('a');pa=a.page;const b=await launch('b');pb=b.page;
  const source=path.join(root,'Disposable fixture - NOT Minecraft');await mkdir(source);await writeFile(path.join(source,'eula.txt'),'eula=true\n');await writeFile(path.join(source,'world.bin'),'original');
  console.log('STEP 2 cancelled import mutates nothing; import via labelled stopped-source native picker');
- // The Import button opens one native file picker directly; cancelling mutates nothing.
- await action(pa,'#import-server');await idle(pa);assert.equal((await state(pa)).server,null);assert.equal(await pa.locator('#zip-import-dialog[open]').count(),0);
+ // Use the current Import shortcut and prove the picker actually opened before checking cancellation.
+ await pa.bringToFront();await pa.keyboard.press('Control+Shift+O');await until(()=>a.app.evaluate(()=>globalThis.__picked===1),'Import picker did not open');await idle(pa);assert.equal((await state(pa)).server,null);assert.equal(await pa.locator('#zip-import-dialog[open]').count(),0);
  // This fixture is NOT Minecraft, so it can't pass the chooser's server checks: use the copy-only folder import directly.
  await a.app.evaluate((_e,p)=>{globalThis.__nativePick=p;},source);await pa.evaluate(()=>window.seedhost.call('importServer'));await until(async()=>Boolean((await state(pa)).server),'Import did not publish');await idle(pa);
  const imported=(await state(pa)).server;assert.equal(await readFile(path.join(imported.serverDir,'world.bin'),'utf8'),'original');
