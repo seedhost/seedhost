@@ -67,7 +67,7 @@
 </head>
 <body class="is-splashing">
   <dialog id="profile-dialog" class="sheet account-dialog profile-dialog" aria-labelledby="profile-title">
-    <div class="sheet-head profile-head"><div class="sheet-head-row"><h1 id="profile-title">Profile</h1><button id="profile-close" type="button" class="icon-button" aria-label="Close profile" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div class="sheet-head profile-head"><div class="sheet-head-row"><h1 id="profile-title">Your SeedHost profile</h1><button id="profile-close" type="button" class="icon-button" aria-label="Close profile" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <nav id="profile-nav" class="segmented profile-nav" aria-label="Profile sections"><button type="button" class="segment" data-profile-jump="look" aria-current="true">Profile</button><button type="button" class="segment" data-profile-jump="account">Account</button></nav></div>
     <section id="profile-look" class="profile-look" aria-labelledby="profile-look-heading" hidden>
       <figure class="profile-preview">
@@ -77,12 +77,12 @@
           <p id="profile-card-name" class="profile-card-name"></p>
           <p id="profile-card-bio" class="profile-card-bio"></p>
         </div>
-        <figcaption class="field-help">How friends and your hosting groups see you</figcaption>
+        <figcaption class="field-help">How friends see you</figcaption>
       </figure>
       <div class="profile-look-controls">
-        <h2 id="profile-look-heading">Your look</h2>
+        <h2 id="profile-look-heading">Edit profile</h2>
         <p id="profile-look-note" class="profile-look-note" role="status" hidden></p>
-        <p id="profile-color-label" class="profile-field-label">Colour</p>
+        <p id="profile-color-label" class="profile-field-label">Avatar colour</p>
         <div id="profile-colors" class="profile-colors" role="radiogroup" aria-labelledby="profile-color-label"></div>
         <label for="profile-bio" class="profile-field-label">Bio <span id="profile-bio-count" class="section-caption">0/80</span></label>
         <input id="profile-bio" type="text" maxlength="80" autocomplete="off" placeholder="A short line about you">
@@ -101,7 +101,7 @@
             <div class="profile-cropper-actions"><button id="profile-crop-save" type="button" class="button button-primary button-small">Use this photo</button><button id="profile-crop-cancel" type="button" class="text-button">Cancel</button></div>
           </div>
         </div>
-        <button id="profile-look-save" type="button" class="button button-primary">Save look</button>
+        <button id="profile-look-save" type="button" class="button button-primary">Save profile</button>
         <p id="profile-look-feedback" class="field-help" role="status" aria-live="polite"></p>
       </div>
     </section>

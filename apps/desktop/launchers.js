@@ -11,7 +11,7 @@
 
   /** What to do next, in the launcher's own words. */
   const STEPS = {
-    modrinth: result => ['Check the pack in Modrinth App. Confirm the import if prompted.', `Open “${result.instance}” in your library and press Play.`],
+    modrinth: result => [`Check the filename: ${result.instance}.mrpack`, 'Modrinth shows “Unknown file” because SeedHost built this pack locally, not on Modrinth.', 'Only install if the name matches and you trust the pack’s source.', `Open “${result.instance}” in your library and press Play.`],
     prism: result => [`Select “${result.instance}” in Prism Launcher.`, 'Press Launch. The first start downloads Minecraft.'],
     minecraft: result => [`Pick “${result.instance}” next to the Play button.`, 'Press Play. The first start downloads Minecraft.'],
     curseforge: result => ['In CurseForge, open Minecraft and press Create Custom Profile.', 'Press “import” at the top of that window.', `Choose “${result.file}” from your Downloads folder.`],
@@ -41,7 +41,7 @@
       mark.src = `launcher-icons/${launcher.id}.png`;
       mark.draggable = false;
       const copy = el('span', 'launcher-copy');
-      copy.append(el('strong', '', launcher.name), el('small', '', working === launcher.id ? 'Adding…' : launcher.reason ?? (launcher.id === 'curseforge' ? 'Saves a file you import there' : launcher.id === 'modrinth' ? 'Opens the pack in Modrinth' : 'Creates a new instance')));
+      copy.append(el('strong', '', launcher.name), el('small', '', working === launcher.id ? 'Adding…' : launcher.reason ?? (launcher.id === 'curseforge' ? 'Saves a file you import there' : launcher.id === 'modrinth' ? 'Unpublished pack · Expect a file warning' : 'Creates a new instance')));
       button.append(mark, copy);
       if (working === launcher.id) { const spinner = el('span', 'loading-spinner'); spinner.setAttribute('aria-hidden', 'true'); button.append(spinner); }
       item.append(button);

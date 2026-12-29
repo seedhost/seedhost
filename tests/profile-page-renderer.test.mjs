@@ -45,6 +45,10 @@ test('Profile shows a live preview, saves colour and bio, and holds every accoun
   await reset({ profiles: { alice: { username: 'alice', color: 'ocean', bio: 'Builder', photo: null } } });
   await openProfile();
   await page.waitForFunction(() => document.querySelector('#profile-card').dataset.profileColor === 'ocean');
+  await page.waitForTimeout(350);
+  if(process.env.PROFILE_SHOT)await page.locator('#profile-dialog').screenshot({path:process.env.PROFILE_SHOT});
+  const preview=await page.locator('.profile-preview').boundingBox(), editor=await page.locator('.profile-look-controls').boundingBox();
+  assert.ok(preview.x+preview.width<=editor.x,'identity preview sits beside the editor');
   assert.equal(await page.locator('#profile-card-name').textContent(), '@alice');
   assert.equal(await page.locator('#profile-card-bio').textContent(), 'Builder');
   assert.equal(await page.locator('#profile-card-avatar').getAttribute('data-initial'), 'A');

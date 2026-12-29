@@ -60,7 +60,7 @@ import { listenPeer, connectPeer, wrongPeerAnswered, type PeerIdentity } from '.
 import { CLIENT_FILES_DIR, addMods, addModBatch, clientFiles, exportClientPack, isModKind, isModName, listMods, modsDirectory, ordinaryDirectory, removeMod, type ModKind } from './mods.js';
 import { ModrinthClient, assertModTarget, isGameVersion, isModLoader, isPluginLoader, isProjectKey, type ModLoader, type ModSearchFilters, type ModSide, type ModSort, type ModVersionFile } from './modrinth.js';
 import { adoptInstalledMods, indexedMods, modTarget, readModIndex, writeModIndex, type ModVerificationCache } from './mod-index.js';
-import { installMod, assertModInstallComplete, repairModInstall, type InstallModInput } from './mod-install.js';
+import { withModAlternatives, ModConflict, type ModChoices, installMod, assertModInstallComplete, repairModInstall, type InstallModInput } from './mod-install.js';
 import { openRelayOperation, relayRequest, relayStatus, relayTransferVersion, relayInitialPublish, relayHostState, relayWithdrawOffer, relayRecoveryStatus, openRelayHostSession, relayLiveStats, relayHostConsole, relayHostConsoleCommand, HOST_CONSOLE_RING_MAX, HOST_CONSOLE_MIN_ASK_MS, HOST_CONSOLE_DEMAND_MS, validateConsoleCommand, type RelayConsoleCommandRequest, relayInvite, relayInviteFor, relayRemoveFriend, relayRecoverCheckout, relayRecoverStuckHosting, relayFriends, relaySetServerName, relaySetMembersCanResetWorld, relayDisbandGroup, relayDisbandStatus, relayDisbandNotice, relayLeaveGroup, RelayMembershipEnded, deniedByRelay, joinRelayInvite, validHostEndpoint, type RelayStatus, type RelayCustody, relayPublic, relaySharedAddress, relaySharedAddressKey, relaySetSharedAddress, type RelayHostSession, relayReleaseIdle, RelayTooOld, type RelayIdleRelease } from './relay-client.js';
 import { decodeInvite, type Invite } from './invites.js';
 import { relayAlwaysOnStatus, relayAlwaysOnYield, type AlwaysOnView } from './keep-online.js';
@@ -95,7 +95,7 @@ import { ServerMetrics } from './server-metrics.js';
 import { HOST_STATS_DEMAND_MS, HOST_STATS_INTERVAL_MS, HOST_STATS_MIN_ASK_MS, TICK_PROBE_INTERVAL_MS, MachineCpu, liveStatsRecord, logicalCores, machineMemory, parseMaxHeapMiB, serverCpuShare, type LiveStats } from './host-stats.js';
 import { queryLocalMinecraft, type MinecraftStatusResult } from './minecraft-status.js';
 import { announcement, welcome, idleSince, countdown, computeNextScheduleRun, createSchedule, readScheduleSnapshot, writeSchedules, validateScheduleInput, type ServerSchedule } from './server-scheduler.js';
-import { worldPreset, applyGenerator, newServerProperties, propertiesForVersion, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
+import { worldPreset, applyGenerator, newServerProperties, importedServerProperties, propertiesForVersion, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
 import { CLIENT_MODS, COMFORTABLE_MSPT, DISTANCE_KEYS, SHADER_PACK, shaderSettingsFiles, zgcHeap, LIBRARY_MOD_IDS, PERFORMANCE_MODS, applyJvmPlan, applyPaperChanges, describeHardware, hardwareTier, javaOptionsCollector, optimizedJvmFlags, planMemory, planPaperConfig, planPerformanceMods, planProperties, summarizeBenchmark, PAPER_CONFIG_FILES, type BenchmarkReading, type JavaCollector, type MemoryPlan, type OptimizeHardware, type PaperChange, type PlannedMod, type PropertyChange } from './server-optimize.js';
 import { LAUNCHER_NAMES, addPackToLauncher, launcherEnvironment, listLaunchers, type LauncherEnvironment, type LauncherId } from './launchers.js';
 import { addShaderFiles, clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, UNDO_DIR } from './optimize-service.js';
@@ -1193,18 +1193,27 @@ export class SeedHostApplication {
   }
 
   /** Remove one server from this PC. Only this app's managed copies go; a server whose custody is not safely held here is refused. */
-  async deleteServer(id: string): Promise<{ deleted: true; serverId: string; playit: { groupAddress: 'removed' | 'pending' | 'unknown' | 'none' } }> {
+  async ownsGroupForDelete(fingerprint: string) {
+    try { return (await this.getGroupSettings(fingerprint)).youOwn; }
+    catch (error) {
+      if (deniedByRelay(error) || error instanceof RelayMembershipEnded || this.confirmedClosed.has(fingerprint)) return false;
+      throw error;
+    }
+  }
+
+  async deleteServer(id: string, expectedGroup?: string | null): Promise<{ deleted: true; serverId: string; playit: { groupAddress: 'removed' | 'pending' | 'unknown' | 'none' } }> {
     this.assertStopped();
     if (!isServerId(id)) throw new Error('Invalid server id');
     // A group world this PC handed back is only an outdated copy of the group's world: deleting it means leaving the
     // group (the group keeps the world). leaveGroup verifies that with the group's always-on PC, or finishes when it
     // no longer admits this PC (a closed group); an unreachable one changes nothing.
     const listed = this.saved.servers.find((candidate) => candidate.id === id);
+    if (expectedGroup !== undefined && (listed?.group?.fingerprint ?? null) !== expectedGroup) throw new Error('Group changed. Nothing deleted.');
     if (listed?.group) {
       const custody = await new OwnershipLedger(listed.ledgerFile, this.identity.fingerprint).status().catch(() => null);
       if (custody?.state === 'transferred' && custody.owner !== this.identity.fingerprint) {
         if (this.saved.activeServerId !== id) await this.selectServer(id);
-        try { await this.leaveGroup(id, listed.group.fingerprint); }
+        try { await this.leaveGroup(id, expectedGroup ?? listed.group.fingerprint); }
         catch (error) {
           const said = (failure: unknown, depth = 0): string => !failure || depth > 6 ? '' : String((failure as Error).message ?? failure) + ' ' + said((failure as Error).cause, depth + 1);
           if (/owner cannot leave/i.test(said(error))) throw new Error('You own this group, so this world can’t be deleted while the group is open. Disband the group first (Sharing → Group → Disband group…), then delete the world.', { cause: error });
@@ -1216,7 +1225,9 @@ export class SeedHostApplication {
     }
     return this.operation('deleteServer', async () => {
       const entry = this.saved.servers.find((candidate) => candidate.id === id);
+      if (expectedGroup !== undefined && (entry?.group?.fingerprint ?? null) !== expectedGroup) throw new Error('Group changed. Nothing deleted.');
       if (!entry) throw new Error('That server is no longer in the library. Refresh and try again.');
+      if (entry.group && expectedGroup !== undefined) throw new Error('Return the latest world to the group before removing your copy.');
       const index = this.saved.servers.indexOf(entry);
       let status: Awaited<ReturnType<OwnershipLedger['status']>> | null = null;
       try { status = await new OwnershipLedger(entry.ledgerFile, this.identity.fingerprint).status(); } catch { status = null; }
@@ -4512,7 +4523,7 @@ export class SeedHostApplication {
         else { port = 25565; while (occupied.includes(port) && port < 65535) port++; }
         if (!Number.isInteger(port) || port < 1 || port > 65535 || occupied.includes(port)) throw new Error('No distinct Minecraft port is available for this server');
       }
-      await writeFile(propertiesFile, previous === null ? newServerProperties('', port !== 25565 ? { 'server-port': port } : {}) : patchServerProperties(previous, { 'server-port': port }), 'utf8');
+      await writeFile(propertiesFile, previous === null ? importedServerProperties(port) : patchServerProperties(previous, { 'server-port': port }), 'utf8');
       changed = true;
     }
     if (await addDefaultServerIcon(dir)) changed = true;
@@ -5203,10 +5214,10 @@ export class SeedHostApplication {
     await this.operation('importServer', async () => {
       this.assertCapacity(1);
       const result = await importServer(source, path.join(this.root, 'managed'), SNAPSHOT_OPTIONS);
-      // A folder without server.properties would start with Minecraft's own file; write the new-world defaults into
+      // A folder without server.properties keeps Minecraft's spawn protection; set only whitelist defaults in
       // the managed copy instead (never the user's folder). A server's own file is kept exactly as it is.
       const handle = await open(path.join(result.serverDir, 'server.properties'), 'wx').catch(error => { if (error.code === 'EEXIST') return null; throw error; });
-      if (handle) try { await handle.writeFile(newServerProperties('')); await handle.sync(); } finally { await handle.close(); }
+      if (handle) try { await handle.writeFile(importedServerProperties()); await handle.sync(); } finally { await handle.close(); }
       await addDefaultServerIcon(result.serverDir);
       const ledgerFile = path.join(this.root, `ownership-${randomUUID()}.sqlite`);
       await new OwnershipLedger(ledgerFile, this.identity.fingerprint).initialize(result.snapshot.id);
@@ -6831,8 +6842,8 @@ export class SeedHostApplication {
       for (const projectId of projectIds) {
         try {
           const targets = chosen.get(projectId);
-          const result = await this.guardModChange(server, 'add', projectId, () => installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId, ...(targets ? { targets } : {}) }),
-            value => joinTitles(value.installed.map(mod => mod.title)) || projectId);
+          const result = await withModAlternatives(search => this.guardModChange(server, 'add', projectId, () => installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId, ...(targets ? { targets } : {}) }, search),
+            value => joinTitles(value.installed.map(mod => mod.title)) || projectId));
           installed.push(...result.installed.map((mod) => mod.title));
         } catch (error) { failed.push({ projectId, reason: String((error as Error).message).slice(0, 240) }); }
       }
@@ -6859,8 +6870,8 @@ export class SeedHostApplication {
     return this.operation('installMod', token => this.editGroupWorld(token, async () => {
       const server = await this.requireEditableServer();
       if (input?.serverId && input.serverId !== server.id) throw new Error('The selected world changed.');
-      const result = await this.guardModChange(server, 'add', input?.projectId ?? 'the mod', () => installMod(server.serverDir, path.join(this.root, 'mod-downloads'), this.options.modrinth ?? new ModrinthClient(), input),
-        value => joinTitles(value.installed.map(mod => mod.title)) || 'the mod');
+      const result = await withModAlternatives(search => this.guardModChange(server, 'add', input?.projectId ?? 'the mod', () => installMod(server.serverDir, path.join(this.root, 'mod-downloads'), this.options.modrinth ?? new ModrinthClient(), input, search),
+        value => joinTitles(value.installed.map(mod => mod.title)) || 'the mod'));
       if (result.installed.length) this.log(`Installed ${result.installed.length} verified Modrinth mod/plugin(s), including required dependencies. They travel with the next snapshot.`);
       return result;
     }));
@@ -7319,7 +7330,8 @@ export class SeedHostApplication {
     }));
   }
 
-  private async updateOneMod(server: SavedServer, input: { kind: ModKind; name: string }): Promise<{ updated: boolean; from: string | null; to: string | null; title: string }> {
+  private async updateOneMod(server: SavedServer, input: { kind: ModKind; name: string }, choices?: ModChoices): Promise<{ updated: boolean; from: string | null; to: string | null; title: string }> {
+    if (!choices) return withModAlternatives(search => this.updateOneMod(server, input, search));
     const client = this.options.modrinth ?? new ModrinthClient();
     await adoptInstalledMods(server.serverDir, client).catch(() => undefined);
     const index = await readModIndex(server.serverDir);
@@ -7333,8 +7345,10 @@ export class SeedHostApplication {
       if (!found) throw new Error(`${input.name} isn’t on Modrinth, so it can’t be updated here. Replace the file by hand.`);
       projectId = found.projectId; versionId = found.id; from = found.versionNumber;
     }
-    const latest = await client.updateFor(projectId, versionId, target, await updateLimit(client, projectId, index.mods.map(mod => mod.source)));
+    const latest = await client.updateFor(projectId, versionId, target, await updateLimit(client, projectId, index.mods.map(mod => mod.source)), choices.excluded);
+    if (!latest && choices.excluded.size) throw new ModConflict('No other eligible updates');
     if (!latest) return { updated: false, from, to: from, title: record?.source.title ?? input.name };
+    choices.select(projectId, latest.id);
     // Every copy of this project (server and client side) moves together, or the installer would see a version conflict.
     const affected = index.mods.filter(mod => mod.source.projectId === projectId);
     if (!affected.some(mod => mod.kind === input.kind && mod.name === input.name)) affected.push({ kind: input.kind, name: input.name, source: undefined as never });
@@ -7355,7 +7369,7 @@ export class SeedHostApplication {
           for (const mod of affected) await removeMod(server.serverDir, mod.kind, mod.name, target.loader);
           await writeModIndex(server.serverDir, { ...index, mods: index.mods.filter(mod => mod.source.projectId !== projectId) });
           // Exactly the version the banner named, not whatever the installer would pick on its own.
-          return installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId: projectId!, versionId: latest.id, targets: [...new Set(affected.map(mod => mod.kind))], keepSides: true });
+          return installMod(server.serverDir, path.join(this.root, 'mod-downloads'), client, { projectId: projectId!, versionId: latest.id, targets: [...new Set(affected.map(mod => mod.kind))], keepSides: true }, choices);
         }, value => value.installed.find(mod => mod.projectId === projectId)?.title ?? record?.source.title ?? input.name,
         { restoreOnRefusal: true, restoreOnError: true, terrainMaintenance: projectId === DISTANT_HORIZONS_PROJECT || projectId === SEEDGEN_PROJECT, excludeFromKnownFiles: affectedNames, onRestored: () => { restoredByGuard = true; } });
         const title = result.installed.find(mod => mod.projectId === projectId)?.title ?? record?.source.title ?? input.name;
@@ -7370,6 +7384,7 @@ export class SeedHostApplication {
             throw new Error('The mod update failed and the previous version could not be put back. Open the Mods tab, remove the broken files and reinstall the mod.', { cause: new AggregateError([error, restoreError]) });
           }
         }
+        if (error instanceof ModConflict) throw error;
         // Don't keep offering a version that can't be installed here; a dropped connection says nothing about it.
         if (!isConnectionProblem(error)) {
           const refused = this.modUpdatesRefused.get(server.id) ?? new Set<string>();
@@ -7458,18 +7473,18 @@ export class SeedHostApplication {
         if (options.restoreOnRefusal !== false) { await restoreModSet(server.serverDir, stash, target.loader); options.onRestored?.(); }
         this.modNotices.set(server.id, { at: Date.now(), fixes: [], problem: message });
         this.log(message, server.id);
-        throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED' });
+        throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED', retryModChoice: options.restoreOnRefusal !== false });
       }
       if (phase !== 'remove') {
         try {
           const issue = (await inspectPack(new Set(report?.blocking.filter(issue => issue.retryAtStart).map(issue => issue.file)))).find(message => !priorPack.has(message));
-          if (issue) throw new Error(issue);
+          if (issue) throw new ModConflict(issue);
           await options.afterCheck?.();
         } catch (error) {
           await restoreModSet(server.serverDir, stash, target.loader); options.onRestored?.();
           const message = `Client pack unchanged. ${error instanceof Error ? error.message : 'Could not check the mods. Try again.'}`;
           this.modNotices.set(server.id, { at: Date.now(), fixes: [], problem: message });
-          throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED' });
+          throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED', retryModChoice: error instanceof ModConflict });
         }
       }
       if (!report) return value;
@@ -8127,7 +8142,7 @@ export class SeedHostApplication {
     return status;
   }
 
-  async disbandGroup(id: string, fingerprint: string) {
+  async disbandGroup(id: string, fingerprint: string, forDelete = false) {
     return this.operation('disbandGroup', async (token) => {
       // A stopped group world normally rests on the group's always-on PC. The owner takes it back first (refused, with
       // the reason, while someone else hosts it), so after the group closes the world is safely on this PC.
@@ -8142,6 +8157,7 @@ export class SeedHostApplication {
             const waitingFor = remote.ownerName || 'Another member';
             if (remote.hosting || remote.pendingStart) throw new Error(`${waitingFor} is hosting right now. Ask them to stop, then disband.`);
             if (remote.pendingTarget) throw new Error('Wait for the hand-off to finish first.');
+            if (forDelete) throw new Error(`Wait for ${waitingFor} to return the world, then try again. Nothing was deleted.`);
             this.disbands.waiting = [...this.disbands.waiting.filter(w => w.fingerprint !== fingerprint),{serverId:id,fingerprint,text:`Waiting for ${waitingFor}’s PC to send the newest version`}];
             await this.saveDisbands();
             return {disbanded:false, waitingFor, serverId:id,fingerprint};

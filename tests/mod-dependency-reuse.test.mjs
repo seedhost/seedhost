@@ -58,6 +58,21 @@ async function fixture(t, { oldVersionGone = false, installedFor = '1.21.1' } = 
   return { root, serverDir, client, staging: path.join(root, 'staging') };
 }
 
+test('search skips conflicting releases and keeps installed dependencies', async t => {
+  const f = await fixture(t);
+  const best = await f.client.version('lith');
+  let attempts=0;
+  f.client.compatibleVersion=async (id,target,title,until,excluded) => {
+    attempts++;
+    return excluded?.has('bad') ? best : {...best,id:'bad',incompatibleProjects:[{projectId:SODIUM,versionId:null}]};
+  };
+  const {withModAlternatives}=await import('../dist/src/core/mod-install.js');
+  const result=await withModAlternatives(search=>installMod(f.serverDir,f.staging,f.client,{projectId:LITHIUM},search));
+  assert.equal(attempts,2);
+  assert.deepEqual(result.installed.map(m=>m.versionId),['lith']);
+  assert.deepEqual((await readModIndex(f.serverDir)).mods.map(m=>m.source.versionId).sort(),['fa1','lith','sod1']);
+});
+
 test('adding a mod keeps an installed dependency that still fits, even when a newer one exists', async (t) => {
   const f = await fixture(t);
   const result = await installMod(f.serverDir, f.staging, f.client, { projectId: LITHIUM, targets: ['server'] });

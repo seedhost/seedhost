@@ -24,6 +24,21 @@ async function deleteCase({ servers = [], deleted = { deleted: true, serverId: '
   return { ...out, seen };
 }
 
+test('owner confirms once, verified disband precedes deletion and a pending disband keeps all files', async () => {
+  const body=await slice("case 'deleteServer':", "case 'getServerDashboard':");
+  const run=new AsyncFunction('p','backend','accounts','publicAddress','confirm',`let publicSelectionEpoch=0,appNotice=null;switch('deleteServer'){${body}}`);
+  for(const outcome of ['waiting','closed','cancel','changed','failed']){
+    const calls=[], fingerprint='c'.repeat(64), entry={id:'a',name:'Oak',group:{fingerprint},active:true};
+    const backend={getState:async()=>({servers:[entry],server:entry,relay:entry.group}),ownsGroupForDelete:async()=>true,
+      checkGroupDisband:async()=>{},deleteServer:async()=>{calls.push('delete');return {deleted:true};}};
+    const accounts={disbandGroup:async()=>{calls.push('disband');if(outcome==='failed')throw Error('offline');if(outcome==='waiting')return {disbanded:false};entry.group=null;return {disbanded:true};}};
+    const confirm=async(title,text,label)=>{calls.push(label);assert.match(text,/backups/);if(outcome==='changed')entry.group={fingerprint:'b'.repeat(64)};return outcome!=='cancel';};
+    const result=run({id:'a'},backend,accounts,{release:async()=>({released:false})},confirm);
+    if(['waiting','changed','failed'].includes(outcome))await assert.rejects(result);else await result;
+    assert.deepEqual(calls,['Disband & delete',...(['cancel','changed'].includes(outcome)?[]:['disband']),...(outcome==='closed'?['delete']:[])]);
+  }
+});
+
 test('deleting the last world removes its address, then retires the empty agent without asking for manual cleanup', async () => {
   const { appNotice, appNoticeAction, seen } = await deleteCase();
   assert.deepEqual(seen.retire, [[]], 'asked with the worlds left on this PC (none)');
