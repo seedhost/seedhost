@@ -43,6 +43,21 @@ test('Windows transient ordinary reader releases after denied rename within the 
   assert.equal((await readOnboarding(root, false, null)).step, 'ready');
   assert.deepEqual((await readdir(root)).filter(name => name.endsWith('.tmp')), []);
 });
+test('Windows reader that releases after six denied replacements still permits atomic save', { skip: process.platform !== 'win32' }, async t => {
+  const { root, file } = await fixture(t);
+  let held = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  t.after(async () => { await held?.close(); });
+  const bytes = await readFile(file);
+  const denials = observeRename(t, file, async n => {
+    if (n !== 6) return;
+    assert.deepEqual(await readFile(file), bytes);
+    await held.close(); held = null;
+  });
+  await saveOnboarding(root, next, null);
+  assert.equal(denials(), 6);
+  assert.equal((await readOnboarding(root, false, null)).step, 'ready');
+  assert.deepEqual((await readdir(root)).filter(name => name.endsWith('.tmp')), []);
+});
 test('Windows persistent ordinary reader fails boundedly with original bytes and no staging leaks', { skip: process.platform !== 'win32' }, async t => {
   const { root, file } = await fixture(t);
   const held = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -50,7 +65,7 @@ test('Windows persistent ordinary reader fails boundedly with original bytes and
   const denials = observeRename(t, file);
   try {
     await assert.rejects(saveOnboarding(root, next, null), { code: 'EPERM', syscall: 'rename' });
-    assert.equal(denials(), 6, 'bounded replacement attempts, not an indefinite retry');
+    assert.equal(denials(), 10, 'bounded replacement attempts, not an indefinite retry');
     assert.deepEqual(await readFile(file), bytes);
     assert.deepEqual((await readdir(root)).filter(name => name.endsWith('.tmp')), []);
   } finally { await held.close(); }
