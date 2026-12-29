@@ -416,6 +416,17 @@ test('no layout shift when async values arrive on Overview and hosted-elsewhere 
   await page.locator('#server-list [data-action="open"][data-id="alpha"]').click();
   await page.waitForFunction(() => document.body.classList.contains('in-workspace'));
   await page.waitForFunction(() => !document.querySelector('#hosted-elsewhere').hidden);
+  // Measure stats arrival, not the workspace entrance transform. Wait only for
+  // finite animations on the panel and its ancestors, not the live status pulse.
+  await page.evaluate(async () => {
+    const pending = [];
+    for (let node = document.querySelector('#operate-panel .page-inner'); node; node = node.parentElement) {
+      for (const animation of node.getAnimations()) {
+        if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) pending.push(animation.finished);
+      }
+    }
+    await Promise.allSettled(pending);
+  });
   const beforeRect = await page.evaluate(() => ({
     panelTop: document.querySelector('#operate-panel .page-inner').getBoundingClientRect().top,
     bannerBottom: document.querySelector('#hosted-elsewhere').getBoundingClientRect().bottom,

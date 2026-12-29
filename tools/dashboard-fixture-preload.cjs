@@ -32,7 +32,7 @@ contextBridge.exposeInMainWorld('seedhost', { pathForFile: file => fixture.dropP
   // TEST-ONLY native consent seam: null means Cancel, undefined means a successful void result.
   if (fixture.cancelMethod === method) return null;
   // TEST-ONLY canned replies for any method (visual QA states): { value } answers, { error } throws.
-  if (fixture.responses && Object.hasOwn(fixture.responses, method)) { const r = fixture.responses[method]; if (r && typeof r.error === 'string') throw new Error(r.error); return clone(r?.value ?? null); }
+  if (fixture.responses && Object.hasOwn(fixture.responses, method)) { const r = fixture.responses[method]; if (r?.failNextRead) fixture.responses.getState = { error: 'read failed' }; if (r && typeof r.error === 'string') throw new Error(r.error); return clone(r?.value ?? null); }
   if (fixture.fail === method) throw new Error('TEST failure for ' + method);
   if (method.includes('Window') || method.startsWith('window')) { fixture.calls.push({ method, payload }); return ipcRenderer.invoke('fixture:window', method); }
   if (method === 'accountStatus') return clone(fixture.accountStatus ?? {configured:false,signedIn:false,online:false,username:null,detail:'No directory configured'});

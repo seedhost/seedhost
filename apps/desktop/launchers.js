@@ -24,6 +24,7 @@
     $('launcher-done').dataset.state = result.state;
     $('launcher-done-title').textContent = result.state === 'pick' ? 'One more step in CurseForge' : result.state === 'handed' ? `Sent to ${result.launcherName}` : `Added to ${result.launcherName}`;
     const steps = [...(result.opened ? [] : [`Open ${result.launcherName}.`]), ...STEPS[result.launcher](result)];
+    if (hooks?.sharing?.() && ['modrinth','curseforge'].includes(result.launcher)) steps.push('If Minecraft 26.3 closes on startup on Windows, add -XX:ActiveProcessorCount=4 to this instance’s Java arguments.');
     $('launcher-done-steps').replaceChildren(...steps.map(step => el('li', '', step)));
     $('launcher-done').focus();
   }
@@ -56,6 +57,8 @@
   async function open() {
     if (dialog.open) return;
     launchers = null; working = null; errorText = '';
+    $('launcher-graphics').hidden = !hooks?.farTerrain?.();
+    $('launcher-graphics').textContent = hooks?.sharing?.() ? 'Voxy + Photon · Multiplayer SeedGen draws unexplored terrain when the host shares its seed.' : 'Voxy + Photon on supported Fabric versions. Voxy remembers areas you explore.';
     showDone(null); render();
     dialog.showModal();
     const token = ++listing;

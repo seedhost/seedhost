@@ -180,3 +180,32 @@ test('an unexpected folder stops the update before anything is touched, and the 
   assert.equal(await readFile(path.join(game(), 'mods/a.jar'), 'utf8'), 'a2');
   assert.deepEqual(await mods(game()), ['a.jar', 'late.jar', 'z.jar']);
 });
+
+test('a conflicting launcher-local mod prevents an automatic pack change',async t=>{
+  const {host,want,install,game}=await setup(t);
+  const {writeZip}=await import('../dist/src/core/zip.js');
+  const pack=await install({'mods/keep.jar':'old'});
+  const add=(file,id,breaks={})=>writeZip(file,[{name:'fabric.mod.json',data:Buffer.from(JSON.stringify({schemaVersion:1,id,name:id,version:'1.0',environment:'client',breaks}))}]);
+  await add(path.join(game(),'mods/local.jar'),'local',{incoming:'*'});
+  const next=await want({'mods/keep.jar':'new'}), source=path.join(game(),'source.jar');
+  await add(source,'incoming');next.files.push({name:'mods/incoming.jar',path:source});
+  const result=await syncLauncherPack(pack,next,'next',host);
+  assert.match(result.pack.problem,/local.*incoming/);
+  assert.equal(await readFile(path.join(game(),'mods/keep.jar'),'utf8'),'old');
+});
+
+test('a deleted managed library cannot satisfy a new dependency', async t => {
+  const {host,want,install,game}=await setup(t);
+  const {writeZip}=await import('../dist/src/core/zip.js');
+  const pack=await install({'mods/lib.jar':'original'});
+  await rm(path.join(game(),'mods/lib.jar'));
+  const next=await want({});
+  for (const id of ['lib','dependent']) {
+    const source=path.join(game(),id+'.jar');
+    await writeZip(source,[{name:'fabric.mod.json',data:Buffer.from(JSON.stringify({schemaVersion:1,id,version:'1.0',depends:id==='lib'?{}:{lib:'*'}}))}]);
+    next.files.push({name:'mods/'+id+'.jar',path:source});
+  }
+  const result=await syncLauncherPack(pack,next,'next',host);
+  assert.match(result.pack.problem,/dependent.*lib/i);
+  assert.deepEqual(await mods(game()),[]);
+});

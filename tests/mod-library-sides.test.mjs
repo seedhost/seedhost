@@ -44,12 +44,18 @@ test('a list made before this fix is completed from the copy already on the serv
   assert.deepEqual([await names(app, 'server'), await names(app, 'client')], [[LITH], [LITH, TEC]]);
 });
 
-test('Modrinth’s label stands when players do not need the library, or its own jar is server-only', async (t) => {
-  for (const options of [{ tectonicDepends: {} }, { library: { environment: 'server' } }]) {
+test('Modrinth’s label stands when players do not need the library', async (t) => {
+  for (const options of [{ tectonicDepends: {} }]) {
     const { app } = await world(t, options);
     await app.installMod({ projectId: 'lWDHr9jE', targets: ['server', 'client'] });
     assert.deepEqual([await names(app, 'server'), await names(app, 'client')], [[LITH, TEC], [TEC]], JSON.stringify(options));
   }
+});
+
+test('a server-only library cannot satisfy a required player dependency', async t => {
+  const {app} = await world(t, {library:{environment:'server'}});
+  await assert.rejects(app.installMod({projectId:'lWDHr9jE',targets:['server','client']}), /Client pack unchanged.*Tectonic.*lithostitched/);
+  assert.deepEqual([await names(app,'server'),await names(app,'client')],[[],[]]);
 });
 
 test('updating a library that is on both sides keeps it on both, whatever its label says', async (t) => {

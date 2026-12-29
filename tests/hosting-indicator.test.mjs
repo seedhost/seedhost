@@ -272,6 +272,8 @@ test('server page header agrees with the banner: "Hosted by Bob" pill, no "host 
     f.state = { ...f.state, server: { ...f.state.server, groupCopy: 'behind' } }; });
   await page.locator('#hosted-elsewhere').waitFor({ state: 'hidden', timeout: 8000 });
   await pill.filter({ hasText: /^Stopped$/ }).waitFor({ timeout: 8000 });
+  // The hosting poll can report Stopped before getState delivers groupCopy: behind.
+  await hint.filter({ hasText: /Press Start server to sync/ }).waitFor({ state: 'attached', timeout: 8000 });
   assert.match(await hint.textContent(), /Press Start server to sync/);
   assert.doesNotMatch(await page.locator('#nav-server-led').getAttribute('class'), /led-elsewhere/);
 });

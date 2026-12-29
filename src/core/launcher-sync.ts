@@ -10,7 +10,8 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { clientIssues, type ModPlatform } from './mod-preflight.js';
+import { copyFile, readdir, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { instanceFolders, isLauncherId, launcherEnvironment, LAUNCHER_NAMES, updatePrismVersion, type LauncherId } from './launchers.js';
 import { withServer } from './server-list-file.js';
@@ -161,6 +162,26 @@ export async function syncLauncherPack(pack: SyncedPack, want: WantedPack, signa
     return { pack, changed: false }; // The launcher hasn't made it yet.
   }
   if (folders.length !== 1) return { pack: { ...pack, problem: 'Multiple copies of this pack were found. Keep the sync marker in just one.' }, changed: false };
+  // Check the resulting instance, including mods installed independently by the player, before writing anything.
+  if (['fabric','quilt','forge','neoforge'].includes(want.loader)) {
+    const folder = folders[0]!;
+    const proposed = new Map(want.files.filter(f => /^mods\/[^/]+\.jar$/i.test(f.name)).map(f => [f.name, f.path]));
+    const dir = path.dirname(await checkedPath(folder, 'mods/.seedhost-check'));
+    const local: string[] = await readdir(dir).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return []; throw e; });
+    const present = new Set(local.map(name => `mods/${name}`));
+    for (const key of proposed.keys()) if (pack.files[key] && !present.has(key)) proposed.delete(key);
+    for (const name of local) {
+      if (!/\.jar(?:\.disabled)?$/i.test(name)) continue;
+      const key = `mods/${name}`, file = await checkedPath(folder, key);
+      if (name.endsWith('.disabled')) { if (!local.includes(name.slice(0,-9))) proposed.delete(key.slice(0,-9)); continue; }
+      if (!pack.files[key] || await fileHash(file) !== pack.files[key]) proposed.set(key, file);
+    }
+    const [issue] = await clientIssues([...proposed].map(([name,filePath]) => ({ name, filePath })), want.loader as ModPlatform, want.gameVersion, want.loaderVersion);
+    if (issue) {
+      const problem = `Launcher update paused. ${issue}`;
+      return { pack: { ...pack, problem, signature: null, found: true }, changed: problem !== pack.problem };
+    }
+  }
   const versionChanged = pack.gameVersion !== want.gameVersion || pack.loader !== want.loader || pack.loaderVersion !== want.loaderVersion;
   if (versionChanged) {
     const updated = pack.launcher === 'prism' && (await Promise.all(folders.map((folder) => updatePrismVersion(path.dirname(folder), want)))).every(Boolean);

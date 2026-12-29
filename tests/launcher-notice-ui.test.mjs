@@ -85,11 +85,11 @@ test('The launcher result shows even when reading the world again fails', async 
   const { qa, page } = await setup(t, [1000, 700], 'dark');
   await qa.reset(f => {
     f.serverMap.alpha.mods = f.state.server.mods = { server: [], client: [{ name: 'sodium.jar', size: 1250000 }] };
-    f.responses = { listLaunchers: { value: [{ id: 'curseforge', name: 'CurseForge', installed: true, reason: null }] }, addPackToLauncher: { value: { launcher: 'curseforge', launcherName: 'CurseForge', instance: 'Mossy Hollow (SeedHost)', state: 'pick', opened: true, file: 'C:/Downloads/pack.zip' } } };
+    f.responses = { listLaunchers: { value: [{ id: 'curseforge', name: 'CurseForge', installed: true, reason: null }] }, addPackToLauncher: { failNextRead: true, value: { launcher: 'curseforge', launcherName: 'CurseForge', instance: 'Mossy Hollow (SeedHost)', state: 'pick', opened: true, file: 'C:/Downloads/pack.zip' } } };
   });
   await qa.open(); await qa.tab('mods-tab'); await page.click('#installed-mods-toggle'); await page.click('#add-to-launcher');
   await page.waitForSelector('#launcher-list button');
-  await page.evaluate(() => { const f = window.dashboardFixture.read(); f.responses.getState = { error: 'read failed' }; window.dashboardFixture.set(f); });
+  // Fail the read after the launcher answers, not a background poll before the click.
   await page.click('[data-launcher=curseforge]'); await page.waitForSelector('#launcher-done');
   assert.match(await page.innerText('#launcher-done'), /pack\.zip/);
 });
@@ -110,4 +110,17 @@ test('Timers survive polling and hovering; expired requests stay unread and do n
   assert.equal(await notice.isVisible(), false);
   await page.evaluate(() => { const f = window.dashboardFixture.read(); f.state.appNotice = 'Different warning'; window.dashboardFixture.set(f); document.dispatchEvent(new Event('visibilitychange')); });
   await notice.waitFor(); assert.equal(await notice.innerText(), 'Different warning');
+});
+
+test('launcher keeps the graphics choice and conflicting mod names visible', async t=>{
+  const {qa,page}=await setup(t,[960,660],'dark');
+  await qa.reset(f=>{
+    f.serverMap.alpha.terrain=f.state.server.terrain={enabled:true,playersMissing:[]};
+    f.serverMap.alpha.mods=f.state.server.mods={server:[],client:[{name:'iris.jar',size:1234}]};
+    f.responses={listLaunchers:{value:[{id:'prism',name:'Prism Launcher',installed:true}]},addPackToLauncher:{error:'Client pack not ready: Voxy doesn’t work together with Iris. Choose a compatible version.'}};
+  });
+  await qa.open();await qa.tab('mods-tab');await page.click('#installed-mods-toggle');await page.click('#add-to-launcher');
+  assert.match(await page.innerText('#launcher-choose'),/Voxy.*Photon/);
+  await page.click('#launcher-list button');await page.waitForSelector('#launcher-error');
+  assert.match(await page.innerText('#launcher-error'),/Voxy.*Iris/);
 });

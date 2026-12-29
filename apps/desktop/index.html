@@ -969,7 +969,7 @@
       <section id="settings-panel" class="page" role="tabpanel" aria-labelledby="settings-tab" hidden>
         <div class="page-inner page-inner-narrow">
           <header class="page-header">
-            <div><h1 data-hint="Everything here is optional. Appearance applies instantly; window and startup changes keep with Save settings.">App settings</h1><p class="page-lead">Optional preferences for this PC.</p></div>
+            <div><h1 data-hint="Everything here is optional. Appearance applies instantly; window and startup changes keep with Save settings.">App settings</h1><p class="page-lead">Preferences for this PC.</p></div>
           </header>
           <div class="category-tabs" role="tablist" aria-label="Settings categories">
             <button id="settings-cat-appearance" type="button" role="tab" aria-selected="true" aria-controls="settings-appearance" tabindex="0" class="is-active"><svg class="icon" aria-hidden="true"><use href="#i-palette"/></svg>Appearance</button>
@@ -980,6 +980,12 @@
           </div>
 
           <div id="settings-appearance" class="category" role="tabpanel" aria-labelledby="settings-cat-appearance">
+            <section id="landscape-settings" class="card settings-card">
+              <div id="scene-preview" data-scene="orchard"><span>App background</span><strong id="scene-title"></strong></div>
+              <div id="scene-choices" role="group" aria-label="App background"></div>
+              <label class="setting-row switch-row" for="scene-still" data-hint="Pause landscape videos and particles without turning off interface animations."><span class="setting-label">Still landscapes</span><input id="scene-still" type="checkbox" class="switch"></label>
+              <label class="setting-block" for="scene-shade">Background dimming <output id="shade-value"></output><input class="ram-slider" id="scene-shade" type="range" min="0" max="60" step="5"></label>
+            </section>
             <div class="card settings-card">
               <div class="settings-card-head"><div><h2 data-hint="Appearance choices are remembered on this PC and apply immediately.">Look &amp; feel</h2></div><button id="reset-appearance" type="button" class="text-button">Reset to default</button></div>
               <fieldset id="appearance-theme" class="setting-row"><legend class="setting-label" data-hint="System follows your Windows light or dark setting.">Theme</legend><div class="segmented">
@@ -1483,6 +1489,7 @@
   <dialog id="launcher-dialog" class="sheet account-dialog launcher-dialog" aria-labelledby="launcher-title">
     <div class="sheet-head"><div><h2 id="launcher-title">Add to launcher</h2></div><button id="launcher-close" type="button" class="icon-button" aria-label="Close Add to launcher" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <div id="launcher-choose">
+      <p id="launcher-graphics" class="field-help" hidden>Far terrain · Voxy + Photon on supported Fabric versions. Shaders start on. Voxy remembers areas you explore.</p>
       <p class="field-help">Pick where you play. You get a new instance with everything this world needs.</p>
       <ul id="launcher-list" class="launcher-list" aria-label="Minecraft launchers"></ul>
       <p id="launcher-error" class="field-help is-error" role="alert" hidden></p>
