@@ -24,6 +24,7 @@ for (const hung of [false, true]) {
     try {
       await mkdir(source);
       await writeFile(path.join(source, 'eula.txt'), 'eula=true\n');
+      await writeFile(path.join(source, 'server.properties'), 'server-port=0\n');
       await writeFile(path.join(source, 'world.bin'), 'last verified');
       await app.open();
       await app.importExisting(source, true);

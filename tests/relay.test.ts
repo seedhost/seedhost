@@ -18,13 +18,23 @@ const fixture = path.resolve('tools/fake-java-server.mjs');
 const quiet = () => {};
 const held = async (relay: RelayNode) => { await relay.settled(); return relay.custody(); };
 
+// Close relays, apps and sockets before removing the workspace: node:test runs `after` hooks in registration order,
+// and Windows cannot unlink a SQLite file that is still open.
+const cleanups = new WeakMap<TestContext, Array<() => unknown>>();
+function onCleanup(t: TestContext, fn: () => unknown) { const list = cleanups.get(t) ?? []; list.push(fn); cleanups.set(t, list); }
+async function runCleanups(t: TestContext) {
+  const list = cleanups.get(t) ?? [];
+  cleanups.delete(t);
+  for (const fn of list.reverse()) await fn();
+}
 async function workspace(t: TestContext, prefix: string) {
   await mkdir('.test-data', { recursive: true });
   const root = await mkdtemp(path.resolve('.test-data/' + prefix));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(async () => { await runCleanups(t); await rm(root, { recursive: true, force: true }); });
   const source = path.join(root, 'source');
   await mkdir(source);
   await writeFile(path.join(source, 'eula.txt'), 'eula=true\n');
+  await writeFile(path.join(source, 'server.properties'), 'server-port=0\n');
   await writeFile(path.join(source, 'world.bin'), 'original');
   return { root, source };
 }
@@ -32,7 +42,7 @@ async function startRelay(t: TestContext, root: string, identity?: PeerIdentity,
   const relay = new RelayNode(path.join(root, 'relay'), identity ?? await createIdentity(), { log: quiet, ...options });
   await relay.open();
   await relay.listen();
-  t.after(() => relay.close());
+  onCleanup(t, () => relay.close());
   return relay;
 }
 /** A host app that trusts the relay (and vice versa) and uses it as its relay. */
@@ -46,7 +56,7 @@ async function host(t: TestContext, root: string, name: string, relay: RelayNode
     resolveGroupLaunchProfile: async () => ({ executable: process.execPath, args: [fixture, '--lifetime-ms=30000'] }),
   });
   await app.open();
-  t.after(() => app.close().catch(() => {}));
+  onCleanup(t, () => app.close().catch(() => {}));
   await relay.trust(name, id.fingerprint);
   if (!(await app.getState()).peers.some((peer) => peer.fingerprint === relay.identity.fingerprint)) {
     await app.addPeer({ name: 'Relay', fingerprint: relay.identity.fingerprint, ...relay.endpoint! });
@@ -162,10 +172,10 @@ test('a decline cannot cancel custody while another checkout stream can still ac
   const { identity: ib } = await host(t, root, 'b', relay);
   await a.importExisting(source, true); await a.parkAtRelay();
   const other = new RelayNode(path.join(root, 'relay'), relay.identity, { log: quiet });
-  await other.open(); await other.listen(); t.after(() => other.close());
+  await other.open(); await other.listen(); onCleanup(t, () => other.close());
   const first = await connectPeer(ib, relay.identity.fingerprint, relay.endpoint!.host, relay.endpoint!.port);
   const second = await connectPeer(ib, other.identity.fingerprint, other.endpoint!.host, other.endpoint!.port);
-  t.after(() => { first.destroy(); second.destroy(); });
+  onCleanup(t, () => { first.destroy(); second.destroy(); });
   const complete = async (socket: typeof first) => {
     await writeFrame(socket, { type: 'relay', version: 1, op: 'claim' });
     const hello = await readFrame(socket) as {fileCount: number; snapshotId: string};
@@ -262,7 +272,7 @@ test('independent relay cancellation fences a sender paused immediately before c
   await a.importExisting(source, true);
   await a.parkAtRelay();
   const other = new RelayNode(path.join(root, 'relay'), relay.identity, { log: quiet });
-  await other.open(); await other.listen(); t.after(() => other.close());
+  await other.open(); await other.listen(); onCleanup(t, () => other.close());
   const socket = await connectPeer(ib, relay.identity.fingerprint, relay.endpoint!.host, relay.endpoint!.port);
   try {
     await writeFrame(socket, { type: 'relay', version: 1, op: 'claim' });

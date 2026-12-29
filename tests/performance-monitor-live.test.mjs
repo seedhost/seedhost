@@ -43,7 +43,7 @@ async function hostingMember(t, { memberArgs = ['--tick-reply', '--mspt=12.5'] }
   await relay.trust('Owner', owner.identity.fingerprint); await relay.setOwner(owner.identity.fingerprint);
   await owner.addPeer({ name: relay.name, fingerprint: relay.identity.fingerprint, ...relay.endpoint });
   const source = path.join(root, 'source');
-  await mkdir(source); await writeFile(path.join(source, 'world.bin'), 'initial'); await writeFile(path.join(source, 'eula.txt'), 'eula=true\n');
+  await mkdir(source); await writeFile(path.join(source, 'world.bin'), 'initial'); await writeFile(path.join(source, 'eula.txt'), 'eula=true\n'); await writeFile(path.join(source, 'server.properties'), 'server-port=0\n');
   await owner.importExisting(source, true);
   await owner.saveRelay({ fingerprint: relay.identity.fingerprint, parkOnStop: false });
   await member.joinHostingGroup({ code: (await owner.createInvite()).code, name: 'Bob' });
