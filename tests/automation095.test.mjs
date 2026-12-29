@@ -22,6 +22,8 @@ test('a running host welcomes once, rotates announcements and stops only after c
  const root=await mkdtemp(path.join(process.env.TMPDIR,'auto095-')),src=path.join(root,'source');await mkdir(src);
  await writeFile(path.join(src,'eula.txt'),'eula=true\n');await writeFile(path.join(src,'server.properties'),'server-port=48975\n');
  const a=new SeedHostApplication(path.join(root,'data'),await createIdentity());await a.open();
+ // Drive the scheduler by hand only: a timer tick in flight would swallow the manual tick below.
+ clearInterval(a.scheduleTimer);a.scheduleTimer=undefined;if(a.scheduleTick)await a.scheduleTick;
  t.after(async()=>{await a.close();await rm(root,{recursive:true,force:true});});
  await a.importExisting(src,true);const {id}=(await a.getState()).server;
  await a.saveProfile({executable:process.execPath,args:[path.resolve('tools/fake-java-server.mjs'),'--lifetime-ms=60000']});
