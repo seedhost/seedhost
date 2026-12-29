@@ -4681,7 +4681,7 @@ export class SeedHostApplication {
         const mods = await copyServerSideMods(world.mods, path.join(dir, 'mods'));
         const serverId = newServerId();
         // The world keeps the rules it was played with; a server otherwise starts every world as Survival, Easy.
-        await writeFile(path.join(dir, 'server.properties'), propertiesForVersion(newServerProperties('', {
+        await writeFile(path.join(dir, 'server.properties'), propertiesForVersion(patchServerProperties(importedServerProperties(), {
           ...(world.gameMode ? { gamemode: world.gameMode } : {}), ...(world.difficulty ? { difficulty: world.difficulty } : {}), ...(world.hardcore ? { hardcore: true } : {}),
         }), world.gameVersion), 'utf8');
         await addDefaultServerIcon(dir);
@@ -7384,13 +7384,13 @@ export class SeedHostApplication {
             throw new Error('The mod update failed and the previous version could not be put back. Open the Mods tab, remove the broken files and reinstall the mod.', { cause: new AggregateError([error, restoreError]) });
           }
         }
-        if (error instanceof ModConflict) throw error;
         // Don't keep offering a version that can't be installed here; a dropped connection says nothing about it.
         if (!isConnectionProblem(error)) {
           const refused = this.modUpdatesRefused.get(server.id) ?? new Set<string>();
           refused.add(latest.id);
           this.modUpdatesRefused.set(server.id, refused);
         }
+        if (error instanceof ModConflict) throw error;
         if ((error as { code?: unknown })?.code === 'MOD_CHANGE_REFUSED') throw error;
         throw new Error(`Kept the old version. ${(error as Error).message}`, { cause: error });
       }
@@ -7473,7 +7473,7 @@ export class SeedHostApplication {
         if (options.restoreOnRefusal !== false) { await restoreModSet(server.serverDir, stash, target.loader); options.onRestored?.(); }
         this.modNotices.set(server.id, { at: Date.now(), fixes: [], problem: message });
         this.log(message, server.id);
-        throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED', retryModChoice: options.restoreOnRefusal !== false });
+        throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED', retryModChoice: options.restoreOnRefusal !== false && introduced.every(issue => !issue.installFailed) });
       }
       if (phase !== 'remove') {
         try {

@@ -47,6 +47,8 @@ export interface PreflightContext {
 
 export type IssueKind = 'wrong-loader' | 'duplicate' | 'client-only' | 'loader' | 'minecraft' | 'java' | 'missing' | 'dependency-version' | 'breaks';
 export interface PreflightIssue {
+  /** Failed to fetch or write a dependency; trying another version would mask this. */
+  installFailed?: boolean;
   kind: IssueKind;
   /** A second copy that goes because it is made for another Minecraft version, not because it is older. */
   misfit?: boolean;

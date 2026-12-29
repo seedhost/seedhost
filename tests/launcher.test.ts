@@ -195,7 +195,7 @@ test('duplicate start is rejected during startup and while running without repla
 
 test('a dropped stop command is retried once without killing the server', async t => {
   const {server,lines} = await fixture(t, ['--drop-first-stop','--lifetime-ms=18000'], {stopTimeoutMs:15000});
-  await server.start(); await server.stop();
+  await server.start(); await Promise.all([server.stop(), server.stop()]);
   assert.equal(lines.filter(line=>line.includes('console:stop')).length,2);
   assert.equal(server.state,'offline');
 });

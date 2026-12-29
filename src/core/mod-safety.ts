@@ -2,7 +2,7 @@ import { mkdir, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { probeJava, type ServerSetupClient } from './server-setup.js';
 import { readModIndex, modTarget, writeModIndex } from './mod-index.js';
-import { installMod } from './mod-install.js';
+import { installMod, ModConflict } from './mod-install.js';
 import type { ModrinthClient, ModLoader } from './modrinth.js';
 import { addMods, modsDirectory } from './mods.js';
 import {
@@ -144,9 +144,10 @@ export async function runModPreflight(deps: PreflightDeps): Promise<PreflightRep
       const missing = new Map<string, PreflightIssue>();
       for (const issue of todo) if (issue.kind === 'missing' && !missing.has(issue.dependency!.id)) missing.set(issue.dependency!.id, issue);
       for (const [id, issue] of missing) {
-        const added = await copyFromPlayersMods(deps.serverDir, loader, issue) ?? await installRequired(deps, modsDir, id);
+        let installFailed = false;
+        const added = await copyFromPlayersMods(deps.serverDir, loader, issue) ?? await installRequired(deps, modsDir, id, () => { installFailed = true; });
         if (added) { fixes.push(`Added ${added}, which ${issue.modName} needs`); progressed = true; }
-        else for (const each of todo) if (each.kind === 'missing' && each.dependency?.id === id) failed.set(key(each), { ...each, fixable: false, message: `${each.message}, and SeedHost couldn’t find it on Modrinth for ${context.platform === 'fabric' ? 'Fabric' : context.platform} ${context.gameVersion}` });
+        else for (const each of todo) if (each.kind === 'missing' && each.dependency?.id === id) failed.set(key(each), { ...each, fixable: false, ...(installFailed ? { installFailed: true } : {}), message: installFailed ? `${each.message}, and SeedHost couldn’t install it. Check your connection and try again` : `${each.message}, and SeedHost couldn’t find it on Modrinth for ${context.platform === 'fabric' ? 'Fabric' : context.platform} ${context.gameVersion}` });
       }
     }
     if (!progressed) break;
@@ -213,12 +214,15 @@ async function copyFromPlayersMods(serverDir: string, loader: ModLoader | null, 
 }
 
 /** Install a missing required mod from Modrinth; keeps it only if it really provides the id. Returns its title. */
-async function installRequired(deps: PreflightDeps, modsDir: string, id: string): Promise<string | null> {
+async function installRequired(deps: PreflightDeps, modsDir: string, id: string, onFailure: () => void): Promise<string | null> {
   for (const key of modrinthKeys(id)) {
     const before = new Set(await readdir(modsDir).catch(() => [] as string[]));
     let installed: Awaited<ReturnType<typeof installMod>>['installed'];
     try { installed = (await installMod(deps.serverDir, deps.stagingRoot, deps.modrinth, { projectId: key, targets: ['server'] })).installed; }
-    catch { continue; }
+    catch (error) {
+      if (error instanceof ModConflict || (error as { status?: number })?.status === 404) continue;
+      onFailure(); return null;
+    }
     const mods = await readServerMods(modsDir);
     const added = mods.filter((mod) => !before.has(mod.file));
     if (added.some((mod) => mod.provides.some((p) => p.id === id || (id === 'fabric' && p.id === 'fabric-api')))) return installed.find((mod) => mod.projectId === key)?.title ?? installed[0]?.title ?? id;

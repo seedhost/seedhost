@@ -166,6 +166,7 @@ interface LaunchContext {
   shutdownError?: string;
   lastSaveProgress?: number;
   stopAcknowledged?: boolean;
+  stopRetryScheduled?: boolean;
   forceRequested: boolean;
   consoleError?: Error;
   rcon?: RustWebRconClient;
@@ -284,7 +285,9 @@ export class ServerProcess extends EventEmitter {
     }
     const timeout = this.profile.stopTimeoutMs ?? 30_000;
     // A stalled console may miss the first command. Never send again once shutdown is acknowledged.
-    const retry = !this.profile.rustRcon && timeout >= 15000 ? setTimeout(() => {
+    const scheduleRetry = !this.profile.rustRcon && timeout >= 15000 && !launch.stopRetryScheduled;
+    if (scheduleRetry) launch.stopRetryScheduled = true;
+    const retry = scheduleRetry ? setTimeout(() => {
       if (this.launch === launch && !launch.stopAcknowledged && !launch.lastSaveProgress && !launch.shutdownError && !launch.forceRequested && child.stdin.writable && child.exitCode === null) child.stdin.write('stop\n');
     }, 10000) : undefined;
     try { await waitForClose(launch.closed, timeout, () => this.profile.rustRcon && !launch.rustQuitSent
@@ -403,10 +406,11 @@ export class ServerProcess extends EventEmitter {
           if (/^Saving complete\s*$/.test(line.trim())) launch.rustSaveSeen = true;
           if (launch.rustSaveSeen && /\[Raknet\] Server Shutting Down \(quit\)/.test(line)) launch.rustQuitSaved = true;
         }
-        if (launch.stopSent && !this.profile.rustRcon && /(?:^|\[Server thread\/INFO\]: )(?:Saving (?:players|worlds|chunks for level)|ThreadedAnvilChunkStorage .*All chunks are saved|All dimensions are saved)/i.test(line)) {
-          launch.lastSaveProgress = Date.now();
+        if (launch.stopSent && !this.profile.rustRcon) {
+          const message = line.replace(/^(?:\[\d\d:\d\d:\d\d\] )?\[Server thread\/INFO\]:\s*/, '');
+          if (/^(?:Saving (?:players|worlds|chunks for level)|ThreadedAnvilChunkStorage .*All chunks are saved|All dimensions are saved)/i.test(message)) launch.lastSaveProgress = Date.now();
+          if (/^Stopping (?:the )?server\b/i.test(message)) launch.stopAcknowledged = true;
         }
-        if (launch.stopSent && /Stopping (?:the )?server/i.test(line)) launch.stopAcknowledged = true;
         // Minecraft may log a failed shutdown but still exit with status zero.
         if (launch.stopSent && /(?:^|:\s*)Exception stopping the server[.!]?\s*$/.test(line)) {
           launch.shutdownError = 'Minecraft reported “Exception stopping the server”';
