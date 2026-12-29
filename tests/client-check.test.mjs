@@ -87,3 +87,20 @@ test('multiplayer cannot be switched independently', async t => {
     await assert.rejects(app.setServerExtra('alpha','voxySharing',false), /Invalid server setting/);
   } finally { await app.close(); }
 });
+
+test('Quilt client dependencies respect environment', async t => {
+  const dir = await folder(t), filePath = path.join(dir,'sky.jar');
+  const quilt_loader = {group:'test',id:'sky',version:'1.0.0',depends:[{id:'clouds',environment:'client'},{id:'backend',environment:'dedicated_server'}]};
+  await writeZip(filePath,[{name:'quilt.mod.json',data:Buffer.from(JSON.stringify({quilt_loader}))}]);
+  const issues = await checks.clientIssues([{name:'sky.jar',filePath}],'quilt','26.3',null);
+  assert.match(issues.join(' '),/clouds/);
+  assert.doesNotMatch(issues.join(' '),/backend/);
+});
+
+test('sharing needs a matching installed server jar, not just a stale setting', async t => {
+  const dir = await world(await folder(t));
+  const { sharingOn, sharingFile } = await import('../dist/src/core/voxy-sharing.js');
+  await mkdir(path.join(dir,'config'),{recursive:true});
+  await writeFile(path.join(dir,'config',sharingFile),JSON.stringify({shareSeedWithClients:true}));
+  assert.equal(await sharingOn(dir),false);
+});

@@ -168,6 +168,8 @@ export async function syncLauncherPack(pack: SyncedPack, want: WantedPack, signa
     const proposed = new Map(want.files.filter(f => /^mods\/[^/]+\.jar$/i.test(f.name)).map(f => [f.name, f.path]));
     const dir = path.dirname(await checkedPath(folder, 'mods/.seedhost-check'));
     const local: string[] = await readdir(dir).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return []; throw e; });
+    const present = new Set(local.map(name => `mods/${name}`));
+    for (const key of proposed.keys()) if (pack.files[key] && !present.has(key)) proposed.delete(key);
     for (const name of local) {
       if (!/\.jar(?:\.disabled)?$/i.test(name)) continue;
       const key = `mods/${name}`, file = await checkedPath(folder, key);

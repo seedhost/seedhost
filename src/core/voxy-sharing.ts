@@ -50,7 +50,11 @@ async function config(dir:string): Promise<Record<string, unknown>> {
   if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('Invalid Voxy SeedGen server settings.');
   return value;
 }
-export async function sharingOn(dir:string) { return (await config(dir)).shareSeedWithClients === true; }
+export async function sharingOn(dir:string) {
+  if ((await config(dir)).shareSeedWithClients !== true) return false;
+  const target = await modTarget(dir), build = seedBuild(target.gameVersion ?? '');
+  return target.loader === 'fabric' && !!build && (await listMods(dir,'server')).some(mod => mod.name === build.filename);
+}
 export async function setSharing(dir:string, root:string, client:ModrinthClient, enabled:boolean) {
   const settings = await config(dir);
   if (!enabled && settings.shareSeedWithClients !== true) return;

@@ -1,4 +1,4 @@
-import { sharingOn } from './voxy-sharing.js';
+import { sharingOn, seedBuild } from './voxy-sharing.js';
 import { voxyPack } from './voxy-pack.js';
 import { extraView } from './server-extras.js';
 import { clientIssues, type ModPlatform } from './mod-preflight.js';
@@ -436,9 +436,9 @@ type PackMod = { name: string; filePath: string; clientSide: 'required' | 'optio
 /** What a player's game needs for this world: its mods (with whether players need each), other files, and the loader. */
 export interface ClientPackContents { loader: ModLoader | null; gameVersion: string; dependencies: Record<string, string>; loaderVersion: string | null; mods: PackMod[]; files: Array<{ name: string; path: string }> }
 
-export async function packProblems(pack: ClientPackContents, strict = false): Promise<string[]> {
+export async function packProblems(pack: ClientPackContents, strict = false, deferredLoaders?: ReadonlySet<string>): Promise<string[]> {
   if (!pack.loader || isPluginLoader(pack.loader)) return [];
-  return clientIssues(pack.mods.filter(m => m.clientSide !== 'unsupported'), pack.loader as ModPlatform, pack.gameVersion, pack.loaderVersion, strict);
+  return clientIssues(pack.mods.filter(m => m.clientSide !== 'unsupported'), pack.loader as ModPlatform, pack.gameVersion, pack.loaderVersion, strict, deferredLoaders);
 }
 
 export async function clientPackContents(serverDir: string, client?: ModrinthClient, options: { /** For a copy that already exists: "no mods" is an answer, "couldn't ask Modrinth" is an error. */ cache?: string; update?: boolean; inspectOnly?: boolean } = {}): Promise<ClientPackContents> {
@@ -482,7 +482,7 @@ export async function clientPackContents(serverDir: string, client?: ModrinthCli
   }
   const pack: ClientPackContents = { loader, gameVersion, dependencies, loaderVersion, files: (await clientFiles(serverDir)).filter(file => file.name.toLowerCase() !== 'config/seedhost-pack.json'),
     mods: [...combined.values()].map((mod) => ({ name: mod.name, filePath: mod.filePath, versionId: mod.versionId, clientSide: (mod.projectId && sides?.get(mod.projectId)) || 'required' })) };
-  if (options.cache && client && (await extraView(serverDir, 'terrain', loader)).enabled) await voxyPack(pack, client, options.cache, await sharingOn(serverDir));
+  if (options.cache && client && loader === 'fabric' && seedBuild(gameVersion) && (await extraView(serverDir, 'terrain', loader)).enabled) await voxyPack(pack, client, options.cache, await sharingOn(serverDir));
   if (!options.inspectOnly) {
     const [problem] = await packProblems(pack, Boolean(options.cache));
     if (problem) throw new Error(`Client pack not ready: ${problem}`);

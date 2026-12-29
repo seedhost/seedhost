@@ -62,6 +62,10 @@ async function open(t, state, extra = {}) {
           }
           throw new Error('Error invoking remote method \'seedhost:call\': Error: ' + (f.failMessage || 'fixture refusal'));
         }
+        // Ownership changes after Retry, not while Playwright waits for the button to settle.
+        if (method === 'stopServer' && f.transferOnRetry) {
+          f.state.server.ownership = f.state.servers[0].ownership = {state:'transferred', owner:'c'.repeat(64)};
+        }
         if (method === 'getState') return f.state;
         // Stop stays in progress until the test releases it, so each step's progress text can be read.
         if (method === 'stopServer' && f.holdStop) return new Promise((resolve) => { f.releaseStop = resolve; });
@@ -118,8 +122,7 @@ test('a stopped-and-saved world with a pending hand-off is a notice with a Retry
   // The retry uses the ordinary Stop method; with no process running it only publishes.
   await page.evaluate(() => {
     window.fixture.fail = null;
-    window.fixture.state.server.ownership = { state: 'transferred', owner: 'c'.repeat(64) };
-    window.fixture.state.servers[0].ownership = { state: 'transferred', owner: 'c'.repeat(64) };
+    window.fixture.transferOnRetry = true;
   });
   await page.click('#retry-publish');
   await page.waitForFunction(() => document.querySelector('#publish-pending').hidden);

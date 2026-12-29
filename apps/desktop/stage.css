@@ -469,7 +469,7 @@ body.sidebar-collapsed .sidebar .command-open { width:38px; min-width:38px; padd
 body.sidebar-collapsed #worlds-menu :is(.rail-server-name, .rail-empty) { position:static; width:auto; height:auto; clip-path:none; }
 
 /* App preferences: a live landscape gallery beside the interface controls. */
-#settings-panel .page-inner { max-width:1120px; margin-inline:auto; gap:16px; }
+#settings-panel .page-inner { max-width:1120px; margin-inline:0; gap:16px; }
 #settings-panel .settings-form {max-width:none}
 #settings-app:not([hidden]) {display:grid;grid-template-columns:1.22fr 1fr;gap:16px;align-items:start}
 #settings-panel .page-header h1 {font-size:32px;letter-spacing:-.045em}

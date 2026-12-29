@@ -115,7 +115,7 @@ import { copyClosedWorld, copyServerSideMods, type WorldHandoff } from './world-
 import { mirrorSnapshotToFolder, validateMirrorDir, type MirrorResult } from './backup-mirror.js';
 import { buildOperatorPlayerCommand, buildRoutinePlayerCommand, editOfflineOperatorList, editOfflinePlayerList, isOperatorPlayerAction, isRoutinePlayerAction, parsePlayerLogLine, readServerPlayerLists, requiresPlayerName, sanitizePlayerReason } from './player-admin.js';
 import { TICK_PROBE_COMMANDS, TickHealthTracker, isTickProbeLine, type TickHealthSample } from './tick-health.js';
-import { setSharing, sharingOn, sharingFile } from './voxy-sharing.js';
+import { seedBuild, setSharing, sharingOn, sharingFile } from './voxy-sharing.js';
 import { voxyPack } from './voxy-pack.js';
 import { packProblems, clientPackContents, exportClientMrpack, inspectMrpack, parseMrpackArchive, populateServerDirFromMrpack, type MrpackInspection } from './mrpack.js';
 import { annotateVersions, applyPreparedServerUpgrade, compareGameVersions, previewServerUpgrade, switchBackupName, type ServerUpgradePreview } from './server-upgrade.js';
@@ -6928,9 +6928,11 @@ export class SeedHostApplication {
         const { installed } = await this.guardModChange(server, 'add', title, async () => {
           const client = this.options.modrinth ?? new ModrinthClient();
           const result = await enableExtra(server.serverDir, path.join(this.root, 'mod-downloads'), client, extra);
-          if (multiplayer) await setSharing(server.serverDir, this.root, client, true);
           return result;
-        }, value => joinTitles(value.installed), { restoreOnError: true, terrainMaintenance: extra === 'terrain' });
+        }, value => joinTitles(value.installed), {
+          restoreOnError: true, terrainMaintenance: extra === 'terrain',
+          afterCheck: multiplayer ? () => setSharing(server.serverDir, this.root, this.options.modrinth ?? new ModrinthClient(), true) : undefined,
+        });
         this.log(`${title} is on${installed.length ? `: installed ${joinTitles(installed)} from Modrinth` : ''}. ${extra === 'terrain' ? 'Supported launcher packs use Voxy and Photon.' : 'Players need the same mods.'}`);
       } else {
         if (extra === 'terrain') await setSharing(server.serverDir, this.root, this.options.modrinth ?? new ModrinthClient(), false);
@@ -7420,7 +7422,7 @@ export class SeedHostApplication {
    * Run a mod change, then the mod check. Problems the change itself caused are refused: everything is put back
    * exactly (mods, players' mods, mod list, loader) and the reason is named. Fixes are applied and reported.
    */
-  private async guardModChange<T>(server: SavedServer, phase: 'add' | 'update' | 'remove', fallbackName: string, change: () => Promise<T>, describe: (value: T) => string, options: { terrainMaintenance?: boolean; restoreOnRefusal?: boolean; restoreOnError?: boolean; excludeFromKnownFiles?: ReadonlySet<string>; onRestored?: () => void } = {}): Promise<T> {
+  private async guardModChange<T>(server: SavedServer, phase: 'add' | 'update' | 'remove', fallbackName: string, change: () => Promise<T>, describe: (value: T) => string, options: { afterCheck?: () => Promise<void>; terrainMaintenance?: boolean; restoreOnRefusal?: boolean; restoreOnError?: boolean; excludeFromKnownFiles?: ReadonlySet<string>; onRestored?: () => void } = {}): Promise<T> {
     const target = await modTarget(server.serverDir, await readModIndex(server.serverDir)).catch(() => null);
     if (!target?.loader || !['fabric', 'quilt', 'forge', 'neoforge'].includes(target.loader)) return change();
     await mkdir(path.join(this.root, 'mod-downloads'), { recursive: true });
@@ -7430,12 +7432,12 @@ export class SeedHostApplication {
       await captureModSet(server.serverDir, stash, target.loader);
       const before = await currentModIssues(server.serverDir, server.profile.executable || null).catch(() => []);
       const namesBefore = new Set((await listMods(server.serverDir, 'server', target.loader)).map(mod => mod.name));
-      const inspectPack = async (outgoing = false) => {
+      const inspectPack = async (deferredLoaders?: ReadonlySet<string>) => {
         const pack = await clientPackContents(server.serverDir, undefined, { update: true, inspectOnly: true });
-        if (outgoing && (await extraView(server.serverDir, 'terrain', target.loader)).enabled) {
+        if (!options.terrainMaintenance && target.loader === 'fabric' && seedBuild(pack.gameVersion) && (await extraView(server.serverDir, 'terrain', target.loader)).enabled) {
           await voxyPack(pack, this.options.modrinth ?? new ModrinthClient(), this.root, await sharingOn(server.serverDir));
         }
-        return packProblems(pack);
+        return packProblems(pack, false, deferredLoaders);
       };
       const priorPack = new Set(phase === 'remove' ? [] : await inspectPack());
       const known = new Set(before.filter(issue => !options.excludeFromKnownFiles?.has(issue.file)).map(issueKey));
@@ -7450,10 +7452,19 @@ export class SeedHostApplication {
       }
       const added = new Set((await listMods(server.serverDir, 'server', target.loader)).map(mod => mod.name).filter(name => !namesBefore.has(name)));
       const report = await runModPreflight({ ...this.preflightDeps(server, phase !== 'remove', busyPrefix), added });
+      const introduced = report?.blocking.filter(issue => !known.has(issueKey(issue)) && !issue.retryAtStart) ?? [];
+      if (introduced.length) {
+        const message = refusedChangeMessage(phase, describe(value) || fallbackName, introduced);
+        if (options.restoreOnRefusal !== false) { await restoreModSet(server.serverDir, stash, target.loader); options.onRestored?.(); }
+        this.modNotices.set(server.id, { at: Date.now(), fixes: [], problem: message });
+        this.log(message, server.id);
+        throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED' });
+      }
       if (phase !== 'remove') {
         try {
-          const issue = (await inspectPack(!options.terrainMaintenance && target.loader === 'fabric')).find(message => !priorPack.has(message));
+          const issue = (await inspectPack(new Set(report?.blocking.filter(issue => issue.retryAtStart).map(issue => issue.file)))).find(message => !priorPack.has(message));
           if (issue) throw new Error(issue);
+          await options.afterCheck?.();
         } catch (error) {
           await restoreModSet(server.serverDir, stash, target.loader); options.onRestored?.();
           const message = `Client pack unchanged. ${error instanceof Error ? error.message : 'Could not check the mods. Try again.'}`;
@@ -7462,14 +7473,6 @@ export class SeedHostApplication {
         }
       }
       if (!report) return value;
-      const introduced = report.blocking.filter(issue => !known.has(issueKey(issue)) && !issue.retryAtStart);
-      if (introduced.length) {
-        const message = refusedChangeMessage(phase, describe(value) || fallbackName, introduced);
-        if (options.restoreOnRefusal !== false) { await restoreModSet(server.serverDir, stash, target.loader); options.onRestored?.(); }
-        this.modNotices.set(server.id, { at: Date.now(), fixes: [], problem: message });
-        this.log(message, server.id);
-        throw Object.assign(new Error(message), { code: 'MOD_CHANGE_REFUSED' });
-      }
       this.noteModCheck(server, report, report.blocking.length ? describeBlockingIssues(report.blocking) : null);
       return value;
     } finally { await rm(stash, { recursive: true, force: true }).catch(() => undefined); }

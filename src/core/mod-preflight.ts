@@ -111,13 +111,13 @@ function fabricDeps(record: unknown): ModDependency[] {
  * quilt.mod.json dependencies (https://github.com/QuiltMC/rfcs, 0002). Left to Quilt itself, because they may not
  * count here: optional ones, those only players' games have, "any of these" lists, and those with an `unless`.
  */
-function quiltDeps(list: unknown): ModDependency[] {
+function quiltDeps(list: unknown, client = false): ModDependency[] {
   if (!Array.isArray(list)) return [];
   const out: ModDependency[] = [];
   for (const item of list) {
     if (typeof item === 'string') { out.push({ id: item.replace(/^[^:]+:/, ''), ranges: ['*'], style: 'fabric' }); continue; }
     const entry = obj(item);
-    if (entry.optional === true || entry.unless !== undefined || entry.environment === 'client' || typeof entry.id !== 'string') continue;
+    if (entry.optional === true || entry.unless !== undefined || (client ? ['server','dedicated_server'].includes(String(entry.environment)) : entry.environment === 'client') || typeof entry.id !== 'string') continue;
     const versions = entry.versions;
     // A bare "1.2.0" means any 1.x from there on, unlike in Fabric.
     const range = (value: string) => /^\d/.test(value.trim()) && !/[x*]/i.test(value.split(/[-+]/)[0]!) ? '^' + value.trim() : value;
@@ -199,7 +199,7 @@ async function readJar(source: ZipSource, depth: number, budget: { nested: numbe
     }
     perPlatform.quilt = {
       id: quiltLoader.id, name: str(obj(quiltLoader.metadata).name, 64) || quiltLoader.id, version, environment,
-      depends: quiltDeps(quiltLoader.depends), breaks: quiltDeps(quiltLoader.breaks), provides,
+      depends: quiltDeps(quiltLoader.depends, budget.client), breaks: quiltDeps(quiltLoader.breaks, budget.client), provides,
     };
     const nested: string[] = [];
     if (Array.isArray(quiltLoader.jars)) for (const file of quiltLoader.jars) if (typeof file === 'string') nested.push(file);
@@ -585,10 +585,10 @@ export async function clientMetadata(files: readonly { name: string; filePath: s
   return mods;
 }
 
-export async function clientIssues(files: readonly {name: string; filePath: string}[], platform: ModPlatform, gameVersion: string | null, loaderVersion: string | null, strict = false): Promise<string[]> {
+export async function clientIssues(files: readonly {name: string; filePath: string}[], platform: ModPlatform, gameVersion: string | null, loaderVersion: string | null, strict = false, deferredLoaders?: ReadonlySet<string>): Promise<string[]> {
   const mods = await clientMetadata(files, strict);
   const active = mods.filter(mod => (mod.perPlatform?.[platform] ?? mod).environment !== 'server');
   const issues = checkMods({ platform, gameVersion, loaderVersion, javaMajor: null, client: true }, active);
-  return issues.map(issue => issue.message.replaceAll('this server', 'your client pack') + '. ' +
+  return issues.filter(issue => issue.kind !== 'loader' || !deferredLoaders?.has(issue.file)).map(issue => issue.message.replaceAll('this server', 'your client pack') + '. ' +
     (issue.kind === 'missing' ? 'Add the required mod to the client pack first.' : issue.kind === 'duplicate' ? 'Keep only one copy.' : 'Choose a compatible version or remove the conflicting mod.'));
 }

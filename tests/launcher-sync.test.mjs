@@ -193,3 +193,19 @@ test('a conflicting launcher-local mod prevents an automatic pack change',async 
   assert.match(result.pack.problem,/local.*incoming/);
   assert.equal(await readFile(path.join(game(),'mods/keep.jar'),'utf8'),'old');
 });
+
+test('a deleted managed library cannot satisfy a new dependency', async t => {
+  const {host,want,install,game}=await setup(t);
+  const {writeZip}=await import('../dist/src/core/zip.js');
+  const pack=await install({'mods/lib.jar':'original'});
+  await rm(path.join(game(),'mods/lib.jar'));
+  const next=await want({});
+  for (const id of ['lib','dependent']) {
+    const source=path.join(game(),id+'.jar');
+    await writeZip(source,[{name:'fabric.mod.json',data:Buffer.from(JSON.stringify({schemaVersion:1,id,version:'1.0',depends:id==='lib'?{}:{lib:'*'}}))}]);
+    next.files.push({name:'mods/'+id+'.jar',path:source});
+  }
+  const result=await syncLauncherPack(pack,next,'next',host);
+  assert.match(result.pack.problem,/dependent.*lib/i);
+  assert.deepEqual(await mods(game()),[]);
+});
