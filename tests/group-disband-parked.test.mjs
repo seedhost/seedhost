@@ -32,6 +32,17 @@ async function parkedGroup(t) {
   return { app, relay, identity, server };
 }
 
+test('owner deletion verifies the parked group and refuses a changed binding', async t => {
+  const {app, relay, server} = await parkedGroup(t);
+  const fp=relay.identity.fingerprint;
+  assert.equal(await app.ownsGroupForDelete(fp),true);
+  await assert.rejects(app.deleteServer(server.id,null),/Group changed/);
+  await app.checkGroupDisband(server.id,fp);
+  assert.equal((await app.disbandGroup(server.id,fp,true)).disbanded,true);
+  await app.deleteServer(server.id,null);
+  assert.equal((await app.getState()).servers.length,0);
+});
+
 test('the owner can disband a group whose world rests on the always-on PC; the world comes back to this PC', async (t) => {
   const { app, relay, identity, server } = await parkedGroup(t);
   const result = await app.disbandGroup(server.id, relay.identity.fingerprint);

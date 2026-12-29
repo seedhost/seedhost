@@ -128,6 +128,7 @@ test('a singleplayer world becomes a Fabric server that keeps its rules, players
   assert.equal(await readFile(path.join(server.serverDir, 'world', 'playerdata', 'a.dat'), 'utf8'), 'inventory');
   assert.deepEqual(await readdir(path.join(server.serverDir, 'mods')), ['lithium.jar']);
   const properties = await readFile(path.join(server.serverDir, 'server.properties'), 'utf8');
+  assert.doesNotMatch(properties, /^spawn-protection=/m);
   assert.match(properties, /^gamemode=creative$/m); assert.match(properties, /^difficulty=hard$/m);
   assert.deepEqual(f.asked.map(i => [i.loader, i.gameVersion]), [['fabric', '26.4']]);
   const after = await stat(path.join(world, 'level.dat'));

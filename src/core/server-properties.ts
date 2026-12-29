@@ -109,11 +109,16 @@ export function effectiveServerPort(text: string): number {
   return port >= 1 && port <= 65535 ? port : 25565;
 }
 
+/** Existing worlds without a file retain vanilla spawn protection. */
+export function importedServerProperties(port = 25565): string {
+  return patchServerProperties('', { 'white-list': 'false', 'enforce-whitelist': 'false', ...(port !== 25565 ? { 'server-port': port } : {}) });
+}
+
 /** A brand-new world opens to friends straight away: no whitelist until the owner turns one on (Players page). */
-export const NEW_SERVER_DEFAULTS: ServerPropertyPatch = { 'white-list': 'false', 'enforce-whitelist': 'false' };
+export const NEW_SERVER_DEFAULTS: ServerPropertyPatch = { 'white-list': 'false', 'enforce-whitelist': 'false', 'spawn-protection': '0' };
 
 /**
- * server.properties for a world SeedHost just created (or imported without a file of its own): the new-world
+ * server.properties for a world SeedHost just created: the new-world
  * defaults fill in only keys the file does not set yet (a modpack's own choice is kept), then `choices` (port,
  * difficulty, Hardcore from the setup guide) are written as given.
  */

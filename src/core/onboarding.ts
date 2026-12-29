@@ -148,7 +148,7 @@ export async function saveOnboarding(root: string, input: unknown, serverId?: st
   try {
     // Windows ordinary readers can deny delete-sharing. Keep atomic replacement and
     // the staged bytes; retry only transient sharing denials, never unlink the target.
-    const delays = process.platform === 'win32' ? [10, 20, 40, 80, 160] : [];
+    const delays = process.platform === 'win32' ? [10, 20, 40, 80, 160, 250, 350, 500, 600] : [];
     for (let attempt = 0; ; attempt++) {
       const target = await readOnboarding(root, false, serverId);
       if (target.error) throw new Error(target.error);

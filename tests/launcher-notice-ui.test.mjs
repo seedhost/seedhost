@@ -22,6 +22,8 @@ for (const [size, theme] of [[[960, 660], 'dark'], [[1280, 820], 'light']]) test
   await qa.open(); await qa.tab('mods-tab'); await page.click('#installed-mods-toggle'); await page.click('#add-to-launcher');
   await page.waitForSelector('#launcher-list button');
   assert.equal(await page.locator('#launcher-list button:disabled').count(), 2);
+  assert.match(await page.innerText('[data-launcher=modrinth]'), /unpublished/i);
+  assert.doesNotMatch(await page.innerText('[data-launcher=prism]'), /unpublished/i);
   const icons = await page.locator('#launcher-list button img').evaluateAll(async images => Promise.all(images.map(async img => {
     await img.decode();
     return [img.closest('button').dataset.launcher, img.getAttribute('src'), img.naturalWidth >= 36, img.alt];
@@ -36,6 +38,22 @@ for (const [size, theme] of [[[960, 660], 'dark'], [[1280, 820], 'light']]) test
   const calls = await page.evaluate(() => window.dashboardFixture.read().calls);
   assert.deepEqual(calls.filter(c => c.method === 'addPackToLauncher').map(c => c.payload), [{ launcher: 'prism' }]);
   assert.ok(calls.some(c => c.method === 'exportClientMrpack'));
+});
+
+test('Modrinth handoff explains the warning and identifies the exact local file', async t => {
+  const { qa, page } = await setup(t, [960, 660], 'dark');
+  await qa.reset(f => {
+    f.serverMap.alpha.mods = f.state.server.mods = { server: [], client: [{ name: 'sodium.jar', size: 1250000 }] };
+    f.responses = { listLaunchers: { value: [{ id: 'modrinth', name: 'Modrinth App', installed: true, reason: null }] },
+      addPackToLauncher: { value: { launcher: 'modrinth', launcherName: 'Modrinth App', instance: 'Mossy Hollow (SeedHost)', state: 'handed', opened: true } } };
+  });
+  await qa.open(); await qa.tab('mods-tab'); await page.click('#installed-mods-toggle'); await page.click('#add-to-launcher');
+  await page.click('[data-launcher=modrinth]'); await page.waitForSelector('#launcher-done');
+  const text = await page.innerText('#launcher-done');
+  assert.match(text, /Unknown file/i);
+  assert.ok(text.includes('Mossy Hollow (SeedHost).mrpack'));
+  assert.match(text, /trust/i);
+  if (process.env.SEED_SHOTS) await page.locator('#launcher-dialog').screenshot({ path: path.join(process.env.SEED_SHOTS, 'modrinth-done.png') });
 });
 
 /** Banners run 15 times faster. */

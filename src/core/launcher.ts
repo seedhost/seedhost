@@ -164,17 +164,25 @@ interface LaunchContext {
   rustQuitSent?: boolean;
   rustQuitting?: Promise<void>;
   shutdownError?: string;
+  lastSaveProgress?: number;
+  stopAcknowledged?: boolean;
+  stopRetryScheduled?: boolean;
   forceRequested: boolean;
   consoleError?: Error;
   rcon?: RustWebRconClient;
   rconPollTimer?: ReturnType<typeof setInterval>;
 }
 
-async function waitForClose(closed: Promise<void>, timeoutMs: number, timeoutMessage: () => string): Promise<void> {
+async function waitForClose(closed: Promise<void>, timeoutMs: number, timeoutMessage: () => string, extend?: () => number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([closed, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(timeoutMessage())), timeoutMs);
+      const expire = () => reject(new Error(timeoutMessage()));
+      timer = setTimeout(() => {
+        const extra = extend?.() ?? 0;
+        if (extra > 0) timer = setTimeout(expire, extra);
+        else expire();
+      }, timeoutMs);
     })]);
   } finally { clearTimeout(timer); }
 }
@@ -275,9 +283,20 @@ export class ServerProcess extends EventEmitter {
         child.stdin.write('stop\n');
       }
     }
-    await waitForClose(launch.closed, this.profile.stopTimeoutMs ?? 30_000, () => this.profile.rustRcon && !launch.rustQuitSent
+    const timeout = this.profile.stopTimeoutMs ?? 30_000;
+    // A stalled console may miss the first command. Never send again once shutdown is acknowledged.
+    const scheduleRetry = !this.profile.rustRcon && timeout >= 15000 && !launch.stopRetryScheduled;
+    if (scheduleRetry) launch.stopRetryScheduled = true;
+    const retry = scheduleRetry ? setTimeout(() => {
+      if (this.launch === launch && !launch.stopAcknowledged && !launch.lastSaveProgress && !launch.shutdownError && !launch.forceRequested && child.stdin.writable && child.exitCode === null) child.stdin.write('stop\n');
+    }, 10000) : undefined;
+    try { await waitForClose(launch.closed, timeout, () => this.profile.rustRcon && !launch.rustQuitSent
       ? 'The Rust server is still running: its console can’t be reached, so it can’t be told to save. SeedHost keeps trying and stops it once it has saved. Force stop loses everything since its last save.'
-      : `${launch.shutdownError ? 'Minecraft reported an error during shutdown. ' : ''}Graceful stop timed out; child is still owned. Explicit force-stop risks data loss.`);
+      : `${launch.shutdownError ? 'Minecraft reported an error during shutdown. ' : ''}Graceful stop timed out; child is still owned. Explicit force-stop risks data loss.`, () => {
+      if (!launch.lastSaveProgress || launch.shutdownError || launch.forceRequested || Date.now() - launch.lastSaveProgress > 30000) return 0;
+      this.emit('line', 'Minecraft is still saving. Waiting for it to close safely…');
+      return Math.min(timeout, 60000);
+    }); } finally { clearTimeout(retry); }
     if (launch.consoleError) {
       this.setState('failed', launch);
       throw new Error(`Server console write failed during graceful stop: ${launch.consoleError.message}; save completion is unconfirmed.`, {
@@ -386,6 +405,11 @@ export class ServerProcess extends EventEmitter {
         if (this.profile.rustRcon && launch.stopSent) {
           if (/^Saving complete\s*$/.test(line.trim())) launch.rustSaveSeen = true;
           if (launch.rustSaveSeen && /\[Raknet\] Server Shutting Down \(quit\)/.test(line)) launch.rustQuitSaved = true;
+        }
+        if (launch.stopSent && !this.profile.rustRcon) {
+          const message = line.replace(/^(?:(?:\[\d\d:\d\d:\d\d\] )?\[Server thread\/INFO\]|\[\d\d:\d\d:\d\d INFO\]):\s*/, '');
+          if (/^(?:Saving (?:players|worlds|chunks for level)|ThreadedAnvilChunkStorage .*All chunks are saved|All dimensions are saved)/i.test(message)) launch.lastSaveProgress = Date.now();
+          if (/^Stopping (?:the )?server\b/i.test(message)) launch.stopAcknowledged = true;
         }
         // Minecraft may log a failed shutdown but still exit with status zero.
         if (launch.stopSent && /(?:^|:\s*)Exception stopping the server[.!]?\s*$/.test(line)) {

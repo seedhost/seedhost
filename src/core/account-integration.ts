@@ -13,6 +13,17 @@ import { GROUP_MIN_LABEL, tooOldForGroups, validAppVersion } from './app-version
 import { acceptFailureError, type AcceptContext } from './accept-failure.js';
 import { MAX_PROFILE_BATCH, profileBio, profileColor, validateProfilePhoto, type PublicProfile } from './account-profile.js';
 
+// Windows scanners can briefly lock the encrypted session. Retry local I/O, never the account operation.
+async function sessionIO<T>(work:()=>Promise<T>,delays=[50,100,200,400,600]):Promise<T>{
+  for(let attempt=0;;attempt++){
+    try{return await work();}
+    catch(error){
+      const code=(error as NodeJS.ErrnoException).code;
+      if(process.platform!=='win32'||attempt>=delays.length||!['EBUSY','EPERM','EACCES'].includes(code??''))throw error;
+      await new Promise(resolve=>setTimeout(resolve,delays[attempt]));
+    }
+  }
+}
 interface Vault { encrypt(value:string):Buffer; decrypt(value:Buffer):string }
 interface Session { username:string; token:string; expiresAt:number; service:AccountEndpoint }
 interface InvitationPreview { id:string; from:string; expiresAt:number }
@@ -71,7 +82,7 @@ export class AccountIntegration {
     const key=`${info.ino}:${info.size}:${info.mtimeNs}`;
     if(this.sessionCache&&this.sessionCache.key===key)return {...this.sessionCache.session};
     let bytes:Buffer;
-    try{bytes=await readFile(this.file);}
+    try{bytes=await sessionIO(()=>readFile(this.file));}
     catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT'){this.sessionCache=undefined;return null;}throw e;}
     try {
       const v=JSON.parse(this.vault.decrypt(bytes)) as Session;
@@ -83,7 +94,7 @@ export class AccountIntegration {
   private async store(s:Session){
     const encrypted=this.vault.encrypt(JSON.stringify(s));
     this.sessionCache=undefined;
-    await durableWriteFile(this.file,encrypted,{ensureDir:true,mode:0o600});
+    await sessionIO(()=>durableWriteFile(this.file,encrypted,{ensureDir:true,mode:0o600}),[250]);
   }
   async status(){
     if(!this.client)return {configured:false,signedIn:false,online:false,username:null,detail:'Online accounts are not connected in this build yet. Local hosting still works.'};
@@ -534,8 +545,8 @@ export class AccountIntegration {
   }
   /** Disband exactly as the application does, then withdraw the invitations already delivered for that group. The
    *  withdrawal is best effort and bounded: it never fails, undoes or holds up a verified disband. */
-  async disbandGroup(id:string,fingerprint:string){
-    const result=await this.app.disbandGroup(id,fingerprint);
+  async disbandGroup(id:string,fingerprint:string,forDelete=false){
+    const result=await this.app.disbandGroup(id,fingerprint,forDelete);
     if(result.disbanded===false)return result;
     let timer:NodeJS.Timeout|undefined;
     await Promise.race([this.retractClosedGroups([fingerprint]),new Promise<void>(resolve=>{timer=setTimeout(resolve,this.retractWaitMs);timer.unref?.();})]);

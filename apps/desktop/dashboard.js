@@ -511,6 +511,16 @@
       }
       const fieldErr = el('p', 'field-help property-error'); fieldErr.id = 'property-error-' + field; fieldErr.setAttribute('role', 'alert'); fieldErr.hidden = true;
       copy.append(fieldErr);
+      if (field === 'spawn-protection') {
+        const allow = button('Allow building at spawn', 'button button-small');
+        allow.id = 'allow-spawn-build'; allow.type = 'button';
+        allow.addEventListener('click', () => {
+          if (input.disabled) return;
+          input.value = '0'; input.dispatchEvent(new Event('input', { bubbles: true }));
+          schedulePropertiesAutosave(true);
+        });
+        copy.append(allow);
+      }
       group.append(copy, input); groupBox.append(group);
     }
   }
@@ -582,6 +592,10 @@
       if (!propertiesDirty.has(field)) {
         if (kind === 'boolean') { input.checked = value === true; input.indeterminate = value === undefined; }
         else input.value = value == null ? '' : String(value);
+      }
+      if (field === 'spawn-protection') {
+        const allow = $('allow-spawn-build');
+        allow.disabled = input.disabled; allow.hidden = input.value === '0';
       }
       const errMsg = propertiesDirty.has(field) ? validatePropertyField(field) : null;
       if (errMsg) invalidCount++;
@@ -2754,7 +2768,13 @@
   $('server-list').addEventListener('click', event => {
     const target = event.target instanceof Element ? event.target : null; if (!target) return;
     const remove = target.closest('button[data-action="delete"]');
-    if (remove && !remove.disabled) { if (pendingDelete === remove.dataset.id) closeDeleteConfirm(); else openDeleteConfirm(remove.dataset.id); return; }
+    if (remove && !remove.disabled) {
+      // Group ownership is verified in main. Ask once there, never on a stale card.
+      if (state?.servers?.some(entry => entry.id === remove.dataset.id && entry.group)) {
+        void hooks.runAction('deleteServer', { id: remove.dataset.id }, () => { $('server-list').dataset.signature = ''; });
+        return;
+      }
+      if (pendingDelete === remove.dataset.id) closeDeleteConfirm(); else openDeleteConfirm(remove.dataset.id); return; }
     if (target.closest('.delete-confirm-cancel')) { closeDeleteConfirm(); return; }
     // renderer.js runs the delete for this button; the card closes its question either way.
     if (target.closest('.delete-confirm-go') && !target.closest('.delete-confirm-go').disabled) closeDeleteConfirm(false);

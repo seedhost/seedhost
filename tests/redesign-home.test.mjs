@@ -61,6 +61,30 @@ test('first run: one clear welcome with sentence-case actions, no empty list lab
   assert.deepEqual(errors, []);
 });
 
+test('single world keeps the join address, note and Copy inside the panel', async () => {
+  const original = await page.evaluate(() => [innerWidth,innerHeight]);
+  try {
+    for (const [width,height,address] of [[1280,820,'substrate-learned.tun.ply.gg'],[960,660,'a'.repeat(61)+'.long-address.example.org:23456']]) {
+      await app.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows()[0].setContentSize(...size),[width,height]);
+      await reset(f=>{
+        const entry=f.state.servers[0]; f.state.servers=[entry];
+        entry.publicJoinAddress={source:'playit',targetServerId:entry.id,address,shared:true,reachability:'unverified'};
+      });
+      const panel=page.locator('#server-list > .server-row:only-child .server-card-address');
+      await panel.locator('.server-address-value').filter({hasText:address}).waitFor();
+      if(process.env.JOIN_SHOT) await panel.screenshot({path:process.env.JOIN_SHOT+width+'.png'});
+      const fits=await panel.evaluate(node=>{
+        const box=node.getBoundingClientRect();
+        return [...node.children].filter(el=>el.offsetWidth).every(el=>{
+          const r=el.getBoundingClientRect();
+          return r.left>=box.left+10 && r.right<=box.right-10 && r.top>=box.top+8 && r.bottom<=box.bottom-8 && el.scrollWidth<=el.clientWidth+1;
+        });
+      });
+      assert.ok(fits,`address panel needs breathing room at ${width}`);
+    }
+  } finally { await app.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows()[0].setContentSize(...size),original); }
+});
+
 test('world cards: plain labels, a muted missing address, no "unknown" owner, and the rule shown once with two worlds', async () => {
   await reset();
   assert.equal(await page.locator('#server-library-title').isVisible(), true);

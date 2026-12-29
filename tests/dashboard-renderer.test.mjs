@@ -182,7 +182,7 @@ test('signed-in guide sends and accepts friends inline while preserving progress
 test('Hardcore and safe additional controls save only edited fields and verify readback', async () => {
   await reset(); await click('#server-list [data-action="open"][data-id="alpha"]'); await click('#world-settings-tab'); await click('#server-settings-tab');
   for (const id of ['hardcore', 'allow-flight', 'spawn-protection']) assert.equal(await page.locator('#property-' + id).count(), 1);
-  await page.locator('#property-hardcore').check(); await page.locator('#property-allow-flight').check(); await page.locator('#property-spawn-protection').fill('0');
+  await page.locator('#property-hardcore').check(); await page.locator('#property-allow-flight').check(); await page.locator('#allow-spawn-build').click();
   await page.waitForFunction(() => {
     const calls = window.dashboardFixture.read().calls.filter(c => c.method === 'saveServerSettings');
     const merged = Object.assign({}, ...calls.map(c => c.payload.settings));

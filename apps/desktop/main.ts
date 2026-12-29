@@ -1057,10 +1057,25 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const target=state.servers.find(entry=>entry.id===p.id);
           if(!target)throw new Error('That server is no longer in the library. Refresh and try again.');
           const handedBack=Boolean(target.group)&&(target as any).ownership?.state==='transferred'&&(target as any).ownership?.owner!==(state as any).deviceId;
-          if(!await confirm('Delete “'+target.name+'” from this PC?',handedBack
+          const fp=target.group?.fingerprint ?? null;
+          const ownerDelete=fp && await backend.ownsGroupForDelete(fp);
+          if(!await confirm(ownerDelete?'Disband & delete “'+target.name+'”?':'Delete “'+target.name+'” from this PC?',ownerDelete
+            ?'This closes the hosting group for everyone. Members lose their copies and backups, including offline members when they reconnect. Your world, its backups and the group’s playit.gg address will also be deleted. This cannot be undone.'
+            :handedBack
             ?'This PC leaves the hosting group and deletes its copy of this world, its saved backups and this copy’s playit.gg address. The group keeps the world with every change you handed back, and its own playit.gg address (if the group was closed, this copy is simply removed). This cannot be undone.'
-            :'This permanently deletes this app’s managed copy of that server, its saved backups and its ownership record on this PC. Also removed from playit.gg: its address, this PC’s playit agent once no other world here uses it, and the group’s address if you own the group. Other servers and the folder you originally imported are not touched. This cannot be undone.','Delete server'))return null;
-          const deleted=await backend.deleteServer(p.id);
+            :'This permanently deletes this app’s managed copy of that server, its saved backups and its ownership record on this PC. Also removed from playit.gg: its address, this PC’s playit agent once no other world here uses it, and the group’s address if you own the group. Other servers and the folder you originally imported are not touched. This cannot be undone.',ownerDelete?'Disband & delete':'Delete server'))return null;
+          let groupCleanup;
+          if(ownerDelete && fp){
+            const current=(await backend.getState()).servers.find(entry=>entry.id===p.id);
+            if(current?.group?.fingerprint!==fp)throw new Error('Hosting group changed. Nothing deleted.');
+            if(!current.active){ ++publicSelectionEpoch; await backend.selectServer(p.id); }
+            await backend.checkGroupDisband(p.id,fp);
+            const closed=await accounts.disbandGroup(p.id,fp,true);
+            if(closed.disbanded!==true)throw new Error('The group has not closed. Your world was kept.');
+            if('playit' in closed)groupCleanup=closed.playit;
+          }
+          const deleted=await backend.deleteServer(p.id,ownerDelete?null:fp);
+          if(groupCleanup)deleted.playit=groupCleanup;
           if(typeof oldAddressChoices!=='undefined')await oldAddressChoices?.done(p.id).catch(()=>undefined);
           // Remove the account agent only after confirmed tunnel cleanup.
           let tunnel:'removed'|'later'='later',agentRetired=false,agentPending=false;

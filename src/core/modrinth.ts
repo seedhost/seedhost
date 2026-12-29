@@ -298,7 +298,7 @@ export class ModrinthClient {
     const value = await this.json(`/project/${encodeURIComponent(key)}`) as Record<string, unknown>;
     if (!isProjectKey(value?.id) || !isProjectKey(value.slug)) throw new Error('Modrinth returned an unexpected project');
     if (value.project_type !== undefined && value.project_type !== expectedType && !(expectedType === 'plugin' && value.project_type === 'mod')) {
-      throw new Error(`${str(value.title, 80)} is not a ${expectedType}`);
+      throw Object.assign(new Error(`${str(value.title, 80)} is not a ${expectedType}`), {code:'MOD_PLACEMENT'});
     }
     if (expectedType === 'plugin') {
       return { id: value.id, slug: value.slug, title: str(value.title, 120) || value.slug, placement: ['server'], supportedSides: ['server'] };
@@ -311,7 +311,7 @@ export class ModrinthClient {
   }
 
   /** Newest compatible version, preferring releases over betas and alphas. */
-  async compatibleVersion(key: string, target: { loader: ModLoader; gameVersion: string }, title = key, notAfter?: string): Promise<ModVersion> {
+  async compatibleVersion(key: string, target: { loader: ModLoader; gameVersion: string }, title = key, notAfter?: string, excluded?: ReadonlySet<string>): Promise<ModVersion> {
     assertModTarget(target);
     if (!isProjectKey(key)) throw new Error('Invalid Modrinth project id');
     const loaders = compatibleModrinthLoaders(target.loader);
@@ -319,10 +319,11 @@ export class ModrinthClient {
     const versions = await this.json(`/project/${encodeURIComponent(key)}/version?${params}`);
     if (!Array.isArray(versions)) throw new Error('Modrinth returned an unexpected version list');
     const rank = (type: unknown) => type === 'release' ? 0 : type === 'beta' ? 1 : 2;
-    const chosen = versions.map((v) => v as Record<string, unknown>)
+    const ranked = versions.map((v) => v as Record<string, unknown>)
       .filter((v) => v && publishedBy(v, notAfter) && Array.isArray(v.files) && v.files.length && Array.isArray(v.game_versions) && v.game_versions.includes(target.gameVersion) && Array.isArray(v.loaders) && v.loaders.some((loader) => typeof loader === 'string' && loaders.includes(loader)))
-      .sort((a, b) => rank(a.version_type) - rank(b.version_type) || publishedTimestamp(b) - publishedTimestamp(a))[0];
-    if (!chosen) throw new Error(`${title} has no version for ${target.loader} ${target.gameVersion}`);
+      .sort((a, b) => rank(a.version_type) - rank(b.version_type) || publishedTimestamp(b) - publishedTimestamp(a));
+    const chosen = ranked.find(v => v.version_type === ranked[0]?.version_type && !excluded?.has(String(v.id)));
+    if (!chosen) throw Object.assign(new Error(`${title} has no version for ${target.loader} ${target.gameVersion}`), {code:'NO_MOD_VERSION'});
     return parseVersion(chosen);
   }
 
@@ -331,7 +332,7 @@ export class ModrinthClient {
    * use (see chooseModUpdate). One request for the project's versions on this loader and Minecraft version; the
    * installed version is looked up by id only when it isn't among them.
    */
-  async updateFor(projectId: string, installedVersionId: string, target: { loader: ModLoader; gameVersion: string }, notAfter?: string): Promise<ModVersion | null> {
+  async updateFor(projectId: string, installedVersionId: string, target: { loader: ModLoader; gameVersion: string }, notAfter?: string, excluded?: ReadonlySet<string>): Promise<ModVersion | null> {
     assertModTarget(target);
     if (!isProjectKey(projectId) || !isProjectKey(installedVersionId)) throw new Error('Invalid Modrinth project or version id');
     const params = new URLSearchParams({ loaders: JSON.stringify(compatibleModrinthLoaders(target.loader)), game_versions: JSON.stringify([target.gameVersion]) });
@@ -344,7 +345,7 @@ export class ModrinthClient {
       if (!value || value.id !== installedVersionId || value.project_id !== projectId) throw new Error('Modrinth returned an unexpected version');
       installed = value;
     }
-    const chosen = chooseModUpdate(list.filter((v) => publishedBy(v, notAfter)), installed, target);
+    const chosen = chooseModUpdate(list.filter((v) => !excluded?.has(String(v.id)) && publishedBy(v, notAfter)), installed, target);
     if (!chosen) return null;
     const version = parseVersion(chosen);
     if (version.projectId !== projectId) throw new Error('Modrinth version identity mismatch');

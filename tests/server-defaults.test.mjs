@@ -45,6 +45,7 @@ test('a newly created world starts with the whitelist off, written into its firs
   await f.app.createServer(f.input);
   const server = (await f.app.getState()).server;
   const text = await rawProperties(server);
+  assert.match(text, /^spawn-protection=0$/m);
   assert.match(text, /^white-list=false$/m);
   assert.match(text, /^enforce-whitelist=false$/m);
   const restored = path.join(f.dir, 'restored'); await materializeSnapshot(server.storeDir, server.snapshotId, restored);
@@ -73,6 +74,7 @@ test('an imported folder without server.properties starts with the whitelist off
   const server = (await f.app.getState()).server;
   const text = await rawProperties(server);
   assert.match(text, /^white-list=false$/m); assert.match(text, /^enforce-whitelist=false$/m);
+  assert.doesNotMatch(text, /^spawn-protection=/m);
   assert.deepEqual((await readdir(source)).sort(), ['eula.txt', 'world.dat'], 'nothing is written into the folder the user picked');
 });
 
@@ -109,9 +111,11 @@ test('turning Hardcore on in Settings saves Hard difficulty with it, and Hard st
 });
 
 test('the new-world defaults never override what a file already says, and Hardcore wins over a lower difficulty', () => {
-  assert.equal(newServerProperties(''), 'white-list=false\nenforce-whitelist=false\n');
-  assert.equal(newServerProperties('server-port=25566\r\n'), 'server-port=25566\r\nwhite-list=false\r\nenforce-whitelist=false\r\n');
-  assert.equal(newServerProperties('white-list=true\n'), 'white-list=true\nenforce-whitelist=false\n', 'a modpack’s own choice is kept');
+  assert.equal(readServerProperties(newServerProperties(''))['spawn-protection'], '0');
+  assert.equal(readServerProperties(newServerProperties('spawn-protection=12\n'))['spawn-protection'], '12');
+  assert.equal(newServerProperties(''), 'white-list=false\nenforce-whitelist=false\nspawn-protection=0\n');
+  assert.equal(newServerProperties('server-port=25566\r\n'), 'server-port=25566\r\nwhite-list=false\r\nenforce-whitelist=false\r\nspawn-protection=0\r\n');
+  assert.equal(newServerProperties('white-list=true\n'), 'white-list=true\nenforce-whitelist=false\nspawn-protection=0\n', 'a modpack’s own choice is kept');
   assert.equal(readServerProperties(newServerProperties('', { difficulty: 'easy', hardcore: 'true' })).difficulty, 'hard');
   assert.equal(readServerProperties(patchServerProperties('hardcore=true\ndifficulty=hard\n', { difficulty: 'easy' })).difficulty, 'hard');
   assert.equal(readServerProperties(newServerProperties('', { hardcore: 'true' })).gamemode, 'survival');

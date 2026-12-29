@@ -50,8 +50,37 @@ export async function repairModInstall(serverDir: string): Promise<string[] | nu
   return moved;
 }
 
+// Branch only on unpinned choices. Never retry transport, integrity or filesystem errors.
+export class ModConflict extends Error {}
+export class ModChoices {
+  readonly chosen = new Map<string,string>();
+  constructor(readonly excluded: ReadonlySet<string>) {}
+  select(project: string, id: string) {
+    if (this.excluded.has(id)) throw new ModConflict('No more compatible versions');
+    this.chosen.set(project,id);
+  }
+}
+export async function withModAlternatives<T>(apply: (choices: ModChoices) => Promise<T>): Promise<T> {
+  const queue = [new Set<string>()], seen = new Set<string>();
+  let first: unknown;
+  for (let attempt = 0; queue.length && attempt < 8; attempt++) {
+    const choices = new ModChoices(queue.shift()!);
+    try { return await apply(choices); }
+    catch (error) {
+      if (!(error instanceof ModConflict) && (error as {retryModChoice?: boolean})?.retryModChoice !== true) throw error;
+      first ??= error;
+      for (const id of choices.chosen.values()) {
+        const next = new Set([...choices.excluded,id]);
+        const key = [...next].sort().join(':');
+        if (!seen.has(key)) { seen.add(key); queue.push(next); }
+      }
+    }
+  }
+  throw first;
+}
+
 /** Resolve first, verify all downloads second, publish both folders and metadata last; never silently upgrade. */
-export async function installMod(serverDir: string, stagingRoot: string, client: ModrinthClient, input: InstallModInput): Promise<{ installed: InstalledMod[] }> {
+export async function installMod(serverDir: string, stagingRoot: string, client: ModrinthClient, input: InstallModInput, choices?: ModChoices): Promise<{ installed: InstalledMod[] }> {
   await assertModInstallComplete(serverDir);
   if (!input || !isProjectKey(input.projectId)) throw new Error('Invalid Modrinth project id');
   if (input.targets !== undefined && (!Array.isArray(input.targets) || !input.targets.length || input.targets.length > 2 || input.targets.some((side) => !isModKind(side)) || new Set(input.targets).size !== input.targets.length)) throw new Error('Invalid mod targets');
@@ -86,7 +115,12 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
   const getCompatibleVersion = async (project: ModProject) => {
     let version = compatibleCache.get(project.id);
     if (!version) {
-      version = await client.compatibleVersion(project.id, target, project.title);
+      try { version = await client.compatibleVersion(project.id, target, project.title, undefined, choices?.excluded); }
+      catch (error) {
+        if ((error as {code?: string})?.code === 'NO_MOD_VERSION') throw new ModConflict((error as Error).message);
+        throw error;
+      }
+      choices?.select(project.id, version.id);
       compatibleCache.set(project.id, version);
     }
     return version;
@@ -116,11 +150,12 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       const project = await getProject(key ?? pinnedVersion!.projectId);
       const previous = selected.get(project.id);
       if (pinned) {
-        if (pinnedVersion!.projectId !== project.id || !versionCompatible(pinnedVersion!, target)) {
-          throw new Error(`${project.title} has no version for ${target.loader} ${target.gameVersion}`);
+        if (pinnedVersion!.projectId !== project.id) throw new Error('Required dependency version belongs to another project');
+        if (!versionCompatible(pinnedVersion!, target)) {
+          throw new ModConflict(`${project.title} has no version for ${target.loader} ${target.gameVersion}`);
         }
         const existingPin = pins.get(project.id);
-        if (existingPin && existingPin !== pinned) throw new Error(`Conflicting required versions of ${project.title}; nothing installed`);
+        if (existingPin && existingPin !== pinned) throw new ModConflict(`Conflicting required versions of ${project.title}; nothing installed`);
         if (!existingPin) pins.set(project.id, pinned);
         if (previous && previous.version.id !== pinned) {
           // A previous branch picked an unpinned default version; restart resolution with this pin locked in
@@ -133,11 +168,12 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       const effectivePin = pinned ?? pins.get(project.id) ?? null;
       const effectivePinnedVersion = effectivePin ? await getVersion(effectivePin) : undefined;
       const version = previous?.version ?? effectivePinnedVersion ?? (depth > 0 ? await installedVersion(project.id) : undefined) ?? await getCompatibleVersion(project);
-      if (version.projectId !== project.id || !versionCompatible(version, target)) throw new Error(`${project.title} has no version for ${target.loader} ${target.gameVersion}`);
+      if (version.projectId !== project.id) throw new Error('Modrinth version identity mismatch');
+      if (!versionCompatible(version, target)) throw new ModConflict(`${project.title} has no version for ${target.loader} ${target.gameVersion}`);
       let wanted: ModSide[];
       if (depth === 0) {
         wanted = inherited ?? project.placement;
-        if (!input.keepSides && wanted.some((side) => !project.supportedSides.includes(side))) throw new Error(`${project.title} does not support the required mod target`);
+        if (!input.keepSides && wanted.some((side) => !project.supportedSides.includes(side))) throw Object.assign(new Error(`${project.title} does not support the required mod target`), {code:'MOD_PLACEMENT'});
       } else {
         // May leave no side at all: what the jars themselves need (below) then decides, or the install is refused.
         wanted = (inherited ?? project.placement).filter((side) => project.supportedSides.includes(side));
@@ -163,9 +199,9 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       const projectId = conflict.projectId ?? conflictingVersion!.projectId;
       if (conflictingVersion && conflictingVersion.projectId !== projectId) throw new Error('Incompatible dependency identity mismatch');
       const candidate = selected.get(projectId);
-      if (candidate && (!conflict.versionId || candidate.version.id === conflict.versionId)) throw new Error(`${mod.project.title} conflicts with incompatible mod ${candidate.project.title}`);
+      if (candidate && (!conflict.versionId || candidate.version.id === conflict.versionId)) throw new ModConflict(`${mod.project.title} conflicts with incompatible mod ${candidate.project.title}`);
       for (const record of index.mods) {
-        if (record.source.projectId === projectId && (!conflict.versionId || record.source.versionId === conflict.versionId) && await sourceMatches(serverDir, record)) throw new Error(`${mod.project.title} conflicts with an incompatible installed mod; remove it first`);
+        if (record.source.projectId === projectId && (!conflict.versionId || record.source.versionId === conflict.versionId) && await sourceMatches(serverDir, record)) throw new ModConflict(`${mod.project.title} conflicts with an incompatible installed mod: ${record.source.title}`);
       }
     }
   }
@@ -184,8 +220,8 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       if (await sourceMatches(serverDir, record) && (record.source.versionId !== mod.version.id || record.source.sha512 !== mod.version.file.sha512 || record.source.loader !== target.loader || record.source.gameVersion !== target.gameVersion)) {
         const dependent = dependents.get(mod.project.id);
         // A dependency other mods rely on can't be removed, so point at the step that works: updating it.
-        if (dependent) throw new Error(`${dependent} needs a newer ${mod.project.title} than the one installed. Update ${mod.project.title} in the Mods tab first, then try again. Nothing was changed.`);
-        throw new Error(`${mod.project.title} has a conflicting installed version; remove it first`);
+        if (dependent) throw new ModConflict(`${dependent} needs a newer ${mod.project.title} than the one installed. Update ${mod.project.title} in the Mods tab first, then try again. Nothing was changed.`);
+        throw new ModConflict(`${mod.project.title} has a conflicting installed version; remove it first`);
       }
     }
     for (const record of records) if (!present.has(mod.project.id) && await sourceMatches(serverDir, record)) present.set(mod.project.id, path.join(modsDirectory(serverDir, record.kind, target.loader), record.name));
@@ -216,7 +252,7 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
         if (waiting) waiting.targets = [...waiting.targets, side]; else pending.push({ ...mod, targets: [side] });
       }
     }
-    for (const mod of selected.values()) if (!mod.targets.length) throw new Error(`${mod.project.title} does not support the required mod target`);
+    for (const mod of selected.values()) if (!mod.targets.length) throw Object.assign(new Error(`${mod.project.title} does not support the required mod target`), {code:'MOD_PLACEMENT'});
     if (!pending.length) return { installed: [] };
     for (const [i, mod] of pending.entries()) {
       let sourceFile = files.get(mod.project.id)!;

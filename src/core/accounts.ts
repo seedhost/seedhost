@@ -880,48 +880,43 @@ export class AccountClient {
 
   /** `photo` sends image bytes after the request, only once the directory has accepted the session (profile photos). */
   async call(op: string, payload: Record<string, unknown>, photo?: Buffer): Promise<any> {
-    if (!photo && READ_ONLY_OPS.has(op) && !this.closed) {
-      let entry = this.checkoutIdle();
-      let fromPool = entry !== null;
-      if (!entry) entry = await this.openKeepAlive();
-      if (entry) {
-        try {
-          const data = await this.exchange(entry.socket, op, payload);
-          entry.used++;
-          this.park(entry);
-          return data;
-        } catch (error) {
-          if (error instanceof AccountOperationError) {
+    const readOnly = !photo && READ_ONLY_OPS.has(op);
+    const invitation = readOnly && (op === 'request' || op === 'inbox');
+    for (let attempt = 0; ; attempt++) {
+      let entry = readOnly && !this.closed && !attempt ? this.checkoutIdle() : null;
+      const pooled = entry !== null;
+      let sent = false;
+      try {
+        if (readOnly && !this.closed && !entry) entry = await this.openKeepAlive();
+        if (entry) {
+          try {
+            const data = await this.exchange(entry.socket, op, payload);
             entry.used++;
             this.park(entry);
-            throw error;
-          }
-          entry.socket.destroy();
-          if (fromPool && isRetryablePeerError(error)) {
-            // Stale idle socket closed by the server/NAT: transparently retry the read-only op on a fresh socket.
-            const fresh = await this.openKeepAlive();
-            if (fresh) {
-              try {
-                const data = await this.exchange(fresh.socket, op, payload);
-                fresh.used++;
-                this.park(fresh);
-                return data;
-              } catch (retryErr) {
-                if (retryErr instanceof AccountOperationError) { fresh.used++; this.park(fresh); throw retryErr; }
-                fresh.socket.destroy();
-                throw retryErr;
-              }
-            }
-          } else {
+            return data;
+          } catch (error) {
+            if (error instanceof AccountOperationError) { entry.used++; this.park(entry); }
+            else entry.socket.destroy();
             throw error;
           }
         }
+        const socket = await connectPeer(this.identity, this.endpoint.fingerprint, this.endpoint.host, this.endpoint.port);
+        try {
+          sent = true;
+          return await this.exchange(socket, op, payload, photo);
+        } finally { socket.destroy(); }
+      } catch (error) {
+        if (!isRetryablePeerError(error)) throw error;
+        // Never replay credentials: the server may have committed before the connection dropped.
+        if (sent && op === 'register') {
+          throw new Error('Connection lost. Your account may have been created. Try Log in with the same username and password.', { cause: error });
+        }
+        const beforeAuth = !sent && (op === 'register' || op === 'login');
+        if (attempt || this.closed || !(pooled || invitation || beforeAuth)) throw error;
+        if (!pooled) await new Promise(resolve => setTimeout(resolve, 250));
+        if (this.closed) throw error;
       }
     }
-    const socket = await connectPeer(this.identity, this.endpoint.fingerprint, this.endpoint.host, this.endpoint.port);
-    try {
-      return await this.exchange(socket, op, payload, photo);
-    } finally { socket.destroy(); }
   }
 
   close(): void {

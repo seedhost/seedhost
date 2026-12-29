@@ -27,8 +27,15 @@ async function world(t, { mods = [clumps, fabricApi], loader = '0.20.1' } = {}) 
   const meta = await fakeFabricMeta(t, root);
   const lithium021 = await modJar(root, lithium('0.21.0'));
   const modrinth = await fakeModrinth(t, [
+    {id:'WRONG001',slug:'example_lib',title:'Unrelated client',server_side:'unsupported',versions:[{id:'WRONGv01',number:'1',bytes:await modJar(root,sodium)}]},
+    {id:'RIGHT001',slug:'example-lib',title:'Example Library',versions:[{id:'RIGHTv01',number:'1',bytes:await modJar(root,{id:'example_lib',name:'Example Library',version:'1'})}]},
+    { id:'STATSid1',slug:'betterstats',title:'Better Statistics Screen',versions:[
+      { id:'STATSv04',number:'4.0.0',bytes:await modJar(root,betterStats),date:'2026-11-01T00:00:00Z' },
+      { id:'STATSv03',number:'3.0.0',bytes:await modJar(root,{...betterStats,version:'3.0.0',depends:{minecraft:'26.4'}}),date:'2026-10-01T00:00:00Z' },
+    ] },
     { id: 'CLOTHid1', slug: 'cloth-config', title: 'Cloth Config API', versions: [{ id: 'CLOTHv20', number: '20.0.149', bytes: await modJar(root, cloth) }] },
     { id: 'LITHid01', slug: 'lithium', title: 'Lithium', versions: [
+      { id: 'LITHv020', number: '0.20.0', bytes: await modJar(root,lithium('0.20.0')), date:'2026-10-01T00:00:00Z' },
       { id: 'LITHv021', number: '0.21.0', bytes: lithium021, date: '2026-11-01T00:00:00Z' },
       // Listed for 26.4 on Modrinth, but the jar itself says Minecraft 26.5: the update must be refused.
       { id: 'LITHv022', number: '0.22.0', bytes: await modJar(root, lithium('0.22.0', '>=26.5')), date: '2026-12-01T00:00:00Z' },
@@ -83,6 +90,24 @@ test('a mod for another Minecraft version is refused when added', async (t) => {
   assert.deepEqual(await f.serverMods(), ['clumps-26.4.1.jar', 'fabric-api-0.169.3+26.4.jar']);
 });
 
+test('a client-only first alias does not hide a required server library',async t=>{
+  const f=await world(t);
+  await f.app.addMods('server',[await f.jar({...betterStats,depends:{example_lib:'*'}})]);
+  assert.ok((await f.serverMods()).includes('example-lib-1.jar'));
+});
+
+test('dependency integrity failure must not select an older root',async t=>{
+  const f=await world(t), client=f.modrinth.client, before=await f.serverMods();
+  const download=client.download.bind(client);
+  let failed=false;
+  client.download=async (file,dir)=>{
+    if(file.filename.includes('cloth-config')){failed=true;throw new Error('Integrity failure');}
+    return download(file,dir);
+  };
+  await assert.rejects(f.app.installMod({projectId:'STATSid1',targets:['server']}),/Cloth|cloth/);
+  assert.ok(failed); assert.deepEqual(await f.serverMods(),before);
+});
+
 test('a missing required mod is installed from Modrinth by itself and named', async (t) => {
   const f = await world(t);
   await f.app.addMods('server', [await f.jar(betterStats)]);
@@ -115,11 +140,26 @@ test('Start refuses, before Java runs, a mod the server can\'t load that got in 
 test('the picker never installs a version the server can\'t load (Modrinth lists it, its jar disagrees)', async (t) => {
   const f = await world(t);
   const before = await f.serverMods();
-  await assert.rejects(f.app.installMod({ projectId: 'lithium', targets: ['server'] }), (error) => {
+  await assert.rejects(f.app.installMod({ projectId: 'LITHid01', versionId:'LITHv022', targets: ['server'] }), (error) => {
     assert.match(error.message, /^Didn’t add Lithium: Lithium 0\.22\.0 needs Minecraft 26\.5 or later; this server runs 26\.4/);
     return true;
   });
   assert.deepEqual(await f.serverMods(), before);
+  const added=await f.app.installMod({projectId:'lithium',targets:['server']});
+  assert.deepEqual(added.installed.map(mod=>mod.versionId),['LITHv021']);
+  assert.deepEqual(await f.serverMods(),[...before,'lithium-0.21.0.jar'].sort());
+  await startAndStop(f.app);
+});
+
+test('update tries a compatible intermediate release and reads the actual jar back', async t => {
+  const f=await world(t);
+  await f.app.installMod({projectId:'LITHid01',versionId:'LITHv020',targets:['server']});
+  const updated=await f.app.updateMod({kind:'server',name:'lithium-0.20.0.jar'});
+  assert.equal(updated.to,'0.21.0');
+  const file=path.join((await f.state()).serverDir,'mods','lithium-0.21.0.jar');
+  assert.deepEqual(await readFile(file),f.lithium021);
+  assert.deepEqual(await f.serverMods(),['clumps-26.4.1.jar','fabric-api-0.169.3+26.4.jar','lithium-0.21.0.jar']);
+  await startAndStop(f.app);
 });
 
 test('updating a mod to a version the server can\'t load is refused, and the old version stays', async (t) => {

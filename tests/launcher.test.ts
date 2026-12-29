@@ -193,6 +193,20 @@ test('duplicate start is rejected during startup and while running without repla
   await server.stop();
 });
 
+test('a dropped stop command is retried once without killing the server', async t => {
+  const {server,lines} = await fixture(t, ['--drop-first-stop','--lifetime-ms=18000'], {stopTimeoutMs:15000});
+  await server.start(); await Promise.all([server.stop(), server.stop()]);
+  assert.equal(lines.filter(line=>line.includes('console:stop')).length,2);
+  assert.equal(server.state,'offline');
+});
+
+for (const format of ['--saving-world','--terminal-save']) test(`Minecraft still saving at the deadline gets a bounded grace period (${format})`, async t => {
+  const {server} = await fixture(t, [format,'--stop-delay-ms=420'], {stopTimeoutMs:300});
+  await server.start();
+  await server.stop();
+  assert.equal(server.state, 'offline');
+});
+
 test('stop timeout warns about explicit force-stop and leaves the owned child alive', async (t) => {
   const { server, lines } = await fixture(t, ['--ignore-stop', '--lifetime-ms=1000'], { stopTimeoutMs: 80 });
   await server.start();

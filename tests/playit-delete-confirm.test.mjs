@@ -42,13 +42,13 @@ for (const theme of ['dark', 'light']) {
     assert.equal(await openConfirm(qa, 'alpha'), 'Also removed from playit.gg: its address. This PC’s playit agent stops too (no other world uses it).');
     await qa.audit(checks); await qa.shot('delete-confirm-last-world');
 
-    await qa.reset((f) => { inGroup(f.state.servers[1], { state: 'owned', owner: f.state.deviceId }); });
-    assert.equal(await openConfirm(qa, 'bravo'), 'Also removed from playit.gg: its address, and the group’s address if you own the group.');
-    await qa.audit(checks); await qa.shot('delete-confirm-group-world');
-
-    await qa.reset((f) => { inGroup(f.state.servers[1], { state: 'transferred', owner: PIN }); });
-    assert.equal(await openConfirm(qa, 'bravo'), 'Also removed from playit.gg: its address on this PC. The group keeps its own address.');
-    await qa.audit(checks); await qa.shot('delete-confirm-member-copy');
+    for (const state of ['owned','transferred']) {
+      await qa.reset(f => { inGroup(f.state.servers[1], { state, owner: state==='owned'?f.state.deviceId:PIN }); });
+      await page.locator(`${row('bravo')} button[data-action="delete"]`).click();
+      await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'deleteServer'));
+      assert.deepEqual((await qa.calls('deleteServer')).map(c => c.payload), [{id:'bravo'}]);
+      assert.equal(await page.locator(`${row('bravo')} .delete-confirm`).isVisible(),false);
+    }
   });
 }
 

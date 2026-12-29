@@ -268,7 +268,32 @@ dialog.sheet.account-dialog { padding: 0 var(--s-8) var(--s-8); color: var(--c-t
 .group-settings-sheet .route-form input { width: 100%; }
 
 /* Profile */
-dialog.sheet.profile-dialog { width: min(520px, 100vw - 48px); }
+dialog.sheet.profile-dialog { width: min(820px, 100vw - 48px); }
+#profile-dialog:has(#profile-look[hidden]) { width: min(520px, 100vw - 48px); }
+#profile-dialog .profile-head { gap: 16px; }
+#profile-dialog .profile-nav { align-self: flex-start; padding: 3px; }
+#profile-dialog .profile-nav .segment { padding-inline: 22px; }
+#profile-dialog .profile-look:not([hidden]) { display:grid; grid-template-columns: minmax(245px, 38%) minmax(0,1fr); align-items:start; gap:32px; padding-block: 10px; }
+#profile-dialog .profile-card { text-align:left; border-radius:16px; padding-bottom:24px; }
+#profile-dialog .profile-card-banner { height:138px; background: url('worlds/alpine-night.webp') center 52% / cover; }
+[data-theme="light"] #profile-dialog .profile-card-banner { background-image:url('worlds/alpine-day.webp'); }
+#profile-dialog .profile-avatar-large { margin:-43px 0 14px; width:78px; height:78px; }
+#profile-dialog .profile-card-name { font-size:21px; font-weight:650; letter-spacing:-.4px; }
+#profile-dialog .profile-card-bio { line-height:1.55; color:var(--c-text-2); }
+#profile-dialog .profile-look-controls { padding: 2px 0; }
+#profile-dialog .profile-field-label { display:flex; justify-content:space-between; margin:18px 0 7px; }
+#profile-dialog #profile-look-save { margin-top:20px; }
+#profile-dialog #profile-look-feedback:empty { display:none; }
+#profile-dialog .profile-cropper:not([hidden]) { display:flex; flex-wrap:wrap; }
+@media (min-width:760px) {
+  #profile-dialog #account-profile-form:not([hidden]) { display:grid; grid-template-columns: minmax(170px, 33%) 1fr; gap:12px 24px; align-items:center; }
+  #profile-dialog #account-profile-form > * { margin:0; }
+  #profile-dialog #account-profile-form :is(p,button) { grid-column:2; justify-self:start; }
+}
+@media (max-width:759px) {
+  #profile-dialog .profile-look:not([hidden]) { grid-template-columns:minmax(0,1fr); gap:18px; }
+  #profile-dialog .profile-card-banner { height:94px; }
+}
 .profile-nav { margin: 0; background: var(--c-surface-2); box-shadow: none; }
 /* Signed out there is no look to edit, so there is nothing to switch between. */
 .profile-dialog:has(#profile-look[hidden]) .profile-nav { display: none; }
