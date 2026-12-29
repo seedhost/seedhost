@@ -67,7 +67,8 @@ test('the group setup closes its own approval window once playit has approved', 
 
 test('the desktop app gives the group setup its own approval window, not the personal address watcher', async () => {
   const main = await readFile(new URL('../apps/desktop/main.ts', import.meta.url), 'utf8');
-  const group = /groupAddress:\{vault:[\s\S]*?\}\}\);/.exec(main)?.[0] ?? '';
+  const start = main.indexOf('groupAddress:{');
+  const group = start < 0 ? '' : main.slice(start, main.indexOf('}});', start) + 4);
   assert.ok(group, 'found the group address wiring');
   assert.match(group, /openBrowser:async\s*\(url,onClosed\)=>showPlayitApproval\(url,\{onClosed\}\)/, 'the group window reports its own close');
   assert.match(group, /closeBrowser:url=>closePlayitApproval\(url\)/, 'the group setup closes its own window');
