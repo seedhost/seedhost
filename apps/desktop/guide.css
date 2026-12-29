@@ -232,7 +232,7 @@
 .setup-body #setup-mods-help { min-height: 2lh; }
 .setup-body .setup-create-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-5) var(--s-6); margin-top: var(--s-7); padding-top: var(--s-6); border-top: 1px solid var(--c-border-subtle); }
 .setup-create-actions .field-help { flex: 1; min-width: 220px; }
-.setup-body p#setup-eula-note, .setup-body p.eula-note { margin-top: var(--s-5); }
+.setup-body p#setup-eula-note, .setup-body p.eula-note { margin-top: var(--s-6); }
 .setup-body .setup-modpack-selected { margin-top: var(--s-6); padding: var(--s-7); border-color: var(--c-border); background: var(--c-surface-1); }
 #setup-versions-retry { margin-top: var(--s-4); }
 .setup-modpack-form .compact-heading { align-items: baseline; }

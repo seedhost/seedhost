@@ -220,7 +220,7 @@ async function installRequired(deps: PreflightDeps, modsDir: string, id: string,
     let installed: Awaited<ReturnType<typeof installMod>>['installed'];
     try { installed = (await installMod(deps.serverDir, deps.stagingRoot, deps.modrinth, { projectId: key, targets: ['server'] })).installed; }
     catch (error) {
-      if (error instanceof ModConflict || (error as { status?: number })?.status === 404) continue;
+      if (error instanceof ModConflict || (error as { status?: number })?.status === 404 || (error as {code?:string})?.code === 'MOD_PLACEMENT') continue;
       onFailure(); return null;
     }
     const mods = await readServerMods(modsDir);

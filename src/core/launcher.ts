@@ -407,7 +407,7 @@ export class ServerProcess extends EventEmitter {
           if (launch.rustSaveSeen && /\[Raknet\] Server Shutting Down \(quit\)/.test(line)) launch.rustQuitSaved = true;
         }
         if (launch.stopSent && !this.profile.rustRcon) {
-          const message = line.replace(/^(?:\[\d\d:\d\d:\d\d\] )?\[Server thread\/INFO\]:\s*/, '');
+          const message = line.replace(/^(?:(?:\[\d\d:\d\d:\d\d\] )?\[Server thread\/INFO\]|\[\d\d:\d\d:\d\d INFO\]):\s*/, '');
           if (/^(?:Saving (?:players|worlds|chunks for level)|ThreadedAnvilChunkStorage .*All chunks are saved|All dimensions are saved)/i.test(message)) launch.lastSaveProgress = Date.now();
           if (/^Stopping (?:the )?server\b/i.test(message)) launch.stopAcknowledged = true;
         }

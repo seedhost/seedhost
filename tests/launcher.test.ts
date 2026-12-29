@@ -200,8 +200,8 @@ test('a dropped stop command is retried once without killing the server', async 
   assert.equal(server.state,'offline');
 });
 
-test('Minecraft still saving at the deadline gets a bounded grace period', async t => {
-  const {server} = await fixture(t, ['--saving-world','--stop-delay-ms=420'], {stopTimeoutMs:300});
+for (const format of ['--saving-world','--terminal-save']) test(`Minecraft still saving at the deadline gets a bounded grace period (${format})`, async t => {
+  const {server} = await fixture(t, [format,'--stop-delay-ms=420'], {stopTimeoutMs:300});
   await server.start();
   await server.stop();
   assert.equal(server.state, 'offline');

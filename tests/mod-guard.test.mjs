@@ -27,6 +27,8 @@ async function world(t, { mods = [clumps, fabricApi], loader = '0.20.1' } = {}) 
   const meta = await fakeFabricMeta(t, root);
   const lithium021 = await modJar(root, lithium('0.21.0'));
   const modrinth = await fakeModrinth(t, [
+    {id:'WRONG001',slug:'example_lib',title:'Unrelated client',server_side:'unsupported',versions:[{id:'WRONGv01',number:'1',bytes:await modJar(root,sodium)}]},
+    {id:'RIGHT001',slug:'example-lib',title:'Example Library',versions:[{id:'RIGHTv01',number:'1',bytes:await modJar(root,{id:'example_lib',name:'Example Library',version:'1'})}]},
     { id:'STATSid1',slug:'betterstats',title:'Better Statistics Screen',versions:[
       { id:'STATSv04',number:'4.0.0',bytes:await modJar(root,betterStats),date:'2026-11-01T00:00:00Z' },
       { id:'STATSv03',number:'3.0.0',bytes:await modJar(root,{...betterStats,version:'3.0.0',depends:{minecraft:'26.4'}}),date:'2026-10-01T00:00:00Z' },
@@ -86,6 +88,12 @@ test('a mod for another Minecraft version is refused when added', async (t) => {
   await assert.rejects(f.app.addMods('server', [await f.jar({ ...clumps, version: '26.5.0', depends: { minecraft: '26.5' } }, 'Clumps-26.5.0.jar')]),
     /Clumps 26\.5\.0 needs Minecraft 26\.5; this server runs 26\.4/);
   assert.deepEqual(await f.serverMods(), ['clumps-26.4.1.jar', 'fabric-api-0.169.3+26.4.jar']);
+});
+
+test('a client-only first alias does not hide a required server library',async t=>{
+  const f=await world(t);
+  await f.app.addMods('server',[await f.jar({...betterStats,depends:{example_lib:'*'}})]);
+  assert.ok((await f.serverMods()).includes('example-lib-1.jar'));
 });
 
 test('dependency integrity failure must not select an older root',async t=>{

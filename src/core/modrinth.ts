@@ -298,7 +298,7 @@ export class ModrinthClient {
     const value = await this.json(`/project/${encodeURIComponent(key)}`) as Record<string, unknown>;
     if (!isProjectKey(value?.id) || !isProjectKey(value.slug)) throw new Error('Modrinth returned an unexpected project');
     if (value.project_type !== undefined && value.project_type !== expectedType && !(expectedType === 'plugin' && value.project_type === 'mod')) {
-      throw new Error(`${str(value.title, 80)} is not a ${expectedType}`);
+      throw Object.assign(new Error(`${str(value.title, 80)} is not a ${expectedType}`), {code:'MOD_PLACEMENT'});
     }
     if (expectedType === 'plugin') {
       return { id: value.id, slug: value.slug, title: str(value.title, 120) || value.slug, placement: ['server'], supportedSides: ['server'] };

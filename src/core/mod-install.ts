@@ -173,7 +173,7 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       let wanted: ModSide[];
       if (depth === 0) {
         wanted = inherited ?? project.placement;
-        if (!input.keepSides && wanted.some((side) => !project.supportedSides.includes(side))) throw new Error(`${project.title} does not support the required mod target`);
+        if (!input.keepSides && wanted.some((side) => !project.supportedSides.includes(side))) throw Object.assign(new Error(`${project.title} does not support the required mod target`), {code:'MOD_PLACEMENT'});
       } else {
         // May leave no side at all: what the jars themselves need (below) then decides, or the install is refused.
         wanted = (inherited ?? project.placement).filter((side) => project.supportedSides.includes(side));
@@ -252,7 +252,7 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
         if (waiting) waiting.targets = [...waiting.targets, side]; else pending.push({ ...mod, targets: [side] });
       }
     }
-    for (const mod of selected.values()) if (!mod.targets.length) throw new Error(`${mod.project.title} does not support the required mod target`);
+    for (const mod of selected.values()) if (!mod.targets.length) throw Object.assign(new Error(`${mod.project.title} does not support the required mod target`), {code:'MOD_PLACEMENT'});
     if (!pending.length) return { installed: [] };
     for (const [i, mod] of pending.entries()) {
       let sourceFile = files.get(mod.project.id)!;

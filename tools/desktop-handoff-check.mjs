@@ -63,7 +63,17 @@ try{
  const source=path.join(root,'Disposable fixture - NOT Minecraft');await mkdir(source);await writeFile(path.join(source,'eula.txt'),'eula=true\n');await writeFile(path.join(source,'world.bin'),'original');
  console.log('STEP 2 cancelled import mutates nothing; import via labelled stopped-source native picker');
  // Use the current Import shortcut and prove the picker actually opened before checking cancellation.
- await pa.bringToFront();await pa.keyboard.press('Control+Shift+O');await until(()=>a.app.evaluate(()=>globalThis.__picked===1),'Import picker did not open');await idle(pa);assert.equal((await state(pa)).server,null);assert.equal(await pa.locator('#zip-import-dialog[open]').count(),0);
+ await pa.bringToFront();
+ await pa.evaluate(()=>{
+   const loading=window.seedLoading;
+   window.seedLoading={...loading,async run(label,work){
+     const result=await loading.run(label,work);
+     if(label==='Opening the server picker…'){window.seedLoading=loading;window.pickerCancelled=result==null;}
+     return result;
+   }};
+ });
+ await pa.keyboard.press('Control+Shift+O');await until(()=>a.app.evaluate(()=>globalThis.__picked===1),'Import picker did not open');
+ await pa.waitForFunction(()=>window.pickerCancelled===true);await idle(pa);assert.equal((await state(pa)).server,null);assert.equal(await pa.locator('#zip-import-dialog[open]').count(),0);
  // This fixture is NOT Minecraft, so it can't pass the chooser's server checks: use the copy-only folder import directly.
  await a.app.evaluate((_e,p)=>{globalThis.__nativePick=p;},source);await pa.evaluate(()=>window.seedhost.call('importServer'));await until(async()=>Boolean((await state(pa)).server),'Import did not publish');await idle(pa);
  const imported=(await state(pa)).server;assert.equal(await readFile(path.join(imported.serverDir,'world.bin'),'utf8'),'original');

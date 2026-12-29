@@ -28,6 +28,7 @@ input.on('line', (command) => {
   if (command === 'stop' && args.includes('--shutdown-error')) console.error('[Server thread/ERROR]: Exception stopping the server');
   if (command === 'stop' && args.includes('--drop-first-stop')) { args.splice(args.indexOf('--drop-first-stop'),1); console.log('[12:00:00] [Server thread/INFO]: <Steve> Stopping server'); console.log('[12:00:00] [Server thread/INFO]: <Steve> [Server thread/INFO]: Saving worlds'); return; }
   if (command === 'stop' && !args.includes('--ignore-stop')) {
+    if (args.includes('--terminal-save')) console.log('[12:00:00 INFO]: Saving worlds');
     if (args.includes('--saving-world')) console.log('[Server thread/INFO]: Saving worlds');
     console.log('fixture stopping');
     input.close();
