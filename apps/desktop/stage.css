@@ -294,9 +294,59 @@ body[data-stage="tool"]:not(.in-workspace) .page-inner, #settings-panel .page-in
 .home-library { padding: 0; }
 #server-library-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .home-library .server-library-head { margin: 0; }
-.home-library .server-list { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--s-6); }
-@media (min-width: 1180px) { .home-library .server-list:has(> :nth-child(4)):not(:has(> :nth-child(5))) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (min-width: 1000px) { .home-library .server-list:not(:has(> :nth-child(4))) { grid-template-columns: repeat(auto-fill, minmax(300px, 396px)); } }
+/* A centered last row keeps the same card width as the rows above it. */
+#home-panel .home-library .server-list:not([hidden]) {
+  display: flex; flex-flow: row wrap; justify-content: center; --columns: 2; gap: var(--s-6);
+}
+#server-list > .server-row {
+  flex: 0 0 calc((100% + var(--s-6)) / var(--columns) - var(--s-6)); min-width: 0;
+}
+#server-list > .server-row:only-child {
+  flex-basis: min(100%, max(64%, 760px)); max-width: 1160px; min-height: clamp(340px, 46vh, 460px);
+  padding: var(--s-7) var(--s-8); gap: var(--s-5); border-radius: 24px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .14), inset 0 1px 0 rgb(255 255 255 / .08), 0 30px 64px -26px rgb(0 0 0 / .85);
+}
+#server-list > .server-row:only-child .server-card-top { padding: var(--s-6) var(--s-8); }
+#server-list > .server-row:only-child .server-card-top::after {
+  background: linear-gradient(0deg, rgb(7 10 18 / .96) 0%, rgb(7 10 18 / .80) 32%, rgb(7 10 18 / .16) 66%, rgb(7 10 18 / .30) 100%);
+}
+#server-list > .server-row:only-child .server-card-top .server-card-art {
+  width: 48px; height: 48px; border-radius: 14px;
+  background: rgb(17 21 30 / .82); box-shadow: 0 0 0 1px rgb(255 255 255 / .16), 0 10px 24px -10px rgb(0 0 0 / .7);
+}
+#server-list > .server-row:only-child .server-card-top .hosting-indicator {
+  min-height: 32px; padding: 0 14px; border-radius: 999px; font-size: 12.5px;
+  background: rgb(17 21 30 / .82); box-shadow: 0 0 0 1px rgb(255 255 255 / .14);
+}
+#server-list > .server-row:only-child .server-card-copy .server-row-name {
+  font: 750 clamp(34px, 3.4vw, 48px)/1.08 var(--font-world); letter-spacing: -.03em;
+}
+#server-list > .server-row:only-child .server-card-meta { font-size: 14px; }
+#server-list > .server-row:only-child .server-card-address:has(.server-address-value) {
+  max-width: 520px; border-radius: 12px; background: rgb(17 21 30 / .78); border-color: rgb(255 255 255 / .12);
+}
+#server-list > .server-row:only-child .server-row-actions {
+  margin: var(--s-2) 0 -2px; padding-top: var(--s-5); border-top: 1px solid rgb(255 255 255 / .10);
+  justify-content: space-between; align-items: center;
+}
+#server-list > .server-row:only-child[aria-disabled="false"] .server-row-actions::before {
+  content: 'Open world →'; font: 600 13.5px/20px var(--font-ui); color: var(--stage-ink); letter-spacing: -.01em;
+  opacity: .88; transition: opacity .2s ease, transform .2s var(--ease-out);
+}
+#server-list > .server-row:only-child[aria-disabled="false"]:is(:hover, :has(.server-row-name:focus-visible)) .server-row-actions::before {
+  opacity: 1; transform: translateX(3px);
+}
+#server-list > .server-row:only-child .server-row-actions .button-danger { margin-right: 0; color: var(--stage-ink-2); }
+#home-panel .page-inner:has(#server-list > .server-row) { justify-content: safe center; }
+@media (min-width: 1060px) {
+  #home-panel .home-library .server-list:not([hidden]):has(> :nth-child(3)):not(:has(> :nth-child(4))),
+  #home-panel .home-library .server-list:not([hidden]):has(> :nth-child(5)) { --columns: 3; }
+}
+@media (min-width: 1320px) {
+  #home-panel .home-library .server-list:not([hidden]):has(> :nth-child(4)):not(:has(> :nth-child(5))),
+  #home-panel .home-library .server-list:not([hidden]):has(> :nth-child(7)) { --columns: 4; }
+}
+@media (max-width: 750px) { #home-panel .home-library .server-list:not([hidden]) { --columns: 1; } }
 .home-library .server-row, .home-library .server-row:not([aria-disabled="true"]):hover { position: relative; isolation: isolate; overflow: hidden; min-height: 308px; justify-content: flex-end; gap: var(--s-4); padding: var(--s-6); border: 0; border-radius: 20px; background: #0B0F18; box-shadow: 0 0 0 1px rgb(255 255 255 / .13), 0 24px 50px -22px rgb(0 0 0 / .8); }
 .home-library .server-card-top { position: absolute; inset: 0; z-index: -1; min-height: 0; margin: 0; padding: var(--s-5); border-radius: inherit; background: none; }
 .home-library .server-card-top::before { inset: 0; filter: none; background: var(--day-s) center 30% / cover no-repeat; transition: transform .9s var(--ease-out); }

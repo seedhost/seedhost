@@ -85,7 +85,7 @@ test('splash, borderless/fullscreen toggle, page tabs, appearance, minimize, clo
     // Failures read as plain sentences: no internal method names or Electron IPC wrapper text.
     await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => { throw new Error('Folder picker unavailable'); }; });
     // Import opens one native file window directly; a picker failure appears cleanly without Electron's wrapper text.
-    await page.locator('#import-server').click();
+    await page.keyboard.press('Control+Shift+O');
     await page.waitForFunction(() => !document.querySelector('#error-banner').hidden);
     assert.equal(await page.locator('#error-text').textContent(), 'Folder picker unavailable');
     await page.locator('#dismiss-error').click();

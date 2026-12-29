@@ -142,6 +142,7 @@ export async function agentLogRefusal(logFile: string, message: string, now = Da
 }
 
 export interface PublicAddressDeps {
+  deleteEmptyAgent?: (id: string) => Promise<boolean>;
   vault: IdentityVault;
   /** Exact world identity for a scoped binding. Legacy unscoped tunnels are never inferred as belonging to it. */
   serverId?: string;
@@ -193,7 +194,7 @@ export interface PublicAddressDeps {
   /** Whether Minecraft reachability should be probed right now (false skips the slow probe when a world is stopped). */
   shouldProbe?: () => boolean | Promise<boolean>;
 }
-interface Saved { version: 1; enabled: boolean; agentId: string; encryptedKey: string; serverId?: string; tunnelId?: string; tunnelName?: string; target?: { host: string; port: number }; /** When the tunnelName reservation was made (ms). */ reservedAt?: number }
+interface Saved { removalPending?: boolean; version: 1; enabled: boolean; agentId: string; encryptedKey: string; serverId?: string; tunnelId?: string; tunnelName?: string; target?: { host: string; port: number }; /** When the tunnelName reservation was made (ms). */ reservedAt?: number }
 /** A reservation whose exact name is still absent from playit's list after this long was never created. */
 const RESERVATION_SETTLE_MS = 120_000;
 /** Both parts of a tunnel's public address: the name players type and its numeric endpoint. */
@@ -398,6 +399,23 @@ export class PublicAddress {
     this.running = undefined; this.cancelled = false;
     this.progress = { state: 'off', address: null, detail: 'The deleted playit agent was forgotten on this PC. Approve a new one to get an address.', approveUrl: null };
   }
+  async removalPending(): Promise<boolean> { return (await this.read())?.removalPending === true; }
+
+  async removeAccountAgent(remove: (id: string) => Promise<boolean>): Promise<boolean> {
+    const saved = await this.read();
+    if (!saved) return true;
+    await this.disable();
+    await this.write({ ...saved, enabled: false, removalPending: true });
+    try {
+      const key = this.deps.vault.decrypt(Buffer.from(saved.encryptedKey, 'base64'));
+      const data = await this.deps.api(key, '/v1/agents/rundata');
+      if (data?.agent_id !== saved.agentId) return false;
+      const list = await this.deps.api(key, '/v1/tunnels/list');
+      if (!Array.isArray(list?.tunnels) || list.tunnels.some((t: any) => t?.origin?.details?.agent_id === saved.agentId)) return false;
+    } catch (error) { return missingAgent(error); }
+    return remove(saved.agentId).catch(() => false);
+  }
+
   /** Nothing on this PC uses the agent any more: stop it and delete its key and every agent file here (the verified
    *  playit download in `bin` holds no secret and is kept). Returns the forgotten agent's id, or null if none was saved. */
   async retire(): Promise<string | null> {
@@ -501,7 +519,7 @@ export class PublicAddress {
       saved = { version: 1, enabled: true, serverId: this.deps.serverId, agentId, encryptedKey: this.deps.vault.encrypt(key).toString('base64') };
     }
     if (!hexKey(key)) throw new Error('The saved playit key is damaged. Turn the public address off and on again.');
-    saved = { ...saved, enabled: true };
+    saved = { ...saved, enabled: true, removalPending: undefined };
     await this.write(saved, epoch);
     this.guard(epoch);
     this.setProgress({ state: 'starting', address: this.progress.address, detail: 'Starting the public address…', approveUrl: null });
@@ -1116,7 +1134,10 @@ export class PerServerPublicAddresses {
     }
     throw new Error('No unreserved Minecraft port is available for a new server');
   }
+  agentRemovalPending(): Promise<boolean> { return this.owner.removalPending(); }
+  private retiring?: Promise<{retired: boolean; pending?: boolean; agentId: string | null; detail: string}>;
   private agentKey(): Promise<string> {
+    if (this.retiring) return this.retiring.then(() => this.agentKey());
     // The agent gave up (it kept stopping): asking for its key again starts it again.
     if (this.owner.status().state === 'error') this.key = undefined;
     return this.key ??= this.owner.approvedKey().catch(error => { this.key = undefined; throw error; });
@@ -1470,10 +1491,13 @@ export class PerServerPublicAddresses {
    * The last world on this PC was deleted: stop this PC's playit agent and forget its key and files here, so nothing
    * of it stays behind. Only when nothing still needs it: no world left in `liveServerIds` (every world, group worlds
    * included, can use this agent), no address whose removal playit has not confirmed yet (its key is needed to retry),
-   * no "Keep this group online" address and no Bedrock address. playit's API cannot delete an agent, so the caller
-   * asks the user to remove it at playit.gg/account/agents. Anything uncertain keeps the agent.
+   * no "Keep this group online" address and no Bedrock address. The account session can delete only empty agents.
+   * Keep a disabled, reusable key on failure. Anything uncertain keeps the agent.
    */
-  async retireAgentIfUnused(liveServerIds: Iterable<string>): Promise<{ retired: boolean; agentId: string | null; detail: string }> {
+  retireAgentIfUnused(liveServerIds: Iterable<string>) {
+    return this.retiring ??= this.retireUnused(liveServerIds).finally(() => { this.retiring = undefined; });
+  }
+  private async retireUnused(liveServerIds: Iterable<string>): Promise<{ retired: boolean; pending?: boolean; agentId: string | null; detail: string }> {
     const kept = (detail: string) => ({ retired: false, agentId: null, detail });
     if (this.closed) return kept('SeedHost is closing.');
     if ([...liveServerIds].length) return kept('Other worlds on this PC still use its playit agent.');
@@ -1489,6 +1513,12 @@ export class PerServerPublicAddresses {
       if (voice.some((name) => name.endsWith('.json'))) return kept('A voice chat address on this PC is still to be removed or still in use.');
     } catch { return kept('SeedHost could not check which playit addresses this PC still has.'); }
     if (!await this.owner.hasSaved()) return kept('No playit agent is saved on this PC.');
+    if (this.deps.deleteEmptyAgent) {
+      this.key = undefined;
+      if (!await this.owner.removeAccountAgent(this.deps.deleteEmptyAgent)) {
+        return { ...kept('Sign in to playit in SeedHost to finish removing the empty agent.'), pending: true };
+      }
+    }
     const agentId = await this.owner.retire();
     this.key = undefined;
     await rm(this.pendingFile, { force: true }).catch(() => undefined);

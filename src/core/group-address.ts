@@ -85,6 +85,7 @@ export function sharedJoinRecord(serverId: string, view: SharedAddressStatus, no
 export interface SharedAddressDeps {
   vault: IdentityVault;
   api: (key: string, route: string, payload?: unknown) => Promise<any>;
+  deleteEmptyAgent?: PublicAddressDeps['deleteEmptyAgent'];
   claim: PublicAddressDeps['claim'];
   probe: PublicAddressDeps['probe'];
   openBrowser?: PublicAddressDeps['openBrowser'];
@@ -150,7 +151,7 @@ export function groupAddressGoneAtPlayit(error: unknown): boolean {
  * The group was closed (or its owner deleted the group's world): delete the group's Java tunnel and its Bedrock tunnel
  * from playit.gg with the group's own key. Resolves once playit no longer lists them, or when playit no longer knows
  * the group's agent at all (its tunnels went with it). Throws when playit can't be reached or still lists them, so
- * the caller retries later. playit's API cannot delete an agent itself; the owner removes it on playit.gg.
+ * the caller retries later. the owner's account session handles empty-agent removal after this step.
  */
 export async function removeGroupAddress(api: SharedAddressDeps['api'], key: string, target: { agentId: string; tunnelId: string }, pollMs = 1500): Promise<void> {
   if (!uuid(target.agentId) || !uuid(target.tunnelId)) throw new Error('Invalid group public address');

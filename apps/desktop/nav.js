@@ -127,7 +127,7 @@
     if (nav()?.worldOpen() && visible(stop) && !stop.disabled) add('Actions', 'Stop world', () => press(stop), { keywords: 'shut down server' });
     if (nav()?.worldOpen()) add('Actions', 'Copy join address', copyAddress, { keywords: 'playit address clipboard share', shortcut: 'Ctrl Shift C' });
     if (!$('add-server')?.disabled) add('Actions', 'New server', () => press($('add-server')), { keywords: 'create world', shortcut: 'Ctrl N' });
-    if (!$('import-server')?.disabled) add('Actions', 'Import a server', () => press($('import-server')), { keywords: 'existing world folder zip archive', shortcut: 'Ctrl Shift O' });
+    if (window.seedImport?.canOpen?.()) add('Actions', 'Import a server', () => window.seedImport.open(), { keywords: 'existing world folder zip archive', shortcut: 'Ctrl Shift O' });
     add('Actions', 'Open the setup guide', () => press($('nav-setup')), { keywords: 'help onboarding guide' });
     add('Actions', 'Report an issue', () => { goPage('settings'); press($('settings-cat-help')); press($('open-issue-report')); }, { keywords: 'bug problem broken crash feedback support github help' });
     add('Actions', 'Check for updates', () => { goPage('settings'); press($('settings-cat-app')); press($('update-check')); }, { keywords: 'update version download' });
@@ -257,7 +257,7 @@
     else if (ctrl && !event.altKey && !event.shiftKey && key === '2') goPage('friends');
     else if (ctrl && !event.altKey && key === ',') goPage('settings');
     else if (ctrl && !event.altKey && !event.shiftKey && key.toLowerCase() === 'n') press($('add-server')) || toast('Creating a server is not available right now.');
-    else if (ctrl && event.shiftKey && !event.altKey && key.toLowerCase() === 'o') press($('import-server')) || toast('Importing is not available right now.');
+    else if (ctrl && event.shiftKey && !event.altKey && key.toLowerCase() === 'o') window.seedImport?.open?.() || toast('Importing is not available right now.');
     else if (ctrl && event.shiftKey && !event.altKey && key.toLowerCase() === 'c' && world) copyAddress();
     else if (ctrl && !event.altKey && !event.shiftKey && key === 'Enter' && world) { const start = $('start-server'); if (!(visible(start) && press(start))) toast('This world can’t start right now.'); }
     else if (ctrl && !event.altKey && !event.shiftKey && key.toLowerCase() === 'f') { if (!focusFilter()) handled = false; }

@@ -181,9 +181,14 @@ relay transfer, the console log, or any screen.
 
 **Disconnect from app** removes only SeedHost's encrypted copy of the credential. The tunnel and
 the external agent keep running, and the address stays public. To stop public access, disable or
-delete the tunnel in your playit account (or stop the agent). SeedHost never operates your
-playit account on your behalf beyond the one Minecraft Java tunnel described above (and, with Bedrock players on,
-the one Bedrock UDP tunnel per world).
+delete the tunnel in your playit account (or stop the agent).
+
+**Deleting a managed server** also removes its managed tunnels. When the PC no longer needs its
+agent, SeedHost uses the playit sign-in from the approval window to request removal of that empty
+agent. Closing a group also queues cleanup of its dedicated agent on the owner's PC. SeedHost
+checks the identity against the saved key and asks playit to refuse deletion if any tunnel remains.
+If cleanup is pending, check your playit sign-in and remaining tunnels. SeedHost retries at launch
+and every 15 minutes while open.
 
 ## Troubleshooting
 

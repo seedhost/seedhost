@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { IdentityVault } from './identity-store.js';
+import { playitAgentMissing } from './public-address.js';
 import { removeGroupAddress } from './group-address.js';
 import { PlayitApiRefusal } from './playit-network.js';
 import { durableWriteJson } from './atomic-fs.js';
@@ -21,6 +22,7 @@ const MAX_CLEANUP_JOBS = 1000;
 interface Job { id: string; kind: 'group-address'; agentId: string; tunnelId: string; encryptedKey: string; since: number; attempts?: number }
 
 export interface PlayitCleanupDeps {
+  deleteEmptyAgent?: (id: string) => Promise<boolean>;
   vault: IdentityVault;
   api: (key: string, route: string, payload?: unknown) => Promise<any>;
   pollMs?: number;
@@ -30,17 +32,15 @@ export type GroupAddressRemoval = 'removed' | 'pending' | 'unknown' | 'none';
 
 /**
  * What the app says after a world was deleted or a group closed, about playit.gg: only what is left to do or still
- * pending, in plain words; null when everything is gone. `agents` shows the Manage agents on playit.gg button: playit's
- * API can't delete an agent, so an agent nothing uses any more is removed by the user there.
+ * pending, in plain words; null when everything is gone. `agents` shows the Manage agents on playit.gg button: for unresolved cleanup.
  */
-export function playitCleanupNotice(what: string, parts: { tunnel?: 'removed' | 'later'; agentRetired?: boolean; groupAddress?: GroupAddressRemoval }): { text: string; agents: boolean } | null {
+export function playitCleanupNotice(what: string, parts: { tunnel?: 'removed' | 'later'; agentRetired?: boolean; agentPending?: boolean; groupAddress?: GroupAddressRemoval }): { text: string; agents: boolean } | null {
   const lines: string[] = [];
   let agents = false;
   if (parts.tunnel === 'later') lines.push('Its playit.gg address is removed once playit can be reached.');
-  if (parts.agentRetired) { lines.push('This PC’s playit agent is no longer used: remove it on playit.gg.'); agents = true; }
+  if (parts.agentPending) { lines.push('SeedHost will retry removing this PC’s empty agent. Check your playit.gg sign-in and remaining tunnels.'); agents = true; }
   const group = /^The group\b/.test(what) ? 'Its' : 'The group’s';
-  if (parts.groupAddress === 'removed') { lines.push(`${group} playit.gg address was removed; remove the group’s agent on playit.gg.`); agents = true; }
-  if (parts.groupAddress === 'pending') { lines.push(`${group} playit.gg address is removed once playit can be reached; remove the group’s agent on playit.gg.`); agents = true; }
+  if (parts.groupAddress === 'pending') { lines.push(`${group} playit.gg cleanup is pending. SeedHost retries automatically. Check your sign-in and remaining addresses.`); agents = true; }
   if (parts.groupAddress === 'unknown') { lines.push(`${group} playit.gg address couldn’t be removed: remove the group’s agent on playit.gg.`); agents = true; }
   return lines.length ? { text: [what, ...lines].join(' '), agents } : null;
 }
@@ -109,6 +109,16 @@ export class PlayitCleanupJobs {
         }
         try {
           await removeGroupAddress(this.deps.api, key, job, this.deps.pollMs);
+          if (this.deps.deleteEmptyAgent) {
+            // Never trust a relay-supplied UUID alone to authorize an account operation.
+            try {
+              const data = await this.deps.api(key, '/v1/agents/rundata');
+              const list = await this.deps.api(key, '/v1/tunnels/list');
+              if (data?.agent_id !== job.agentId || !Array.isArray(list?.tunnels) ||
+                  list.tunnels.some((t: any) => t?.origin?.details?.agent_id === job.agentId) ||
+                  !await this.deps.deleteEmptyAgent(job.agentId)) { left.push(job); continue; }
+            } catch (error) { if (!playitAgentMissing(error)) { left.push(job); continue; } }
+          }
           removed++;
         } catch (error) {
           const permanent = error instanceof PlayitApiRefusal

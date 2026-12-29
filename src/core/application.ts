@@ -2146,7 +2146,7 @@ export class SeedHostApplication {
   private playitCleanup(): PlayitCleanupJobs | null {
     const deps = this.options.groupAddress;
     if (!deps) return null;
-    return this.cleanupJobs ??= new PlayitCleanupJobs(this.root, { vault: deps.vault, api: deps.api, pollMs: deps.pollMs });
+    return this.cleanupJobs ??= new PlayitCleanupJobs(this.root, { vault: deps.vault, api: deps.api, deleteEmptyAgent: deps.deleteEmptyAgent, pollMs: deps.pollMs });
   }
 
   /** Retry the playit.gg removals that could not finish earlier (playit was unreachable). Safe to call any time. */

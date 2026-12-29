@@ -12,22 +12,28 @@ async function slice(from, to) {
   assert.ok(begin > 0 && end > begin, `${from} is in main.js`);
   return source.slice(begin, end);
 }
-async function deleteCase({ servers = [], deleted = { deleted: true, serverId: 'a', playit: { groupAddress: 'none' } }, release = async () => ({ released: true, detail: '' }), retired = true, keeps = false } = {}) {
+async function deleteCase({ servers = [], deleted = { deleted: true, serverId: 'a', playit: { groupAddress: 'none' } }, release = async () => ({ released: true, detail: '' }), retired = true, pending = false, keeps = false } = {}) {
   const body = await slice("case 'deleteServer':", "case 'getServerDashboard':");
   const run = new AsyncFunction('p', 'backend', 'publicAddress', 'keepOnline', 'confirm', 'playitCleanupNotice',
     `let appNotice=null,appNoticeAction=null;const method='deleteServer';const result=await (async()=>{switch(method){${body}}})();return {result,appNotice,appNoticeAction};`);
   const target = { id: 'a', name: 'Sky Islands' }, seen = { retire: [], deletes: 0 };
   let after = false;
   const backend = { getState: async () => ({ servers: after ? servers : [target, ...servers] }), deleteServer: async () => { after = true; seen.deletes++; return deleted; } };
-  const publicAddress = { release, retireAgentIfUnused: async (ids) => { seen.retire.push([...ids]); return { retired, agentId: retired ? 'x' : null, detail: '' }; } };
+  const publicAddress = { release, retireAgentIfUnused: async (ids) => { seen.retire.push([...ids]); return { retired, pending, agentId: retired ? 'x' : null, detail: '' }; } };
   const out = await run({ id: 'a' }, backend, publicAddress, { keepsAGroupOnline: () => keeps }, async () => true, playitCleanupNotice);
   return { ...out, seen };
 }
 
-test('deleting the last world removes its address, then stops this PC’s agent and offers Manage agents on playit.gg', async () => {
+test('deleting the last world removes its address, then retires the empty agent without asking for manual cleanup', async () => {
   const { appNotice, appNoticeAction, seen } = await deleteCase();
   assert.deepEqual(seen.retire, [[]], 'asked with the worlds left on this PC (none)');
-  assert.equal(appNotice, '“Sky Islands” was deleted. This PC’s playit agent is no longer used: remove it on playit.gg.');
+  assert.equal(appNotice, null);
+  assert.equal(appNoticeAction, null);
+});
+
+test('only pending agent cleanup offers Manage agents', async () => {
+  const { appNotice, appNoticeAction } = await deleteCase({retired:false,pending:true});
+  assert.match(appNotice, /retry removing/);
   assert.deepEqual(appNoticeAction, { notice: appNotice, page: 'playit-agents' });
 });
 
@@ -51,10 +57,10 @@ test('a PC that keeps a group online keeps its agent', async () => {
   assert.equal(appNotice, null);
 });
 
-test('the owner deleting a group world is told about the group’s address too', async () => {
+test('successful group cleanup needs no action', async () => {
   const { appNotice, appNoticeAction } = await deleteCase({ servers: [{ id: 'b' }], retired: false, deleted: { deleted: true, serverId: 'a', playit: { groupAddress: 'removed' } } });
-  assert.equal(appNotice, '“Sky Islands” was deleted. The group’s playit.gg address was removed; remove the group’s agent on playit.gg.');
-  assert.equal(appNoticeAction?.page, 'playit-agents');
+  assert.equal(appNotice, null);
+  assert.equal(appNoticeAction, null);
 });
 
 test('closing a group says what happened to its playit.gg address', async () => {
@@ -63,7 +69,7 @@ test('closing a group says what happened to its playit.gg address', async () => 
     `let appNotice=null,appNoticeAction=null,publicSelectionEpoch=0;const method='disbandGroup';const result=await (async()=>{switch(method){${body}}})();return {result,appNotice,appNoticeAction};`);
   const backend = { getState: async () => ({ server: { id: 's' }, relay: { fingerprint: 'f' } }), checkGroupDisband: async () => ({ disbanded: false }) };
   const pending = await run({ id: 's', fingerprint: 'f' }, backend, { disbandGroup: async () => ({ disbanded: true, serverId: 's', fingerprint: 'f', playit: { groupAddress: 'pending' } }) }, playitCleanupNotice);
-  assert.equal(pending.appNotice, 'The group was closed. Its playit.gg address is removed once playit can be reached; remove the group’s agent on playit.gg.');
+  assert.equal(pending.appNotice, 'The group was closed. Its playit.gg cleanup is pending. SeedHost retries automatically. Check your sign-in and remaining addresses.');
   assert.equal(pending.appNoticeAction?.page, 'playit-agents');
   const plain = await run({ id: 's', fingerprint: 'f' }, backend, { disbandGroup: async () => ({ disbanded: true, serverId: 's', fingerprint: 'f' }) }, playitCleanupNotice);
   assert.equal(plain.appNotice, null, 'a group without an address adds nothing');

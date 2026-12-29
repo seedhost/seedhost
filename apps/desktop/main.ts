@@ -1,5 +1,5 @@
 import { inPlainWords, keyStoreMissing } from '../../src/core/plain-errors.js';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, session, shell, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -10,7 +10,7 @@ import { AccountIntegration } from '../../src/core/account-integration.js';
 import { directoryRouteFallback } from '../../src/core/directory-relay.js';
 import { setPeerRouteFallback } from '../../src/core/peer-transport.js';
 import { PlayitIntegration } from '../../src/core/playit.js';
-import { playitApi, probeMinecraft, probeMinecraftDetailed } from '../../src/core/playit-network.js';
+import { deleteEmptyPlayitAgent, playitApi, probeMinecraft, probeMinecraftDetailed } from '../../src/core/playit-network.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SeedHostApplication } from '../../src/core/application.js';
 import { readServerPort } from '../../src/core/network-info.js';
@@ -95,6 +95,9 @@ let addressHealth:AddressHealthMonitor|undefined;let oldAddressChoices:OldAddres
 let removeOldAddressNow:((serverId:string)=>Promise<{removed:boolean;agentRetired:boolean}>)|undefined;const leftoverLookups=new Set<string>();
 // playit.gg's one-time approval opens inside SeedHost: a sandboxed window with its own cookie jar, no preload and
 // no Node, that closes itself once playit hands over the agent key. Only playit's exact claim URL is ever loaded first.
+// Only the existing playit approval session can authorize account cleanup. No renderer IPC or cookie export.
+const deleteEmptyAgent = (id:string) => deleteEmptyPlayitAgent(id, (url, options) =>
+  session.fromPartition('persist:playit-approval').fetch(url, options));
 const PLAYIT_CLAIM=/^https:\/\/playit\.gg\/claim\/[a-f0-9]{10}$/;
 // Every playit approval has its own window, keyed by its claim URL: one flow (this PC's own address, a group's
 // address) can never take over, reload or close another flow's window.
@@ -624,7 +627,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             await publicAddress.enable(entry,latest.servers);
           }catch{/* startServer / startGroup surfaces setup failures after start completes */}
         })();
-      },groupAddress:{vault:{encrypt:v=>safeStorage.encryptString(v),decrypt:v=>safeStorage.decryptString(v)},
+      },groupAddress:{deleteEmptyAgent,vault:{encrypt:v=>safeStorage.encryptString(v),decrypt:v=>safeStorage.decryptString(v)},
         api:playitApi,claim:playitClaim,probe:probeMinecraftDetailed,binaryDir:path.join(root,'public-address','bin'),
         openBrowser:async (url,onClosed)=>showPlayitApproval(url,{onClosed}),closeBrowser:url=>closePlayitApproval(url),trace:traceApproval,
         log:line=>console.log(line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300))}});
@@ -683,7 +686,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK==='1')return {host:'127.0.0.1',port:0,gamePorts:[0],discoveryPort:0,reservedGamePorts};
           return {reservedGamePorts,...(extra?{discoveryPort:0}:{})};
         }});
-      publicAddress=new PerServerPublicAddresses(root,{vault,
+      publicAddress=new PerServerPublicAddresses(root,{vault,deleteEmptyAgent,
         api:playitApi,claim:playitClaim,probe:probeMinecraftDetailed,
         openBrowser:async url=>showPlayitApproval(url),closeBrowser:url=>closePlayitApproval(url),trace:traceApproval,
         log:line=>console.log(line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)),
@@ -782,9 +785,9 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         const failed=results.filter(result=>!result.released);
         if(failed.length)console.log('Public address cleanup: '+failed.length+' leftover address(es) not removed yet; retrying later.');
         // A deleted world's address removed only now: this PC's agent goes too once nothing here uses it any more.
-        if(results.length&&!failed.length&&!keepOnline?.keepsAGroupOnline()&&(await publicAddress.retireAgentIfUnused((await backend.getState()).servers.map(entry=>entry.id))).retired){
-          const notice=playitCleanupNotice('The playit.gg addresses of deleted worlds were removed.',{agentRetired:true});
-          if(notice){appNotice=notice.text;appNoticeAction={notice:notice.text,page:'playit-agents'};pushToRenderer({type:'state',state:null});}
+        if((results.length||await publicAddress.agentRemovalPending())&&!failed.length&&!keepOnline?.keepsAGroupOnline()){
+          const users=(await backend.getState()).servers.filter(entry=>entry.sharedGroupAddress!==true);
+          await publicAddress.retireAgentIfUnused(users.map(entry=>entry.id));
         }
         const groups=await backend.retryPlayitCleanup();
         if(groups.waiting)console.log('Group address cleanup: '+groups.waiting+' not removed from playit.gg yet; retrying later.');
@@ -796,7 +799,6 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       retryOldAddressRemovals=async()=>{
         for(const serverId of (await oldAddressChoices!.read()).removing){
           const result=await removeOld(serverId).catch(()=>null);
-          if(result?.agentRetired){const notice=playitCleanupNotice('The old address was removed.',{agentRetired:true});if(notice){appNotice=notice.text;appNoticeAction={notice:notice.text,page:'playit-agents'};}}
           if(result?.removed)pushToRenderer({type:'state',state:null});
         }
       };
@@ -1060,18 +1062,19 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             :'This permanently deletes this app’s managed copy of that server, its saved backups and its ownership record on this PC. Also removed from playit.gg: its address, this PC’s playit agent once no other world here uses it, and the group’s address if you own the group. Other servers and the folder you originally imported are not touched. This cannot be undone.','Delete server'))return null;
           const deleted=await backend.deleteServer(p.id);
           if(typeof oldAddressChoices!=='undefined')await oldAddressChoices?.done(p.id).catch(()=>undefined);
-          // A deleted world keeps nothing on playit.gg: its tunnel goes, and this PC's agent too once no other world here
-          // uses it (playit's API can't delete an agent, so it is stopped and forgotten here and the user removes it on
-          // playit.gg). A removal playit can't confirm now is retried automatically.
-          let tunnel:'removed'|'later'='later',agentRetired=false;
+          // Remove the account agent only after confirmed tunnel cleanup.
+          let tunnel:'removed'|'later'='later',agentRetired=false,agentPending=false;
           try{
             if((await publicAddress.release(p.id)).released){
               tunnel='removed';
-              const remaining=(await backend.getState()).servers.map(entry=>entry.id);
-              agentRetired=!keepOnline?.keepsAGroupOnline()&&(await publicAddress.retireAgentIfUnused(remaining)).retired;
+              const remaining=(await backend.getState()).servers.filter(entry=>entry.sharedGroupAddress!==true).map(entry=>entry.id);
+              if(!keepOnline?.keepsAGroupOnline()) {
+                const retirement=await publicAddress.retireAgentIfUnused(remaining);
+                agentRetired=retirement.retired; agentPending=!!retirement.pending;
+              }
             }
           }catch{/* kept for the automatic retry */}
-          const notice=typeof playitCleanupNotice==='function'?playitCleanupNotice('“'+target.name+'” was deleted.',{tunnel,agentRetired,groupAddress:(deleted as any)?.playit?.groupAddress}):null;
+          const notice=typeof playitCleanupNotice==='function'?playitCleanupNotice('“'+target.name+'” was deleted.',{tunnel,agentRetired,agentPending,groupAddress:(deleted as any)?.playit?.groupAddress}):null;
           if(notice){appNotice=notice.text;appNoticeAction=notice.agents?{notice:notice.text,page:'playit-agents'}:null;}
           return deleted;
         }

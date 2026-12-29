@@ -7,8 +7,7 @@ import {PlayitApiRefusal} from '../dist/src/core/playit-network.js';
 import {playitCleanupNotice} from '../dist/src/core/playit-cleanup.js';
 
 // "When the user deletes a server it should also delete the playit.gg agent and tunnel." The user's rule: "Its tunnel.
-// The PC's agent too once no other world on this PC uses it." playit's API has no route that deletes an agent, so the
-// agent is stopped and forgotten on this PC (its key and files) and the user removes it at playit.gg/account/agents.
+// The PC's agent too once no other world on this PC uses it." The account operation must refuse nonempty agents.
 // Fake playit API only: nothing here talks to playit.gg.
 
 const KEY = 'c'.repeat(64), AGENT = '239a25b9-9377-4d34-be26-94f11ec1813e';
@@ -139,22 +138,71 @@ test('a “Keep this group online” address on this PC’s agent keeps the agen
   assert.equal(await exists(agentFile(root)), true);
 });
 
-// What the app tells the user afterwards: short, plain, and a Manage agents on playit.gg button whenever something is
-// left for them to remove there (playit's API can't delete agents).
+// Only unresolved cleanup needs a Manage agents button.
 test('the notice after a delete or a closed group says what is left on playit.gg, in plain words', () => {
   const deleted = '“Alpha” was deleted.';
   assert.equal(playitCleanupNotice(deleted, {tunnel: 'removed'}), null, 'nothing to add when everything is gone');
   assert.deepEqual(playitCleanupNotice(deleted, {tunnel: 'removed', agentRetired: true}),
-    {text: '“Alpha” was deleted. This PC’s playit agent is no longer used: remove it on playit.gg.', agents: true});
+    null);
   assert.deepEqual(playitCleanupNotice(deleted, {tunnel: 'later'}),
     {text: '“Alpha” was deleted. Its playit.gg address is removed once playit can be reached.', agents: false});
   assert.deepEqual(playitCleanupNotice('The group was closed.', {groupAddress: 'removed'}),
-    {text: 'The group was closed. Its playit.gg address was removed; remove the group’s agent on playit.gg.', agents: true});
+    null);
   assert.deepEqual(playitCleanupNotice('The group was closed.', {groupAddress: 'pending'}),
-    {text: 'The group was closed. Its playit.gg address is removed once playit can be reached; remove the group’s agent on playit.gg.', agents: true});
+    {text: 'The group was closed. Its playit.gg cleanup is pending. SeedHost retries automatically. Check your sign-in and remaining addresses.', agents: true});
   assert.deepEqual(playitCleanupNotice(deleted, {tunnel: 'removed', groupAddress: 'unknown'}),
     {text: '“Alpha” was deleted. The group’s playit.gg address couldn’t be removed: remove the group’s agent on playit.gg.', agents: true});
   for (const notice of [playitCleanupNotice(deleted, {tunnel: 'later', agentRetired: true, groupAddress: 'pending'})]) {
     assert.doesNotMatch(notice.text, /relay|lease|peer|fingerprint|ledger|park|tunnel/i, 'no internal words');
   }
+});
+
+test('automatic agent removal uses only the verified empty agent and retries after restart', async t => {
+  const {playit,manager,a,b,reopen,root} = await twoWorlds(t,'agent-retry-');
+  const calls=[];
+  playit.deps.deleteEmptyAgent = async id => { calls.push(id); return calls.length > 1; };
+  playit.setServers([]);
+  await manager.release(a.id);
+  await manager.retireAgentIfUnused([]);
+  assert.deepEqual(calls,[]);
+  await manager.release(b.id);
+  const first = await manager.retireAgentIfUnused([]);
+  assert.deepEqual(calls,[AGENT]);
+  assert.equal(first.pending,true);
+  assert.equal(playitCleanupNotice('World deleted.',{agentPending:first.pending}).agents,true);
+  assert.equal(await exists(agentFile(root)),true);
+  await manager.close();
+  const next = reopen();
+  assert.equal(await next.agentRemovalPending(),true);
+  assert.equal((await next.retireAgentIfUnused([])).retired,true);
+  assert.deepEqual(calls,[AGENT,AGENT]);
+  assert.equal(await exists(agentFile(root)),false);
+});
+
+test('account removal always requires an empty agent and refuses redirects or expired sessions', async () => {
+  const {deleteEmptyPlayitAgent} = await import('../dist/src/core/playit-network.js');
+  const send = async (url,opts) => {
+    assert.equal(url,'https://api.playit.gg/agents/delete');
+    assert.equal(opts.redirect,'error');
+    assert.deepEqual(JSON.parse(opts.body),{agent_id:AGENT,tunnels_strategy:{type:'require_empty',details:null}});
+    return Response.json({status:'success',data:null});
+  };
+  assert.equal(await deleteEmptyPlayitAgent(AGENT,send),true);
+  assert.equal(await deleteEmptyPlayitAgent(AGENT,async()=>new Response('login',{status:401})),false);
+  assert.equal(await deleteEmptyPlayitAgent(AGENT,async()=>Response.json({status:'fail'})),false);
+});
+
+test('group owner retries agent cleanup after tunnel removal without deleting a different agent',async t=>{
+  const {PlayitCleanupJobs}=await import('../dist/src/core/playit-cleanup.js');
+  const root=await mkdtemp(path.join(process.env.TMPDIR,'agent-group-'));
+  t.after(()=>rm(root,{force:true,recursive:true}));
+  const playit=account(), calls=[];
+  playit.deps.deleteEmptyAgent=async id=>{calls.push(id);return calls.length===2;};
+  const jobs=new PlayitCleanupJobs(root,playit.deps);
+  await jobs.add({agentId:AGENT,tunnelId:IDS[0]},KEY);
+  assert.equal((await jobs.run()).waiting,1);
+  assert.equal((await new PlayitCleanupJobs(root,playit.deps).run()).removed,1);
+  await jobs.add({agentId:IDS[2],tunnelId:IDS[1]},KEY);
+  await jobs.run();
+  assert.deepEqual(calls,[AGENT,AGENT]);
 });

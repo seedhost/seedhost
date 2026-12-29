@@ -48,7 +48,7 @@ test('Cancel forgets the request; the normal Import dialog keeps its own title a
   await page.evaluate(() => { const f = window.dashboardFixture.read(); f.responses.pendingWorldHandoff = { value: null }; window.dashboardFixture.set(f); });
   await page.locator('#zip-import-cancel').click();
   assert.deepEqual(await calls('dismissWorldHandoff'), [{ token: TOKEN }]);
-  await page.locator('#import-server').click();
+  await page.keyboard.press('Control+Shift+O');
   await page.waitForSelector('#zip-import-dialog[open]');
   assert.equal(await page.locator('#zip-import-title').textContent(), 'Import a server');
   await page.locator('#zip-import-cancel').click();

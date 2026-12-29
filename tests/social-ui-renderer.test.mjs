@@ -44,7 +44,7 @@ test('Home removes recap and join widgets completely while retaining library, he
   assert.equal(await page.locator('#home-title').textContent(), 'Home');
   assert.equal(await page.locator('#server-list > li').count(), 2);
   assert.equal(await page.locator('#add-server').count(), 1);
-  assert.equal(await page.locator('#import-server').count(), 1);
+  assert.equal(await page.locator('#import-server').count(), 0);
   assert.equal(await page.locator('#create-server-empty').count(), 1);
   assert.equal(await page.locator('#start-server').count(), 1);
   assert.equal(await page.locator('#home-concurrency').count(), 1);

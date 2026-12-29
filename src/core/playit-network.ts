@@ -158,3 +158,16 @@ export async function probeMinecraftDetailed(ep:PlayitProbeEndpoint, dns:Minecra
   const ok=await statusPing(endpoint.host,endpoint.port,ep.serverName).catch(()=>false);
   return ok ? {ok:true,nameReady:true} : {ok:false,failure:'game-failure',nameReady:true};
 }
+
+/** Account operation, never sent with an agent key. The provider checks emptiness atomically. */
+export async function deleteEmptyPlayitAgent(id: string, send: (url: string, options: RequestInit) => Promise<Response>): Promise<boolean> {
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) return false;
+  try {
+    const response = await send('https://api.playit.gg/agents/delete', {
+      method: 'POST', credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: { 'Content-Type': 'application/json', Origin: 'https://playit.gg' },
+      body: JSON.stringify({agent_id: id, tunnels_strategy: {type: 'require_empty', details: null}}),
+    });
+    return response.ok && (await response.json() as {status?: string})?.status === 'success';
+  } catch { return false; }
+}

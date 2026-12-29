@@ -520,7 +520,7 @@
   function renderSetup() {
     const blocked = !bridgeReady || isBusy();
     $('nav-setup').disabled = !bridgeReady;
-    for (const id of ['create-server-empty', 'import-server-empty', 'setup-open-friends']) $(id).disabled = blocked;
+    for (const id of ['create-server-empty', 'setup-open-friends']) $(id).disabled = blocked;
     if (!setupAutoChecked && bridgeReady) {
       setupAutoChecked = true;
       if (!state.server && state.onboarding && !state.onboarding.dismissed && !state.onboarding.completed) queueMicrotask(() => openSetup());
@@ -698,7 +698,7 @@
       approve: 'Sign in or make a free account, then press Approve. The window closes by itself when you’re done.',
       preparing: 'Downloading playit.gg’s official agent (about 6 MB) and checking it. This only happens once.',
       error: overLimit ? agentLimitHelp() : plainDetail(playitAgent?.detail) || 'playit.gg couldn’t be reached. Check your internet connection, then try again.',
-      off: 'SeedHost uses playit.gg, a free tunnel service. A playit window opens right here: sign in or make a free account, then press Approve. You only do this once on this PC. After that, every world you create gets its own address automatically.',
+      off: 'Sign in or create a free playit.gg account in the window that opens, then press Approve. After that, every world gets its own public address automatically.',
     }[view];
     const steps = $('setup-address-steps');
     steps.hidden = !(waiting || preparing || reserving);
@@ -851,7 +851,6 @@
     // Delete… opens the card's own confirmation (dashboard.js); only its "Delete world" button deletes.
     if (button.dataset.action === 'delete-confirmed') return runAction('deleteServer', { id }, () => { $('server-list').dataset.signature = ''; });
   });
-  $('import-server-empty').addEventListener('click', () => { if (!$('import-server-empty').disabled) openImport(); });
   $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; if (!setupReleases.length && !setupVersionError) void loadSetupMetadata(); renderSetup(); $('setup-name').focus(); });
   $('setup-choose-rust')?.addEventListener('click', () => { if ($('setup-choose-rust').disabled) return; setupMode = 'rust'; renderSetup(); $('setup-rust-name')?.focus(); });
   // Rust is one of the game types, so going back lands on them with the earlier Minecraft choices kept.
@@ -1057,7 +1056,7 @@
   $('zip-import-cancel').addEventListener('click', closeZipImport);
   $('zip-import-close').addEventListener('click', closeZipImport);
   $('zip-import-dialog').addEventListener('cancel', (event) => { event.preventDefault(); closeZipImport(); });
-  $('import-server').addEventListener('click', () => { if (!$('import-server').disabled) openImport(); });
+  window.seedImport = { canOpen: () => importAllowed(), open: () => { if (!importAllowed()) return false; openImport(); return true; } };
   // Drag and drop: a file or folder dragged over Home, the setup guide or the import dialog shows the drop target.
   const zipDropAllowed = () => importAllowed() && ($('zip-import-dialog').open || $('home-panel')?.hidden === false || $('setup-dialog').open);
   const draggingFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
@@ -1982,7 +1981,7 @@
     if (notice !== dismissedNotice) dismissedNotice = '';
     $('app-notice').hidden = !notice || notice === dismissedNotice;
     if (notice && $('app-notice-text').textContent !== notice) $('app-notice-text').textContent = notice;
-    // Something is left to remove on playit.gg (its API can't delete agents): one button opens playit's Agents page.
+    // Cleanup is pending on playit.gg: one button opens playit's Agents page.
     const agentsButton = $('app-notice-agents');
     if (agentsButton) agentsButton.hidden = !(notice && notice === state?.appNotice && state?.appNoticeAction === 'playit-agents');
     $('incoming-handoff').hidden = !valid;
@@ -2132,7 +2131,6 @@
       else pill.replaceChildren(serverStatusDot, document.createTextNode(statusText));
     }
     $('server-status').dataset.state = hostedBy ? 'elsewhere' : server?.state || 'none';
-    $('import-server').disabled = blocked || active;
     // Who may rename is decided in renderFriends for group worlds (a group server's name belongs to the group owner).
     if (!server?.group) { renameAllowed = Boolean(server); renameOwnerDenied = false; }
     syncRenameNameControl(blocked);

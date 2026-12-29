@@ -90,8 +90,7 @@ test('one Import button: no separate .zip buttons and no folder-vs-zip chooser s
   for (const id of ['import-server-zip', 'import-zip-empty', 'setup-import-zip', 'import-pick-folder', 'import-pick-zip']) {
     assert.equal(await page.locator('#' + id).count(), 0, id + ' is gone');
   }
-  assert.equal(await page.locator('#import-server').count(), 1);
-  assert.ok(await page.locator('#import-server').getAttribute('data-hint'), 'Import explains .zip or file inside folder on hover');
+  assert.equal(await page.locator('#import-server, #import-server-empty').count(), 0);
   // Command palette: a single import entry, and Ctrl+Shift+O triggers chooseServerImport directly.
   await page.locator('#home-tab').focus();
   await page.keyboard.press('Control+k'); await page.keyboard.type('import');
@@ -108,7 +107,7 @@ test('one Import button: no separate .zip buttons and no folder-vs-zip chooser s
 
 test('import a folder: picking any file in a folder goes straight to the prefilled name dialog and imports', async () => {
   await reset(f => { f.responses = { chooseServerImport: { value: FOLDER } }; });
-  await page.locator('#import-server').click();
+  await page.keyboard.press('Control+Shift+O');
   await page.waitForSelector('#zip-import-dialog[open]');
   assert.deepEqual(await calls('chooseServerImport'), [{}]);
   assert.equal(await page.locator('#zip-import-name').inputValue(), 'my old server', 'folder name, cleaned up');
@@ -122,7 +121,8 @@ test('import a folder: picking any file in a folder goes straight to the prefill
 
 test('import a .zip from empty Home and the setup guide opens the single picker directly', async () => {
   await reset(f => { f.state.server = null; f.state.servers = []; f.serverMap = {}; f.responses = { chooseServerImport: { value: { ...ZIP, kind: 'zip' } } }; });
-  await page.locator('#import-server-empty').click();
+  await page.locator('#create-server-empty').click();
+  await page.locator('#setup-import').click();
   await page.waitForSelector('#zip-import-dialog[open]');
   assert.equal(await page.locator('#zip-import-name').inputValue(), 'Survival SMP');
   await page.locator('#zip-import-go').click();
