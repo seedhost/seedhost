@@ -16,24 +16,33 @@ import { AccountIntegration } from '../dist/src/core/account-integration.js';
 
 const scratch = process.env.TMPDIR || process.env.TEMP || process.env.TMP || path.resolve('.test-data');
 
+// Close every app, relay and service before removing the workspace: Windows refuses to unlink a SQLite file that is
+// still open, and node:test runs `after` hooks in registration order (so the root's rm must be the single last step).
+const cleanups = new WeakMap();
+function onCleanup(t, fn) { const list = cleanups.get(t) ?? []; list.push(fn); cleanups.set(t, list); }
+async function runCleanups(t) {
+  const list = cleanups.get(t) ?? [];
+  cleanups.delete(t);
+  for (const fn of list.reverse()) await fn();
+}
 async function workspace(t, prefix, cleanup = true) {
   const base = path.isAbsolute(scratch) ? scratch : path.resolve(scratch);
   await mkdir(base, { recursive: true });
   const root = await mkdtemp(path.join(base, prefix));
-  if (cleanup) t.after(() => rm(root, { recursive: true, force: true }));
+  if (cleanup) t.after(async () => { await runCleanups(t); await rm(root, { recursive: true, force: true }); });
   return root;
 }
 async function relayIn(t, dir, name) {
   const relay = new RelayNode(dir, await createIdentity(), { log() {}, name });
   await relay.open();
   await relay.listen();
-  t.after(() => relay.close());
+  onCleanup(t, () => relay.close());
   return relay;
 }
 async function appIn(t, dir, name, identity) {
   const app = new SeedHostApplication(path.join(dir, name), identity ?? await createIdentity());
   await app.open();
-  t.after(() => app.close().catch(() => {}));
+  onCleanup(t, () => app.close().catch(() => {}));
   return app;
 }
 const peerOf = (relay) => ({ name: relay.name, fingerprint: relay.identity.fingerprint, host: relay.endpoint.host, port: relay.endpoint.port });
@@ -57,7 +66,7 @@ test('a hosting invitation stays bound to the approved group while the selection
   // deleted after the handle is released regardless of hook ordering.
   const root = await workspace(t, 'invite-bind-', false);
   let service;
-  t.after(async () => { await service?.close().catch(() => undefined); await rm(root, { recursive: true, force: true }).catch(() => undefined); });
+  t.after(async () => { await runCleanups(t); await service?.close().catch(() => undefined); await rm(root, { recursive: true, force: true }).catch(() => undefined); });
   service = new AccountService(path.join(root, 'dir'), await createIdentity());
   await service.listen({ host: '127.0.0.1', port: 0 });
   const one = await relayIn(t, path.join(root, 'one'), 'Group One');
@@ -137,7 +146,7 @@ test('modern enrollment stays pending through an unrelated first import while th
   // Membership survives a restart as a pending group, still without annexing the unrelated world.
   await bob.close();
   const resumed = new SeedHostApplication(bob.root, bob.identity);
-  t.after(() => resumed.close().catch(() => {}));
+  onCleanup(t, () => resumed.close().catch(() => {}));
   await resumed.open();
   state = await resumed.getState();
   assert.equal(state.pendingGroups.length, 1);
@@ -234,7 +243,7 @@ test('an interrupted claim that survived a restart rolls back to the pending gro
   await bob.close();
 
   const resumed = new SeedHostApplication(bob.root, bob.identity);
-  t.after(() => resumed.close().catch(() => {}));
+  onCleanup(t, () => resumed.close().catch(() => {}));
   await resumed.open();
   let state = await resumed.getState();
   assert.equal(state.servers.length, 0, 'the pre-authority append is rolled back, not kept broken');
@@ -273,7 +282,7 @@ test('a pre-journal interrupted claim from an older build stays readable and is 
   await bob.close();
 
   const resumed = new SeedHostApplication(bob.root, bob.identity);
-  t.after(() => resumed.close().catch(() => {}));
+  onCleanup(t, () => resumed.close().catch(() => {}));
   await resumed.open();
   let state = await resumed.getState();
   assert.equal(state.servers.length, 1, 'without a journal the entry is retained, never silently deleted');
@@ -317,7 +326,7 @@ test('a second-instance (CLI-style) removal serializes with an in-flight claim i
   const bobFp = bob.identity.fingerprint;
   const cli = new RelayNode(relay.root, relay.identity, { log() {}, name: 'CLI' });
   await cli.open();
-  t.after(() => cli.close().catch(() => undefined));
+  onCleanup(t, () => cli.close().catch(() => undefined));
 
   // Pause the relay's claim preparation after admission. A separate RelayNode instance (its own queue, like the
   // real CLI process) then attempts the removal while the handoff decision is in flight.
