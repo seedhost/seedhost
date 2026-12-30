@@ -10,6 +10,7 @@ import { loadIdentity } from '../dist/src/core/identity-store.js';
 import { SeedHostApplication } from '../dist/src/core/application.js';
 import { RelayNode } from '../dist/src/core/relay.js';
 import { relayStatus } from '../dist/src/core/relay-client.js';
+import { serverFixture, readHandshake, statusResponse } from './fixtures/minecraft-status-fixtures.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (check, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await check()) return true; return false; };
@@ -21,7 +22,7 @@ createInterface({input:process.stdin}).on('line',c=>{appendFileSync('chat.txt',c
 if(c==='save-all flush'||c==='save-all')console.log('[12:00:01] [Server thread/INFO]: Saved the game');if(c==='stop'){clearTimeout(life);process.exit(0);}});`;
 
 /** moe's server is still loading when moe loses the internet; bob takes the world; `f.back()` brings moe back. */
-async function split(t, { taken = true } = {}) {
+async function split(t, { taken = true, available = true } = {}) {
   const root = await mkdtemp(path.join(process.env.TMPDIR, 'sh-wenton-')), apps = {};
   const id = await loadIdentity(path.join(root, 'relay'), vault), relay = new RelayNode(path.join(root, 'relay'), id, { log: () => {}, name: 'Friends', vault, idleReleaseMs: 700 });
   t.after(async () => { for (const app of Object.values(apps)) { await app.process?.forceStop?.().catch(() => {}); await Promise.race([app.close().catch(() => {}), sleep(4000)]); } await relay.close().catch(() => {}); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
@@ -43,7 +44,14 @@ async function split(t, { taken = true } = {}) {
   link.port = 1; await sleep(1500);
   if (taken) { await bob.startGroup(peer.fingerprint, true); assert.equal((await bob.getState()).server.state, 'running'); }
   await start; assert.equal(moe.process.state, 'running', 'moe can’t know yet');
-  return { root, relay, moe, bob, events, peer, back: () => { link.port = port; } };
+  // The script above emits logs but no server-list response. Use an actual disposable
+  // status endpoint, not a missing service on the default port, to prove zero players.
+  const status = await serverFixture(t, (socket, request) => {
+    if (!readHandshake(request)) return;
+    socket.end(statusResponse(JSON.stringify(available ? { players: { online: 0, max: 8 } } : {})));
+  });
+  moe.launchHeap.port = status.port;
+  return { root, relay, moe, bob, events, peer, back: () => { link.port = port; }, resumeStatus: () => { available = true; } };
 }
 
 test('a PC the group went on without stops its own copy once it is back online, and keeps it as a backup', async t => {
@@ -67,6 +75,19 @@ test('with players on, it tells them and the host first, and stops when they hav
   assert.match(chat, /^say .*backup/m, 'the players are told');
   f.moe.process.sendCommand('leave Alex');
   assert.ok(await until(() => f.events.at(-1).stopped), 'it stops once empty'); assert.equal((await f.moe.getState()).server.processAlive, false); assert.equal(chat.match(/^say /gm).length, 1);
+});
+
+test('a displaced host with no join logs waits for confirmed empty status before stopping', async t => {
+  const f = await split(t, { available: false });
+  f.back();
+  assert.ok(await until(() => f.events.length));
+  assert.equal(f.events[0].stopped, false);
+  assert.equal(f.moe.process.state, 'running');
+  f.resumeStatus();
+  assert.ok(await until(() => f.events.at(-1).stopped));
+  assert.equal((await f.moe.getState()).server.processAlive, false);
+  assert.equal(f.events.filter(event => !event.stopped).length, 1);
+  assert.equal((await relayStatus(f.bob.identity, f.peer)).owner, f.bob.identity.fingerprint);
 });
 
 test('a PC that was offline when its server finished loading is seen as the host once it is back', async t => {

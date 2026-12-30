@@ -399,6 +399,9 @@ export class KeepOnlineService {
           const current = this.deps.publicAddress.groupGatewayStatus(fingerprint);
           if (ONLINE_STATES.has(current.state) && current.address) {
             this.gatewayRecovery.delete(fingerprint);
+            // A verified gateway falls back to 'reserved' when its check expires. Recheck
+            // before telling members the address is online, without provisioning a new one.
+            if (current.state === 'reserved') await this.deps.publicAddress.refreshGroupGateway?.(fingerprint, false).catch(() => undefined);
           } else if (options.retry) {
             // Manual Try again / recovery: clear retry budget and run guided recovery if available.
             this.gatewayRecovery.delete(fingerprint);

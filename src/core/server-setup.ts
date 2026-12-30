@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, createReadStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { copyFile, cp, rename, realpath, stat, lstat, mkdtemp, mkdir, writeFile, rm, readFile, symlink, readdir } from 'node:fs/promises';
@@ -13,7 +13,7 @@ import { compareFabricVersions, isLoaderVersion as isFabricLoaderVersion } from 
 import { isGameVersion } from './modrinth.js';
 import { compareGameVersions } from './server-upgrade.js';
 
-const inFlightJavaRuntimes = new Map<string, Promise<JavaRuntime>>();
+const inFlightJavaRuntimes = new Map<string, { task: Promise<JavaRuntime>; owner: AbortSignal }>();
 
 function parseNeoForgeVersion(raw: string): { gameVersion: string; unstable: boolean } | null {
   // 21.1.77 is Minecraft 1.21.1 and 20.4.x is 1.20.4; from 26.x NeoForge is the Minecraft version plus a build (26.4.0.16 is 26.4, 26.4.1.5 is 26.4.1).
@@ -133,6 +133,125 @@ export function checkFabricMappings(declared: unknown, names: ReadonlySet<string
   if (intermediaries.length !== 1 || intermediaries[0] !== expected) throw new Error('Fabric profile is missing its intermediary mappings for this release');
 }
 const noBuild = (label: string, gameVersion: string, cause?: unknown) => new Error(`${label} has no server for Minecraft ${gameVersion}. Choose another Minecraft version or server type.`, { cause });
+// The directory can stay put while a scanner quarantines a JAR or a launcher replaces it.
+// Remember only launch material, so adding the world's settings or icon does not invalidate it.
+function launchFiles(sourceDir: string, assertFolder: () => Promise<void>) {
+  const stamps = new Map<string, string>();
+  const changed = (file: string) => new Error(`Server launch file ${file} is missing or changed. Run setup again.`);
+  async function revision(file: string) {
+    const target = path.join(sourceDir, file);
+    const info = await lstat(target, { bigint: true }).catch(() => null);
+    if (!info?.isFile() || !info.size) throw changed(file);
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  }
+  return {
+    async remember(file: string) { stamps.set(file, await revision(file)); },
+    async check() {
+      await assertFolder();
+      for (const [file, stamp] of stamps) if (await revision(file) !== stamp) throw changed(file);
+    },
+  };
+}
+
+// Fabric publishes all libraries into one directory; Quilt uses nested Maven directories.
+// Capture each directory we create and recheck the path after every asynchronous download.
+function libraryFolders(root: string, assertRoot: () => Promise<void>) {
+  const ids = new Map<string, string>();
+  return async (relative: string) => {
+    const folders: string[] = [];
+    let dir = root;
+    await assertRoot();
+    for (const part of relative.split('/')) {
+      dir = path.join(dir, part);
+      folders.push(dir);
+      if (!ids.has(dir)) {
+        await mkdir(dir);
+        const info = await lstat(dir, { bigint: true });
+        ids.set(dir, `${info.dev}:${info.ino}`);
+      }
+      await check(dir);
+    }
+    async function check(folder: string) {
+      const info = await lstat(folder, { bigint: true }).catch(() => null);
+      if (!info?.isDirectory() || `${info.dev}:${info.ino}` !== ids.get(folder)) throw new Error('Server libraries folder changed. Try again.');
+    }
+    return async () => {
+      await assertRoot();
+      for (const folder of folders) await check(folder);
+    };
+  };
+}
+
+// Windows can refresh ctime on the very first launch of a new executable without
+// changing a byte. Check the selected launcher itself, not its whole runtime tree.
+export async function javaRevision(executable: string) {
+  validateJavaExecutable(executable);
+  const file = await stat(executable, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!file) return null;
+  if (!file.isFile()) throw new Error('Choose a Java executable.');
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(executable)) hash.update(chunk as Buffer);
+  const after = await stat(executable, { bigint: true });
+  if (after.dev !== file.dev || after.ino !== file.ino || after.mtimeNs !== file.mtimeNs || after.size !== file.size) {
+    throw new Error('Java changed. Choose a Java executable again.');
+  }
+  return `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${hash.digest('hex')}`;
+}
+
+async function runtimeFolderId(dir: string): Promise<string | null> {
+  const st = await lstat(dir, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!st) return null;
+  if (!st.isDirectory()) throw new Error('The Java runtime folder changed. Check it before trying again.');
+  return `${st.dev}:${st.ino}:${st.birthtimeNs}`;
+}
+
+// Keep a previously working Java available for other worlds until this replacement has
+// passed its probe at the final location. Never sweep a replacement or an unmarked folder.
+async function publishRuntime(staged: string, final: string, previous: string | null, verify: () => Promise<JavaRuntime>): Promise<JavaRuntime> {
+  const changed = () => new Error('The Java runtime folder changed during setup. Try again.');
+  const incoming = await runtimeFolderId(staged);
+  if (!incoming || await runtimeFolderId(final) !== previous) throw changed();
+  const backup = path.join(path.dirname(final), `.previous-${randomUUID()}`);
+  if (previous) {
+    const marker = path.join(final, RUNTIME_MARKER);
+    const info = await lstat(marker).catch(() => null);
+    const owner = info?.isFile() && info.size <= 4096 ? await readFile(marker, 'utf8').then(text => object(JSON.parse(text))).catch(() => null) : null;
+    if (owner?.component !== path.basename(final) || typeof owner.java !== 'string') throw new Error('An existing Java runtime folder is not managed by SeedHost. Move it aside before retrying.');
+  }
+  try {
+    if (previous) await renameRetryingWindowsLock(final, backup);
+    if (await runtimeFolderId(final) !== null) throw changed();
+    await renameRetryingWindowsLock(staged, final);
+    const installed = await verify();
+    if (await runtimeFolderId(final) !== incoming) throw changed();
+    if (previous && await runtimeFolderId(backup) === previous) await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+    return installed;
+  } catch (error) {
+    try {
+      // A failed rename can still have moved the directory. Decide from the actual
+      // identities, not from which acknowledgement reached us.
+      const current = await runtimeFolderId(final);
+      if (current === incoming) {
+        if (await runtimeFolderId(staged)) throw changed();
+        await renameRetryingWindowsLock(final, staged);
+      } else if (current && current !== previous) throw changed();
+      if (previous && current !== previous) {
+        if (await runtimeFolderId(backup) !== previous || await runtimeFolderId(final)) throw changed();
+        await renameRetryingWindowsLock(backup, final);
+      }
+    } catch (rollback) {
+      throw new Error(`Java setup failed and could not roll back.${previous ? ` Check the previous runtime at ${backup}.` : ''}`, { cause: new AggregateError([error, rollback]) });
+    }
+    throw error;
+  }
+}
+
 export class ServerSetupClient {
   private readonly timeoutMs: number;
   private readonly operationTimeoutMs: number;
@@ -298,8 +417,9 @@ export class ServerSetupClient {
       }
       return result.bytes;
     } catch (error) {
+      // We only own stagedTemp here. A failed integrity or directory check can mean that
+      // destination now belongs to somebody else. The caller cleans its verified staging tree.
       await rm(stagedTemp, { force: true }).catch(() => undefined);
-      await rm(destination, { force: true }).catch(() => undefined);
       if (opts.operation?.aborted) throw opts.operation.reason ?? error;
       const message = error instanceof Error ? error.message : String(error);
       if (/stalled/i.test(message)) throw new Error(`Official download timeout (${message})`, { cause: error });
@@ -389,7 +509,7 @@ export class ServerSetupClient {
    * in checksum-verified Maven jars. The Meta /server/jar endpoint has no published checksum.
    * https://github.com/FabricMC/fabric-installer/blob/master/src/main/java/net/fabricmc/installer/server/ServerInstaller.java
    */
-  private async prepareFabric(sourceDir: string, gameVersion: string, javaMajor: number | null, remainingBytes: number, operation: AbortSignal, assertDestination: () => Promise<void>, choose?: (candidates: Array<{ version: string; stable: boolean }>) => string | null): Promise<string> {
+  private async prepareFabric(sourceDir: string, gameVersion: string, javaMajor: number | null, remainingBytes: number, operation: AbortSignal, assertDestination: () => Promise<void>, material: ReturnType<typeof launchFiles>, choose?: (candidates: Array<{ version: string; stable: boolean }>) => string | null): Promise<string> {
     const meta = this.testOrigin ?? 'https://meta.fabricmc.net';
     const maven = this.testOrigin ?? 'https://maven.fabricmc.net';
     // The loader is chosen from Fabric's own list (newest stable, or what the mods need); what is audited and fails
@@ -426,8 +546,7 @@ export class ServerSetupClient {
       return { url, size, checksum: library.sha256 as string | undefined, filename: `libraries/lib-${index}.jar` };
     });
     checkFabricMappings(selected.intermediary === undefined ? undefined : object(selected.intermediary).maven, names, loaderVersion, gameVersion);
-    await assertDestination();
-    await mkdir(path.join(sourceDir, 'libraries'));
+    const assertLibraries = await libraryFolders(sourceDir, assertDestination)('libraries');
     for (const library of libraries) {
       const checksum = library.checksum ?? (await this.bytes(library.url + '.sha256', ['maven.fabricmc.net'], 256, operation)).toString('utf8').trim();
       if (!isHash(checksum, 64)) throw new Error('Fabric Maven SHA-256 checksum is missing or invalid; no unverified fallback');
@@ -440,12 +559,13 @@ export class ServerSetupClient {
         mode: 0o600,
         operation,
         integrityError: 'Fabric library integrity check failed',
-        assertDestination,
+        assertDestination: assertLibraries,
       });
+      await material.remember(library.filename);
       remainingBytes -= downloaded;
     }
     const manifest = 'Manifest-Version: 1.0\r\n' + manifestLine('Main-Class', 'net.fabricmc.loader.impl.launch.server.FabricServerLauncher') + manifestLine('Class-Path', libraries.map(library => library.filename).join(' ')) + '\r\n';
-    await assertDestination();
+    await assertLibraries();
     await writeZip(path.join(sourceDir, 'fabric-server-launch.jar'), [
       { name: 'META-INF/MANIFEST.MF', data: Buffer.from(manifest) },
       { name: 'fabric-server-launch.properties', data: Buffer.from(`launch.mainClass=${profile.mainClass}\n`) },
@@ -458,7 +578,7 @@ export class ServerSetupClient {
    * Fabric's official Maven and checked against its published SHA-256.
    * https://github.com/QuiltMC/quilt-installer (InstallServer.java)
    */
-  private async prepareQuilt(sourceDir: string, gameVersion: string, wanted: string | null, remainingBytes: number, operation: AbortSignal, assertDestination: () => Promise<void>): Promise<string> {
+  private async prepareQuilt(sourceDir: string, gameVersion: string, wanted: string | null, remainingBytes: number, operation: AbortSignal, assertDestination: () => Promise<void>, material: ReturnType<typeof launchFiles>): Promise<string> {
     const meta = this.testOrigin ?? 'https://meta.quiltmc.org';
     const mavens = [(this.testOrigin ?? 'https://maven.quiltmc.org') + '/repository/release/', (this.testOrigin ?? 'https://maven.fabricmc.net') + '/'];
     const hosts = ['maven.quiltmc.org', 'maven.fabricmc.net'], isLoader = (value: unknown): value is string => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]{1,32})?$/.test(value);
@@ -481,16 +601,17 @@ export class ServerSetupClient {
       files.set(`libraries/${file}`, base + file);
     }
     if (![...files.keys()].some(file => file.includes(`/quilt-loader-${loaderVersion}.jar`))) throw new Error('Unsupported Quilt launcher layout');
-    await assertDestination();
+    const ensureFolders = libraryFolders(sourceDir, assertDestination);
     for (const [file, url] of files) {
       const checksum = (await this.bytes(url + '.sha256', hosts, 256, operation)).toString('utf8').trim();
       if (!isHash(checksum, 64)) throw new Error('Quilt Maven SHA-256 checksum is missing or invalid; no unverified fallback');
       if (remainingBytes < 1) throw new Error('Server executable download budget exceeded');
-      await mkdir(path.dirname(path.join(sourceDir, file)), { recursive: true });
+      const assertLibrary = await ensureFolders(path.posix.dirname(file));
       remainingBytes -= await this.downloadToFile(url, hosts, path.join(sourceDir, file), {
         maxBytes: remainingBytes, hashAlgorithm: 'sha256', expectedHash: checksum, mode: 0o600, operation,
-        integrityError: 'Quilt library integrity check failed', assertDestination,
+        integrityError: 'Quilt library integrity check failed', assertDestination: assertLibrary,
       });
+      await material.remember(file);
     }
     await assertDestination();
     await writeZip(path.join(sourceDir, 'quilt-server-launch.jar'), [
@@ -511,16 +632,19 @@ export class ServerSetupClient {
     if (typeof stagingParent !== 'string' || !path.isAbsolute(stagingParent)) throw new Error('Invalid trusted staging parent');
     const operation = AbortSignal.timeout(this.operationTimeoutMs);
     const sourceDir = await mkdtemp(path.join(stagingParent, 'fabric-loader-'));
-    const source = await lstat(sourceDir);
+    const source = await lstat(sourceDir, { bigint: true });
     const assertSource = async () => {
-      const current = await lstat(sourceDir);
-      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== source.dev || current.ino !== source.ino) throw new Error('Download source directory changed');
+      const current = await lstat(sourceDir, { bigint: true });
+      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== source.dev || current.ino !== source.ino || current.birthtimeNs !== source.birthtimeNs) throw new Error('Download source directory changed');
     };
     try {
-      const loaderVersion = await this.prepareFabric(sourceDir, input.gameVersion, input.javaMajor, this.maxArtifactBytes, operation, assertSource, input.choose);
+      const material = launchFiles(sourceDir, assertSource);
+      const loaderVersion = await this.prepareFabric(sourceDir, input.gameVersion, input.javaMajor, this.maxArtifactBytes, operation, assertSource, material, input.choose);
+      await material.remember('fabric-server-launch.jar');
+      await material.check();
       return { sourceDir, loaderVersion };
     } catch (error) {
-      await rm(sourceDir, { recursive: true, force: true }).catch(() => undefined);
+      try { await assertSource(); await rm(sourceDir, { recursive: true, force: true }); } catch { /* preserve an uncertain source */ }
       throw error;
     }
   }
@@ -613,8 +737,10 @@ export class ServerSetupClient {
       assertDestination,
     });
     try {
+      await assertDestination();
       await this.runInstaller(javaExecutable, installerPath, sourceDir, operation);
     } finally {
+      await assertDestination();
       await rm(installerPath, { force: true }).catch(() => undefined);
       await rm(`${installerPath}.log`, { force: true }).catch(() => undefined);
     }
@@ -656,8 +782,10 @@ export class ServerSetupClient {
       assertDestination,
     });
     try {
+      await assertDestination();
       await this.runInstaller(javaExecutable, installerPath, sourceDir, operation);
     } finally {
+      await assertDestination();
       await rm(installerPath, { force: true }).catch(() => undefined);
       await rm(`${installerPath}.log`, { force: true }).catch(() => undefined);
     }
@@ -676,17 +804,17 @@ export class ServerSetupClient {
   async prepare(stagingParent: string, input: CreateServerInput, options: { runtimeRoot?: string; /** The Forge/NeoForge build a modpack names. */ loaderVersion?: string | null } = {}): Promise<PreparedServer> {
     validateCreateInput(input);
     input = { ...input }; // Consent and selected runtime/version cannot change while downloads await.
-    const runtimeRoot = options?.runtimeRoot;
+    const runtimeRoot = options?.runtimeRoot, wanted = options?.loaderVersion ?? null;
     if (runtimeRoot !== undefined && (typeof runtimeRoot !== 'string' || !path.isAbsolute(runtimeRoot) || /[\0\r\n]/.test(runtimeRoot) || runtimeRoot.length > 4096)) throw new Error('Invalid trusted Java runtime folder');
     if (!input.javaExecutable && !runtimeRoot) throw new Error('Choose a Java runtime, or let SeedHost set up Java automatically');
     const operation = AbortSignal.timeout(this.operationTimeoutMs);
     if (typeof stagingParent !== 'string' || !path.isAbsolute(stagingParent) || /[\0\r\n]/.test(stagingParent) || stagingParent.length > 4096) throw new Error('Invalid trusted staging parent');
-    const stage = await lstat(stagingParent).catch(() => null);
+    const stage = await lstat(stagingParent, { bigint: true }).catch(() => null);
     if (!stage?.isDirectory() || stage.isSymbolicLink()) throw new Error('Choose an existing non-symlink staging directory');
     const assertStage = async () => {
-      const current = await lstat(stagingParent), actual = await realpath(stagingParent);
+      const current = await lstat(stagingParent, { bigint: true }), actual = await realpath(stagingParent);
       const samePath = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== stage.dev || current.ino !== stage.ino || !samePath(actual, path.resolve(stagingParent))) {
+      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== stage.dev || current.ino !== stage.ino || current.birthtimeNs !== stage.birthtimeNs || !samePath(actual, path.resolve(stagingParent))) {
         throw new Error('Download staging directory changed or passes through links or junctions');
       }
     };
@@ -704,10 +832,17 @@ export class ServerSetupClient {
     try { ({ majorVersion: required, component } = object(metadata.javaVersion)); } catch { throw new Error('Official Java requirement is missing or unsupported; use Import for this release'); }
     if (typeof required !== 'number' || !Number.isInteger(required) || required < 8 || required > 100) throw new Error('Official Java requirement is missing or unsupported');
     let java: JavaRuntime;
+    const selected = input.javaExecutable ? await javaRevision(input.javaExecutable) : null;
     if (input.javaExecutable) {
       java = await probeJava(input.javaExecutable, TRUSTED_PROBE_MS);
+      if (java.is32Bit) throw new Error('Choose a 64-bit Java runtime or let SeedHost set up Java automatically.');
       if (java.major < required) throw new Error(`Minecraft ${input.gameVersion} requires Java ${required} or newer; selected Java is ${java.major}`);
     } else java = await this.ensureJava(runtimeRoot!, required, component, operation);
+    const revision = input.javaExecutable ? selected : await javaRevision(java.executable);
+    const assertJava = async () => {
+      if (await javaRevision(java.executable) !== revision) throw new Error('The Java runtime changed. Check your Java selection and try again.');
+    };
+    await assertJava();
     const needsMojangJar = ['vanilla', 'fabric', 'quilt'].includes(input.loader);
     let mojangServerDownload: { url: string; size: number; sha1: string } | null = null;
     if (needsMojangJar) {
@@ -720,14 +855,16 @@ export class ServerSetupClient {
     // captured directory identity at publication, not only before those awaits.
     await assertStage();
     const sourceDir = await mkdtemp(path.join(stagingParent, 'seedhost-setup-'));
-    const source = await lstat(sourceDir);
+    const source = await lstat(sourceDir, { bigint: true });
     const assertSource = async () => {
       await assertStage();
-      const current = await lstat(sourceDir);
-      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== source.dev || current.ino !== source.ino) throw new Error('Download source directory changed');
+      const current = await lstat(sourceDir, { bigint: true });
+      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== source.dev || current.ino !== source.ino || current.birthtimeNs !== source.birthtimeNs) throw new Error('Download source directory changed');
     };
     try {
       await assertSource();
+      const assertInputs = async () => { await assertSource(); await assertJava(); };
+      const material = launchFiles(sourceDir, assertInputs);
       let launchArgs: string[];
       if (needsMojangJar && mojangServerDownload) {
         const downloaded = await this.downloadToFile(mojangServerDownload.url, ['piston-data.mojang.com', 'launcher.mojang.com'], path.join(sourceDir, 'server.jar'), {
@@ -740,8 +877,9 @@ export class ServerSetupClient {
           integrityError: 'Server download integrity check failed',
           assertDestination: assertSource,
         });
-        if (input.loader === 'fabric') await this.prepareFabric(sourceDir, input.gameVersion, java.major, this.maxArtifactBytes - downloaded, operation, assertSource);
-        if (input.loader === 'quilt') await this.prepareQuilt(sourceDir, input.gameVersion, options.loaderVersion ?? null, this.maxArtifactBytes - downloaded, operation, assertSource);
+        if (input.loader !== 'vanilla') await material.remember('server.jar');
+        if (input.loader === 'fabric') await this.prepareFabric(sourceDir, input.gameVersion, java.major, this.maxArtifactBytes - downloaded, operation, assertSource, material);
+        if (input.loader === 'quilt') await this.prepareQuilt(sourceDir, input.gameVersion, wanted, this.maxArtifactBytes - downloaded, operation, assertSource, material);
         const jarName = input.loader === 'fabric' ? 'fabric-server-launch.jar' : input.loader === 'quilt' ? 'quilt-server-launch.jar' : 'server.jar';
         launchArgs = [`-Xms${Math.min(512, input.memoryMiB)}M`, `-Xmx${input.memoryMiB}M`, '-jar', jarName, 'nogui'];
       } else if (input.loader === 'paper') {
@@ -751,16 +889,20 @@ export class ServerSetupClient {
         await this.preparePurpur(sourceDir, input.gameVersion, operation, assertSource);
         launchArgs = [`-Xms${Math.min(512, input.memoryMiB)}M`, `-Xmx${input.memoryMiB}M`, '-jar', 'purpur-server.jar', 'nogui'];
       } else if (input.loader === 'neoforge') {
-        launchArgs = await this.prepareNeoForge(sourceDir, input.gameVersion, java.executable, input.memoryMiB, operation, assertSource, options.loaderVersion ?? null);
+        launchArgs = await this.prepareNeoForge(sourceDir, input.gameVersion, java.executable, input.memoryMiB, operation, assertInputs, wanted);
       } else if (input.loader === 'forge') {
-        launchArgs = await this.prepareForge(sourceDir, input.gameVersion, java.executable, input.memoryMiB, operation, assertSource, options.loaderVersion ?? null);
+        launchArgs = await this.prepareForge(sourceDir, input.gameVersion, java.executable, input.memoryMiB, operation, assertInputs, wanted);
       } else {
         throw new Error('Unsupported server loader');
       }
       operation.throwIfAborted();
       await assertSource();
       if (input.eulaAccepted === true) await writeFile(path.join(sourceDir, 'eula.txt'), 'eula=true\n', { flag: 'wx', mode: 0o600 });
-      return { sourceDir, assertSource, loader: input.loader, gameVersion: input.gameVersion, profile: validateLaunchProfile({ executable: java.executable, args: launchArgs }) };
+      const profile = validateLaunchProfile({ executable: java.executable, args: launchArgs });
+      const launcher = launchArgs.includes('-jar') ? launchArgs[launchArgs.indexOf('-jar') + 1]! : launchArgs.find(arg => arg.startsWith('@'))!.slice(1);
+      await material.remember(launcher);
+      await material.check();
+      return { sourceDir, assertSource: material.check, loader: input.loader, gameVersion: input.gameVersion, profile };
     } catch (error) {
       // Never remove a directory reached through a replaced ancestor on failure.
       try { await assertSource(); await rm(sourceDir, { recursive: true, force: true }); } catch { /* preserve uncertain evidence */ }
@@ -782,7 +924,9 @@ export class ServerSetupClient {
       if (release) {
         const raw = await this.bytes(release.url, ['piston-meta.mojang.com', 'launchermeta.mojang.com'], this.maxMetadataBytes, operation);
         if (createHash('sha1').update(raw).digest('hex') !== release.sha1) throw new Error('Version metadata integrity check failed');
-        const java = object(object(JSON.parse(raw.toString('utf8'))).javaVersion);
+        const metadata = object(JSON.parse(raw.toString('utf8')));
+        if (metadata.id !== gameVersion) throw new Error('Version metadata does not match selected release');
+        const java = object(metadata.javaVersion);
         if (typeof java.majorVersion === 'number' && Number.isInteger(java.majorVersion) && java.majorVersion >= 8 && java.majorVersion <= 100) official = { required: java.majorVersion, component: java.component };
       }
     } catch { official = null; }
@@ -814,26 +958,33 @@ export class ServerSetupClient {
       const inflight = inFlightJavaRuntimes.get(key);
       if (inflight) {
         const runtime = await Promise.race([
-          inflight,
+          // One setup's deadline must not cancel an independent caller's request.
+          // Only an expired owner can yield a retry; propagate real install errors.
+          inflight.task.catch(error => {
+            if (inflight.owner.aborted && error === inflight.owner.reason) return null;
+            throw error;
+          }),
           new Promise<never>((_resolve, reject) => {
             const onAbort = () => reject(operation.reason ?? new Error('Official download aborted'));
             if (operation.aborted) onAbort();
             else operation.addEventListener('abort', onAbort, { once: true });
-            void inflight.then(
+            void inflight.task.then(
               () => operation.removeEventListener('abort', onAbort),
               () => operation.removeEventListener('abort', onAbort),
             );
           }),
         ]);
+        operation.throwIfAborted();
+        if (!runtime) continue;
         if (fits(runtime)) return runtime;
         throw new Error(`Official runtime reports Java ${runtime.major}; Minecraft needs Java ${required}`);
       }
       const task = this.ensureJavaExclusive(runtimeRoot, required, component, operation);
-      inFlightJavaRuntimes.set(key, task);
+      inFlightJavaRuntimes.set(key, { task, owner: operation });
       try {
         return await task;
       } finally {
-        if (inFlightJavaRuntimes.get(key) === task) inFlightJavaRuntimes.delete(key);
+        if (inFlightJavaRuntimes.get(key)?.task === task) inFlightJavaRuntimes.delete(key);
       }
     }
   }
@@ -845,6 +996,9 @@ export class ServerSetupClient {
     if (system[0]) return system[0];
     const platform = mojangRuntimePlatform();
     if (!platform) throw new Error(`Automatic Java isn’t available for this computer; install Java ${required} and choose it`);
+    const previous = await runtimeFolderId(path.join(runtimeRoot, component));
+    const plainRoot = await plainRuntimeRoot(runtimeRoot);
+    const previousPlain = plainRoot ? await runtimeFolderId(path.join(plainRoot, component)) : null;
     const list = object(JSON.parse((await this.bytes(this.origin + RUNTIME_LIST, ['piston-meta.mojang.com', 'launchermeta.mojang.com'], this.maxMetadataBytes, operation)).toString('utf8')));
     const offers = object(list[platform] ?? {})[component];
     if (!Array.isArray(offers) || !offers.length) throw new Error(`No official Java ${required} runtime is published for this computer`);
@@ -875,8 +1029,13 @@ export class ServerSetupClient {
     await mkdir(runtimeRoot, { recursive: true });
     const temporary = path.join(runtimeRoot, `.download-${randomUUID()}`);
     let staged = temporary, home = runtimeRoot;
+    const owned = new Map<string, string | null>();
+    const assertStaged = async () => {
+      if (!owned.get(staged) || await runtimeFolderId(staged) !== owned.get(staged)) throw new Error('Java download folder changed. Try again.');
+    };
     try {
       await mkdir(temporary);
+      owned.set(temporary, await runtimeFolderId(temporary));
       for (const entry of entries) if (entry.type === 'directory') await mkdir(path.join(temporary, ...entry.name.split('/')), { recursive: true });
       const queue = entries.filter(entry => entry.type === 'file');
       // One failure cancels the other workers and every one is drained BEFORE the catch removes staging: a worker
@@ -895,6 +1054,7 @@ export class ServerSetupClient {
             if (!entry.size) {
               if (createHash('sha1').update(Buffer.alloc(0)).digest('hex') !== entry.sha1) throw new Error('Java runtime integrity check failed');
               if (cancel.signal.aborted) return;
+              await assertStaged();
               await mkdir(path.dirname(target), { recursive: true });
               if (cancel.signal.aborted) return;
               await writeFile(target, Buffer.alloc(0), { flag: 'wx', mode });
@@ -907,6 +1067,7 @@ export class ServerSetupClient {
                 mode,
                 operation: signal,
                 integrityError: 'Java runtime integrity check failed',
+                assertDestination: assertStaged,
               });
             }
           } catch (error) {
@@ -917,6 +1078,7 @@ export class ServerSetupClient {
       };
       await Promise.all(Array.from({ length: 6 }, worker));
       if (firstError) throw firstError;
+      await assertStaged();
       if (process.platform !== 'win32') for (const entry of entries) if (entry.type === 'link') {
         const target = path.join(temporary, ...entry.name.split('/'));
         await mkdir(path.dirname(target), { recursive: true });
@@ -925,27 +1087,36 @@ export class ServerSetupClient {
       const java = await probeJava(path.join(temporary, ...javaPath.split('/')), TRUSTED_PROBE_MS).catch(async (error) => {
         const plain = await plainRuntimeRoot(runtimeRoot, true);
         if (!plain) throw error;
+        await assertStaged();
         home = plain; staged = path.join(plain, path.basename(temporary));
         await rename(temporary, staged).catch(async (failure) => {
           if (failure.code !== 'EXDEV') throw failure;
+          await mkdir(staged);
+          owned.set(staged, await runtimeFolderId(staged));
           await cp(temporary, staged, { recursive: true });
           await rm(temporary, { recursive: true, force: true });
         });
+        if (!owned.has(staged)) owned.set(staged, owned.get(temporary)!);
+        await assertStaged();
         return probeJava(path.join(staged, ...javaPath.split('/')), TRUSTED_PROBE_MS);
       });
+      await assertStaged();
       if (!fits(java)) throw new Error(`Official runtime reports Java ${java.major}; Minecraft needs Java ${required}`);
       await writeFile(path.join(staged, RUNTIME_MARKER), JSON.stringify({ version: 1, component, platform, java: javaPath }) + '\n', { flag: 'wx', mode: 0o644 });
       operation.throwIfAborted();
       const final = path.join(home, component);
-      await rm(final, { recursive: true, force: true }); // Only an unmarked/incompatible leftover of our own runtime folder can be here.
-      await renameRetryingWindowsLock(staged, final);
+      return await publishRuntime(staged, final, home === runtimeRoot ? previous : previousPlain, async () => {
+        const installed = await readManagedRuntime(runtimeRoot, component);
+        operation.throwIfAborted();
+        if (!installed || !fits(installed)) throw new Error('Installed Java runtime could not be verified');
+        return installed;
+      });
     } catch (error) {
-      for (const folder of new Set([temporary, staged])) await rm(folder, { recursive: true, force: true });
+      for (const [folder, id] of owned) {
+        if (id && await runtimeFolderId(folder).catch(() => null) === id) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+      }
       throw error;
     }
-    const installed = await readManagedRuntime(runtimeRoot, component);
-    if (!installed || !fits(installed)) throw new Error('Installed Java runtime could not be verified');
-    return installed;
   }
 }
 

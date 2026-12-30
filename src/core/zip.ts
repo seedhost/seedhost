@@ -190,10 +190,11 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
     await handle.close();
   } catch (error) {
     await handle.close().catch(() => {});
-    await rm(temporary, { force: true });
+    await rm(temporary, { force: true }).catch(() => undefined);
     throw error;
   }
   try {
+    const staged = digest ? await lstat(temporary, { bigint: true }) : null;
     if (digest) {
       // Compare the whole file, including headers and central directory, without buffering a world in memory.
       const actual = createHash('sha256');
@@ -201,7 +202,19 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
       if (!actual.digest().equals(digest.digest())) throw new Error('Backup ZIP verification failed on the destination drive');
     }
     await rename(temporary, destination);
-  } finally { await rm(temporary, { force: true }); }
+    // A sync tool or removable drive can replace the filename as it is published. A same-size
+    // substitute is not the file just read back. ctime alone can change on a normal rename.
+    if (staged) {
+      const published = await lstat(destination, { bigint: true });
+      if (!published.isFile() || published.dev !== staged.dev || published.ino !== staged.ino ||
+          published.mtimeNs !== staged.mtimeNs || published.size !== staged.size) {
+        throw new Error('The ZIP changed while it was being saved. Check the drive and try again.');
+      }
+    }
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
   return { bytes: offset };
 }
 

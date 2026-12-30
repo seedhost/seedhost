@@ -70,6 +70,15 @@
     }
     if(scope){resolveMissing('friend:',ids);resolveMissing('hosting:',ids);}
   }
+  // Consecutive requests can have identical copy. Give timers and button presses an opaque
+  // identity which changes on replacement, but not when a poll repeats the same request.
+  const bannerTargets=new Map();
+  function identifyBanner(id,target){
+    const node=$(id);
+    if(!node||bannerTargets.get(id)===target)return;
+    bannerTargets.set(id,target);
+    node.dataset.noticeKey=String(Number(node.dataset.noticeKey||0)+1);
+  }
   // Requests to keep a group online that wait for this PC's answer (it owns the group).
   function keepOnline(list){
     const ids=new Set();
@@ -79,12 +88,16 @@
       const pc=text(r.deviceName)?r.deviceName.slice(0,60):'A PC in your group', world=text(r.world)?r.world.slice(0,60):'your world';
       add({id,kind:'keep-online-request',title:`${pc} wants to keep ${world} online`,destination:'group',fingerprint:r.fingerprint,...(text(r.serverId)?{serverId:r.serverId}:{})});
     }
+    // Match the owner-first selection in renderKeepOnlineBannerAndBadges, including waiting requests.
+    const primary=Array.isArray(list)&&(list.find(r=>r?.role==='owner')||list.find(r=>r?.role==='requester'));
+    identifyBanner('keep-online-banner',primary?JSON.stringify([primary.role,primary.fingerprint,primary.serverId,primary.device,primary.mode,primary.at]):null);
     if(scope)resolveMissing('keep-online:',ids);
   }
   // Someone offers to hand a world over to this PC; it needs an answer within two minutes.
   function handoff(offer){
     const ids=new Set();
     if(offer&&text(offer.id)&&text(offer.source)){const id='handoff:'+offer.id;ids.add(id);add({id,kind:'handoff-request',title:`${offer.source.slice(0,60)} wants to hand a world to this PC`,destination:'home'});}
+    identifyBanner('incoming-handoff',offer?.id??null);
     if(scope)resolveMissing('handoff:',ids);
   }
   const nameOf=id=>{const name=serverNames.get(id);return text(name)?name.slice(0,60):'Server';};
@@ -105,7 +118,20 @@
   // A start the user pressed already shows its error and plays the error sound, so only the notification is added.
   function failure(method,serverId){if(!['startServer','stopServer'].includes(method))return;const start=method==='startServer';add({id:`failure:${method}:${Date.now()}`,kind:start?'start-failed':'stop-failed',title:start?`${nameOf(serverId)} could not start. Open it to check the error.`:'Server could not stop. Open it to check the error.',destination:'server',serverId,...(start&&text(serverId)?{merge:'down:'+serverId}:{})},{sound:false});}
   function crash(serverId,diagnosis){const headline=typeof diagnosis?.headline==='string'&&diagnosis.headline.trim()?diagnosis.headline.trim():'Server crashed unexpectedly';add({id:`crash:${serverId||'server'}:${Date.now()}`,kind:'server-crashed',title:headline.slice(0,155),destination:'server',serverId,...(text(serverId)?{merge:'down:'+serverId,better:true}:{})});}
-  function backupFailed(serverId,message){const detail=typeof message==='string'?message.replace(/^Failed: /,'').trim().slice(0,90):'';add({id:`backup-failed:${serverId||'server'}:${Date.now()}`,kind:'backup-failed',title:`${nameOf(serverId)} backup failed${detail?`: ${detail}`:''}`,destination:'server',serverId});}
+  // Start found the world's port taken and gave it a free one: worth knowing, nothing to do.
+  function portMoved({serverId,from,to,holder}){
+    const title=`${nameOf(serverId)} now uses port ${to}. Port ${from} is used by ${text(holder)?holder.slice(0,60):'another program'}.`.slice(0,160);
+    window.seedToast?.(title,'info',9000,null);
+    add({id:`port-moved:${serverId}:${Date.now()}`,kind:'info',title,destination:'server',serverId});
+  }
+  function backupFailed(serverId,message){
+    const prefix=`${nameOf(serverId)} backup failed`;
+    const detail=typeof message==='string'?message.replace(/^Failed: /,'').replace(/[\u0000-\u001f\u007f]/g,' ').trim():'';
+    // The whole title must fit the bell and IPC, even for a long world name.
+    const room=Math.min(90,160-prefix.length-2);
+    const summary=detail.length>room?detail.slice(0,room-1).replace(/[\ud800-\udbff]$/,'')+'…':detail;
+    add({id:`backup-failed:${serverId||'server'}:${Date.now()}`,kind:'backup-failed',title:summary?`${prefix}: ${summary}`:prefix,destination:'server',serverId});
+  }
   // This PC lost contact while hosting and somebody else took the group's world (see groupWentOnWhileRunning).
   function groupWentOn(serverId,stopped){add({id:`went-on:${serverId}:${Date.now()}`,kind:'server-crashed',title:stopped?`${nameOf(serverId)} stopped here: the group went on without this PC. What was played here is in Backups.`:`Your group went on without this PC. What is played on ${nameOf(serverId)} here is only kept as a backup.`,destination:'server',serverId,merge:'down:'+serverId,better:true});}
   // Events the main process found itself (someone started or stopped hosting the group's world). It announced them
@@ -125,9 +151,14 @@
     if(changed){save();render();}
   }
   function open(n){
-    n.read=true;save();render();
-    window.dispatchEvent(new CustomEvent('seedhost-notification-open',{detail:{destination:n.destination,serverId:n.serverId,fingerprint:n.fingerprint}}));
+    // Server selection can fail or be busy. The dashboard calls seenAt only on arrival.
+    if(n.destination!=='server'){n.read=true;save();render();}
+    const prefix = n.kind === 'friend-request' ? 'friend:' : n.kind === 'group-invite' ? 'hosting:' : null;
+    const requestId = prefix && n.id.startsWith(prefix) ? n.id.slice(prefix.length) : undefined;
+    window.dispatchEvent(new CustomEvent('seedhost-notification-open',{detail:{destination:n.destination,serverId:n.serverId,fingerprint:n.fingerprint,requestId}}));
   }
+  // Key by entry, not ID: the same event ID can be loaded for a different account.
+  const rows=new WeakMap();
   function render(){
     const live=history.filter(active), count=live.length, badge=$('notifications-count');
     if(badge.textContent!==String(count))badge.textContent=String(count);
@@ -137,14 +168,29 @@
     $('notifications-clear').disabled=!history.length;
     window.seedDashboard?.setNotifyAlerts?.([...new Set(live.filter(n=>n.destination==='server'&&n.serverId).map(n=>n.serverId))]);
     renderBanner(live.filter(n=>!n.shown&&!OWN_PANEL.includes(n.kind)));
-    const nodes=history.map(n=>{
-      const li=document.createElement('li');li.className='account-request notification-item'+(n.read?'':' notification-unread')+(active(n)?' notification-important':'');li.dataset.notification=n.id;li.dataset.level=n.level;
-      const button=document.createElement('button');button.type='button';button.className='text-button';button.textContent=n.title;
-      button.addEventListener('click',()=>{$('notifications-dialog').close();open(n);});
-      const when=document.createElement('p');when.className='field-help';when.textContent=`${n.resolved?'Done':n.read?'Read':'Unread'} · ${new Date(n.at).toLocaleString()}`;li.append(button,when);return li;
+    const list=$('notifications-list');
+    if(!history.length){
+      const li=document.createElement('li');li.className='field-help';li.textContent=scope?'No notifications yet.':'Sign in to see your notification history.';
+      list.replaceChildren(li);return;
+    }
+    // New entries are prepended. Leave existing buttons connected across arrivals, reads and updates.
+    history.forEach((n,index)=>{
+      let row=rows.get(n);
+      if(!row){
+        const li=document.createElement('li');li.dataset.notification=n.id;li.dataset.level=n.level;
+        const button=document.createElement('button');button.type='button';button.className='text-button';
+        button.addEventListener('click',()=>{$('notifications-dialog').close();open(n);});
+        const when=document.createElement('p');when.className='field-help';li.append(button,when);
+        row={li,button,when};rows.set(n,row);
+      }
+      const {li,button,when}=row;
+      li.className='account-request notification-item'+(n.read?'':' notification-unread')+(active(n)?' notification-important':'');
+      if(button.textContent!==n.title)button.textContent=n.title;
+      const time=`${n.resolved?'Done':n.read?'Read':'Unread'} · ${new Date(n.at).toLocaleString()}`;
+      if(when.textContent!==time)when.textContent=time;
+      if(list.children[index]!==li)list.insertBefore(li,list.children[index]??null);
     });
-    if(!nodes.length){const li=document.createElement('li');li.className='field-help';li.textContent=scope?'No notifications yet.':'Sign in to see your notification history.';nodes.push(li);}
-    $('notifications-list').replaceChildren(...nodes);
+    while(list.children.length>history.length)list.lastElementChild.remove();
   }
   // The banner had its time: everything it stood for ("+2 more" too) stays unread in the bell, without coming back.
   function bannerShown(){for(const n of history)if(active(n)&&!OWN_PANEL.includes(n.kind))n.shown=true;save();render();}
@@ -156,10 +202,16 @@
     history=[{id:`missed:${Date.now()}:${++missedCount}`,kind:'info',level:levelOf('info'),title:line.length>160?line.slice(0,159)+'…':line,read:false,resolved:false,at:Date.now(),...about},...history].slice(0,MAX);
     save();render();
   }
-  let bannerFor=null;
+  const alertBanner=$('notify-banner');
+  let bannerFor=null, deferred=false;
   function renderBanner(live){
-    const banner=$('notify-banner');if(!banner)return;
+    const banner=alertBanner;if(!banner)return;
+    // Don't move View/Dismiss or replace their target under the pointer or keyboard focus.
+    // The bell still updates immediately. Never pin a withdrawn, read or other-account item.
+    deferred=live.includes(bannerFor)&&banner.matches(':hover, :focus-within');
+    if(deferred)return;
     const top=live[0]||null;bannerFor=top;
+    identifyBanner('notify-banner',top);
     if(!top){if(!banner.hidden)banner.hidden=true;return;}
     if($('notify-banner-text').textContent!==top.title)$('notify-banner-text').textContent=top.title;
     const more=live.length-1, moreText=more>0?`+${more} more`:'';
@@ -168,8 +220,15 @@
     if(banner.dataset.kind!==top.kind)banner.dataset.kind=top.kind;
     if(banner.hidden)banner.hidden=false;
   }
+  for(const type of ['mouseleave','focusout'])alertBanner?.addEventListener(type,()=>{
+    if(deferred)queueMicrotask(()=>{if(deferred)render();});
+  });
   $('notify-banner-view')?.addEventListener('click',()=>{if(bannerFor)open(bannerFor);});
   $('notify-banner-dismiss')?.addEventListener('click',()=>{if(!bannerFor)return;bannerFor.read=true;save();render();});
+  // Holding Enter through View must not activate the newly focused Accept button or the next alert.
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Enter'&&event.repeat&&event.target?.matches?.('#notifications-dialog button,#friend-request-list [data-friend-accept],#hosting-request-list [data-account-accept]'))event.preventDefault();
+  },true);
   const notifDialog=$('notifications-dialog');
   function openNotifications(){if(notifDialog.open)return;notifDialog.classList.remove('is-closing');notifDialog.showModal();}
   function closeNotifications(){
@@ -195,19 +254,43 @@
   function captureFailure(){const generation=accountGeneration;return (method,serverId)=>{if(accountGeneration===generation)failure(method,serverId);};}
 
   // App settings → Notifications. The main process keeps them, since it shows the Windows notifications.
-  let settings={windows:true,sound:true};
-  function renderSettings(){if($('notify-windows'))$('notify-windows').checked=settings.windows;if($('notify-sound'))$('notify-sound').checked=settings.sound;}
+  const switches={windows:$('notify-windows'),sound:$('notify-sound')};
+  let settings=null, loading=false, saving=false, edits={};
+  function renderSettings(){
+    for(const [key,input] of Object.entries(switches))if(input){
+      input.disabled=!settings;
+      if(settings)input.checked=edits[key]??settings[key];
+    }
+  }
   async function loadSettings(){
-    if(typeof window.seedhost?.call!=='function')return;
-    try{const value=await window.seedhost.call('notifySettings');if(value&&typeof value.windows==='boolean'&&typeof value.sound==='boolean'){settings={windows:value.windows,sound:value.sound};renderSettings();}}catch{}
+    if(settings||loading||typeof window.seedhost?.call!=='function')return;
+    loading=true;
+    try{
+      const value=await window.seedhost.call('notifySettings');
+      if(typeof value?.windows==='boolean'&&typeof value.sound==='boolean')settings={windows:value.windows,sound:value.sound};
+    }catch{ /* Retry when App settings is opened again. */ }
+    finally{loading=false;renderSettings();}
+    if(!settings&&window.seedNav?.current()==='settings')window.seedToast?.('Couldn’t load notifications. Reopen App settings to retry.','error');
   }
-  async function saveSettings(){
-    const next={windows:Boolean($('notify-windows')?.checked),sound:Boolean($('notify-sound')?.checked)};
-    try{const value=await window.seedhost.call('saveNotifySettings',next);if(value&&typeof value.windows==='boolean'&&typeof value.sound==='boolean')settings={windows:value.windows,sound:value.sound};}
-    catch{window.seedToast?.('Couldn’t save notification settings','error');}
-    renderSettings();
+  async function saveSettings(key){
+    if(!settings)return;
+    edits[key]=switches[key].checked;
+    if(saving)return;
+    saving=true;
+    // Only replay switches actually edited during a pending save, never its rejected values.
+    while(Object.keys(edits).length){
+      const next={...settings,...edits};edits={};
+      try{
+        const saved=await window.seedhost.call('saveNotifySettings',next);
+        if(saved?.windows!==next.windows||saved?.sound!==next.sound)throw Error('Unconfirmed notification settings');
+        settings=next;
+      }catch{window.seedToast?.('Couldn’t save notification settings','error');}
+      renderSettings();
+    }
+    saving=false;
   }
-  for(const id of ['notify-windows','notify-sound'])$(id)?.addEventListener('change',()=>{void saveSettings();});
+  for(const [key,input] of Object.entries(switches))input?.addEventListener('change',()=>{void saveSettings(key);});
+  window.addEventListener('seedhost-page-changed',()=>{if(window.seedNav?.current()==='settings')void loadSettings();});
   renderSettings();void loadSettings();
-  window.seedNotifications=Object.freeze({setAccount,requests,servers,failure,crash,captureFailure,keepOnline,handoff,backupFailed,groupWentOn,post,bannerShown,missed,seen:seenAt,kinds:()=>({...KINDS}),levelOf});render();
+  window.seedNotifications=Object.freeze({setAccount,requests,servers,failure,crash,captureFailure,keepOnline,handoff,backupFailed,portMoved,groupWentOn,post,bannerShown,missed,seen:seenAt,kinds:()=>({...KINDS}),levelOf});render();
 })();

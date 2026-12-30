@@ -74,6 +74,18 @@ test('splash, borderless/fullscreen toggle, page tabs, appearance, minimize, clo
     await page.waitForFunction(() => document.querySelector('#app-version')?.textContent?.match(/^v\d+\.\d+\.\d+/));
     await page.waitForFunction(() => document.querySelector('#splash')?.hasAttribute('hidden'), undefined, { timeout: 10000 });
     await dismissInitialSetup(page);
+    // Layout must be testable offline. Supply just the official-list fixture in
+    // this disposable main process, leaving IPC, parsing and rendering intact.
+    await app.evaluate(() => {
+      const fetchOther = globalThis.fetch;
+      globalThis.fetch = async (input, options) => {
+        if (String(input) !== 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json') return fetchOther(input, options);
+        const id = '1.21.1';
+        return Response.json({ latest: { release: id }, versions: [{
+          id, type: 'release', sha1: '0'.repeat(40), url: 'https://piston-meta.mojang.com/fixture.json'
+        }] });
+      };
+    });
 
     // SeedHost brand: window title, sidebar wordmark, Home heading and the fresh default accent.
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle()), 'SeedHost');
@@ -184,6 +196,7 @@ test('splash, borderless/fullscreen toggle, page tabs, appearance, minimize, clo
     assert.ok(rolled && rolled !== 'Mossy Hollow', 'dice suggest a different name');
     assert.equal(await page.locator('#world-preview-name').textContent(), rolled);
     await page.waitForFunction(() => document.querySelector('#setup-version').value);
+    assert.equal(await page.locator('#setup-version').inputValue(), '1.21.1');
     assert.match(await page.locator('#world-preview-ready').textContent(), /Ready to create/, 'no Java or EULA chores block a named world');
     for (const [w, h] of [[1000, 700], [1240, 860]]) {
       await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), [w, h]);

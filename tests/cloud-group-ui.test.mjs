@@ -119,3 +119,64 @@ test('a group that a PC already keeps online shows no Cloud Sync card; one that 
   await open({ signedIn: true, entitled: true, quotaBytes: 15 * 1024 ** 3, usedBytes: 0, group: serving }, { keptOn: { mode: 'address', keptBy: 'SeedHost Cloud' } });
   await page.waitForFunction(() => !document.getElementById('cloud-group-card').hidden);
 });
+
+test('Cloud move interrupted after approval: the current owner is unknown', async () => {
+  await open({signedIn:true, entitled:true, quotaBytes:1000, usedBytes:0, group:null},
+    {keepResult:{error:'Connection lost while confirming the move.'}});
+  await page.locator('#cloud-group-on').click();
+  await page.waitForFunction(() => /connection lost/i.test(document.getElementById('cloud-group-status').textContent));
+  const status = await text('#cloud-group-status');
+  assert.doesNotMatch(status, /still on your PC|nothing moved/i);
+  assert.match(status, /check|confirm the group/i);
+  assert.equal(await page.locator('#cloud-group-address-row').isVisible(), false);
+});
+
+test('Cloud move interrupted during service startup: show recovery, not endless movement', async () => {
+  const problem = 'SeedHost Cloud could not start this group. Keep your copy and contact support.';
+  await open({signedIn:true, entitled:true, quotaBytes:1000, usedBytes:0, group:{...serving, state:'moving', problem}});
+  await page.waitForFunction(() => !document.getElementById('cloud-group-card').hidden);
+  assert.equal(await text('#cloud-group-status'), problem);
+  assert.equal(await page.locator('#cloud-group-address-row').isVisible(), false);
+  assert.equal(await page.locator('#cloud-group-on').isVisible(), false);
+  assert.equal(await page.locator('#cloud-group-off').isVisible(), false);
+});
+
+for (const operation of ['delayed reply', 'lost reply']) {
+  test(`A Cloud move belongs to its group after switching from Home: ${operation}`, async () => {
+    const other = 'e'.repeat(64);
+    const cloud = {signedIn:true, entitled:true, quotaBytes:1000, usedBytes:0, group:null};
+    await open(cloud, {hold:'cloudKeepGroup', keepResult:operation === 'lost reply' ? {error:'Mossy Hollow reply lost.'} : {value:serving}});
+    await page.locator('#cloud-group-on').click();
+    await page.waitForFunction(() => window.dashboardFixture.read().heldCalls?.cloudKeepGroup);
+    await page.click('#home-tab');
+    await page.evaluate(other => {
+      const f = window.dashboardFixture.read();
+      const group = {fingerprint:other, name:'Second group', parkOnStop:true};
+      f.serverMap.bravo.group = group;
+      f.serverMap.bravo.ownership = {state:'transferred', owner:other};
+      f.state.servers[1].group = group;
+      f.state.relay = group;
+      f.responses.keepOnlineStatus.value.fingerprint = other;
+      f.responses.groupHostingOverview.value[0].serverId = 'bravo';
+      window.dashboardFixture.set({state:f.state, serverMap:f.serverMap, responses:f.responses});
+    }, other);
+    await page.click('#server-list [data-action="open"][data-id="bravo"]');
+    await page.click('#sharing-tab');
+    await page.click('#peers-tab');
+    await page.waitForFunction(id => window.dashboardFixture.read().calls.some(c => c.method === 'cloudGroupStatus' && c.payload.fingerprint === id) &&
+      !document.getElementById('cloud-group-card').hidden, other);
+    const before = await text('#cloud-group-status');
+    const reads = () => page.evaluate(id => window.dashboardFixture.read().calls.filter(c => c.method === 'cloudGroupStatus' && c.payload.fingerprint === id).length, other);
+    const seen = await reads();
+    await page.evaluate(() => window.dashboardFixture.releaseCall('cloudKeepGroup'));
+    await page.waitForFunction(({id,seen}) => window.dashboardFixture.read().calls.filter(c => c.method === 'cloudGroupStatus' && c.payload.fingerprint === id).length > seen, {id:other,seen});
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const after = await text('#cloud-group-status');
+    assert.equal((await read()).state.server.id, 'bravo');
+    assert.equal((await text('#toast-stack')).match(/Mossy Hollow/g)?.length, 1, 'name the original world exactly once');
+    assert.match(before, /^Off\./);
+    assert.match(after, /^Off\./);
+    assert.doesNotMatch(after, /Mossy Hollow|Moving/i);
+    assert.equal((await read()).calls.filter(c => c.method === 'cloudKeepGroup').length, 1);
+  });
+}

@@ -1,3 +1,4 @@
+import type { BigIntStats } from 'node:fs';
 import { lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -31,8 +32,12 @@ export function safeMirrorSlug(serverName: string): string {
 }
 
 export async function validateMirrorDir(mirrorDir: string, forbiddenRoots: string[]): Promise<string> {
+  return (await inspectMirrorDir(mirrorDir, forbiddenRoots)).canonical;
+}
+
+async function inspectMirrorDir(mirrorDir: string, forbiddenRoots: string[]) {
   if (!isValidMirrorPath(mirrorDir)) throw new Error('Choose an absolute folder path for backup mirroring');
-  const st = await lstat(mirrorDir).catch(() => null);
+  const st = await lstat(mirrorDir, { bigint: true }).catch(() => null);
   if (!st || !st.isDirectory() || st.isSymbolicLink()) {
     throw new Error('Backup mirror folder must be an existing ordinary directory (not a symlink)');
   }
@@ -44,7 +49,14 @@ export async function validateMirrorDir(mirrorDir: string, forbiddenRoots: strin
       throw new Error('Backup mirror folder must be outside SeedHost profile, server, and snapshot folders');
     }
   }
-  return canonical;
+  return { canonical, info: st };
+}
+
+async function assertSameDirectory(dir: string, expected: BigIntStats): Promise<void> {
+  const current = await lstat(dir, { bigint: true });
+  if (!current.isDirectory() || current.dev !== expected.dev || current.ino !== expected.ino) {
+    throw new Error('Backup drive changed while saving. Reconnect the original drive and retry.');
+  }
 }
 
 function timestampTag(date = new Date()): string {
@@ -66,7 +78,7 @@ export async function mirrorSnapshotToFolder(options: {
   if (!Number.isInteger(retention) || retention < MIN_BACKUP_RETENTION || retention > MAX_BACKUP_RETENTION) {
     throw new Error('Invalid mirror retention count');
   }
-  const safeRoot = await validateMirrorDir(options.mirrorDir, options.forbiddenRoots);
+  const { canonical: safeRoot, info: rootStat } = await inspectMirrorDir(options.mirrorDir, options.forbiddenRoots);
   const manifest = await readSnapshot(options.storeDir, options.snapshotId);
   if (!manifest.files.length) throw new Error('Snapshot contains no files to mirror');
 
@@ -78,8 +90,10 @@ export async function mirrorSnapshotToFolder(options: {
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || relative.includes(path.sep)) {
     throw new Error('Mirror server subfolder must stay inside the chosen backup mirror folder');
   }
-  await mkdir(targetDir, { recursive: true });
-  const targetStat = await lstat(targetDir);
+  // Only create our child, never recreate a mount point that just disappeared.
+  try { await mkdir(targetDir); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  const targetStat = await lstat(targetDir, { bigint: true });
   if (!targetStat.isDirectory() || targetStat.isSymbolicLink()) {
     throw new Error('Mirror server subfolder must be an ordinary directory');
   }
@@ -87,11 +101,12 @@ export async function mirrorSnapshotToFolder(options: {
   // Only consider our own files present before writing. Simultaneous writers must never
   // prune one another's new copy. Legacy archives remain outside this folder.
   const pattern = /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-[a-f0-9]{8}-[a-f0-9]{32}-[A-Za-z0-9._-]{1,48}\.zip$/;
-  const existing: Array<{ name: string; mtimeMs: number }> = [];
+  const identity = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  const existing: Array<{ name: string; mtimeMs: number; identity: string }> = [];
   for (const name of await readdir(targetDir)) {
     if (!pattern.test(name)) continue;
-    const st = await lstat(path.join(targetDir, name)).catch(() => null);
-    if (st && st.isFile() && !st.isSymbolicLink()) existing.push({ name, mtimeMs: st.mtimeMs });
+    const st = await lstat(path.join(targetDir, name), { bigint: true }).catch(() => null);
+    if (st && st.isFile() && !st.isSymbolicLink()) existing.push({ name, mtimeMs: Number(st.mtimeNs) / 1e6, identity: identity(st) });
   }
   existing.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
   // Even two retries of the same revision in one second must have different destinations.
@@ -103,12 +118,27 @@ export async function mirrorSnapshotToFolder(options: {
     expected: file,
     file: path.join(options.storeDir, 'objects', file.hash),
   }));
+  await assertSameDirectory(safeRoot, rootStat);
+  await assertSameDirectory(targetDir, targetStat);
   const { bytes } = await writeZip(archivePath, entries);
+  const published = identity(await lstat(archivePath, { bigint: true }));
   await syncDirectory(targetDir);
+  // writeZip verified the staged bytes. Check the published name and drive again
+  // before deleting older copies: a removable volume can disappear or be replaced.
+  const checkPublished = async () => {
+    await assertSameDirectory(targetDir, targetStat);
+    const archive = await lstat(archivePath, { bigint: true });
+    if (!archive.isFile() || archive.size !== BigInt(bytes) || identity(archive) !== published) throw new Error('Published backup ZIP failed verification');
+  };
   let prunedArchives = 0;
   for (const stale of existing.slice(retention - 1)) {
-    await rm(path.join(targetDir, stale.name), { force: true });
-    prunedArchives++;
+    const file = path.join(targetDir, stale.name);
+    const info = await lstat(file, { bigint: true }).catch(() => null);
+    if (!info?.isFile() || identity(info) !== stale.identity) continue;
+    await checkPublished();
+    try { await rm(file); prunedArchives++; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
+  await checkPublished();
   return { archivePath, bytes, fileCount: manifest.files.length, prunedArchives };
 }

@@ -897,12 +897,14 @@
 #premium-panel.is-compact .premium-page { gap: 10px; }
 #premium-panel.is-compact .premium-presets { margin-bottom: 10px; }
 #premium-panel.is-compact .premium-preset-pill { padding: 4px 10px; }
-#premium-panel.is-compact .premium-storefront { grid-template-columns: minmax(0, 1fr) 256px; gap: 10px; }
+#premium-panel.is-compact .premium-storefront { grid-template-columns: minmax(0, 1fr) clamp(256px, 30vw, 300px); gap: 10px; }
 #premium-panel.is-compact .premium-modules { gap: 10px; }
 #premium-panel.is-compact :is(.premium-module-card, .premium-receipt) { gap: 9px; padding: 12px; }
 #premium-panel.is-compact .premium-perks-list { display: none; }
 #premium-panel.is-compact .premium-module-icon { width: 32px; height: 32px; }
 #premium-panel.is-compact .modular-tier { padding: 8px 10px; }
+/* Keep the plan title, billing details and cancellation date visible at minimum size. */
+#premium-panel.is-compact .premium-receipt { gap: 6px; padding: 10px; }
 #premium-panel.is-compact .premium-receipt-items { gap: 6px; }
 #premium-panel.is-compact .modular-total { font: var(--t-title); font-weight: 700; }
 #premium-panel.is-compact .premium-cta { padding-inline: 8px; font-size: var(--fs-small); }

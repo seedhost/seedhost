@@ -124,6 +124,14 @@ async function modJson(source: ZipSource, entries: Map<string, ZipEntryRef>): Pr
   } catch { return null; }
 }
 
+/** Older descriptor schemas may still be valid even when the dependency reader skips them. */
+export async function hasFabricDescriptor(file: string): Promise<boolean> {
+  return withFileSource(file, async source => {
+    const json = await modJson(source, await centralDirectory(source));
+    return typeof json?.id === 'string' && Boolean(json.id.trim());
+  }).catch(() => false);
+}
+
 const ranges = (value: unknown): string[] => {
   if (typeof value === 'string') return [value];
   if (Array.isArray(value) && value.every((item) => typeof item === 'string')) return [value.join(' || ')];
@@ -181,12 +189,20 @@ export async function readFabricModRequirements(serverDir: string): Promise<Fabr
   return needs;
 }
 
-const LAUNCHER = 'fabric-server-launch.jar';
+const LAUNCHER = 'fabric-server-launch.jar', ALTERNATE = 'fabric-server-launcher.jar';
 const OUR_LIBRARY = /^libraries\/lib-\d{1,3}\.jar$/;
 
 /** The Class-Path of SeedHost's own Fabric launcher, or null when the server uses another layout. */
 export async function fabricLauncherClassPath(serverDir: string): Promise<string[] | null> {
-  const file = path.join(serverDir, LAUNCHER);
+  const launch = await fabricLaunchLibraries(serverDir);
+  return launch?.layout === 'seedhost' ? launch.files : null;
+}
+
+/** Files to check at import. A Maven reference tells us the version, not permission to update it. */
+export async function fabricLaunchLibraries(serverDir: string, selected?: string): Promise<{ layout: 'seedhost' | 'other'; files: string[]; mavenVersion?: string } | null> {
+  const name = selected ?? (await lstat(path.join(serverDir, LAUNCHER)).catch(() => null) ? LAUNCHER : ALTERNATE);
+  if (name.toLowerCase() !== LAUNCHER && name.toLowerCase() !== ALTERNATE) return null;
+  const file = path.join(serverDir, name);
   const st = await lstat(file).catch(() => null);
   if (!st?.isFile() || st.isSymbolicLink() || st.size > 1024 * 1024) return null;
   try {
@@ -194,9 +210,23 @@ export async function fabricLauncherClassPath(serverDir: string): Promise<string
       const entry = (await centralDirectory(source)).get('META-INF/MANIFEST.MF');
       if (!entry) return null;
       const manifest = (await entryData(source, entry, 64 * 1024)).toString('utf8').replace(/\r?\n /g, '');
-      if (!/^Main-Class: net\.fabricmc\.loader\.impl\.launch\.server\.FabricServerLauncher\r?$/m.test(manifest)) return null;
+      const main = /^Main-Class: (.*?)\r?$/m.exec(manifest)?.[1];
+      if (!main || !/^net\.fabricmc\.loader\.(?:impl\.)?launch\.server\.FabricServerLauncher$/.test(main)) return null;
       const classPath = /^Class-Path: (.*?)\r?$/m.exec(manifest)?.[1]?.trim().split(/\s+/) ?? [];
-      return classPath.length && classPath.length <= 64 && classPath.every((item) => OUR_LIBRARY.test(item)) ? classPath : null;
+      if (!classPath.length || classPath.length > 64) return null;
+      if (classPath.every(item => OUR_LIBRARY.test(item))) {
+        // Recognizing an older launcher is not permission to rewrite it.
+        const managed = name === LAUNCHER && main === 'net.fabricmc.loader.impl.launch.server.FabricServerLauncher';
+        return { layout: managed ? 'seedhost' as const : 'other' as const, files: classPath };
+      }
+      for (const file of classPath) {
+        const version = /^(?:\.\/)?libraries\/net\/fabricmc\/fabric-loader\/([^/]+)\/fabric-loader-\1\.jar$/.exec(file)?.[1];
+        if (isLoaderVersion(version)) {
+          const libraries = classPath.filter(item => item !== file && /^(?:\.\/)?libraries\/[\w./+-]+\.jar$/i.test(item));
+          return { layout: 'other' as const, files: [file, ...libraries], mavenVersion: version };
+        }
+      }
+      return null;
     });
   } catch { return null; }
 }
@@ -214,20 +244,30 @@ export const isLoaderVersion = (value: unknown): value is string => typeof value
 
 /** Which Fabric Loader this server folder runs (read-only). */
 export async function readInstalledFabricLoader(serverDir: string): Promise<InstalledFabricLoader> {
-  const classPath = await fabricLauncherClassPath(serverDir);
-  if (classPath) {
-    for (const item of classPath) {
+  const launch = await fabricLaunchLibraries(serverDir);
+  if (launch?.layout === 'other' && launch.mavenVersion) {
+    const file = path.join(serverDir, launch.files[0]!);
+    const info = await lstat(file).catch(() => null);
+    const version = info?.isFile() && info.size ? await loaderVersionOfJar(file) ?? launch.mavenVersion : null;
+    return { layout: 'other', version };
+  }
+  if (launch) {
+    for (const item of launch.files) {
       const version = await loaderVersionOfJar(path.join(serverDir, ...item.split('/')));
-      if (version) return { layout: 'seedhost', version };
+      if (version) return { layout: launch.layout, version };
     }
-    return { layout: 'seedhost', version: null };
+    return { layout: launch.layout, version: null };
   }
   const maven = path.join(serverDir, 'libraries', 'net', 'fabricmc', 'fabric-loader');
   const versions = (await readdir(maven).catch(() => [] as string[])).filter(isLoaderVersion).sort(compareFabricVersions);
   const launcher = await lstat(path.join(serverDir, LAUNCHER)).catch(() => null);
   const properties = await lstat(path.join(serverDir, 'fabric-server-launcher.properties')).catch(() => null);
-  if (versions.length) return { layout: 'other', version: versions.at(-1)! };
-  if (launcher || properties) return { layout: 'other', version: null };
+  for (const version of versions.reverse()) {
+    const file = path.join(maven, version, `fabric-loader-${version}.jar`);
+    const info = await lstat(file).catch(() => null);
+    if (info?.isFile() && info.size) return { layout: 'other', version };
+  }
+  if (versions.length || launcher || properties) return { layout: 'other', version: null };
   return { layout: 'none', version: null };
 }
 

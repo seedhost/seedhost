@@ -152,6 +152,20 @@ test('App settings: Windows notifications and Notification sound switches load f
   assert.deepEqual(errors, []);
 });
 
+test('a world moved off a busy port: a toast naming both ports and the program, and a quiet bell entry', async () => {
+  await reset(); await signIn();
+  await page.evaluate(() => window.seedNotifications.portMoved({ serverId: 'alpha', from: 25565, to: 25566, holder: 'seedhost-premium' }));
+  const wanted = /now uses port 25566\. Port 25565 is used by seedhost-premium\./;
+  assert.match(await page.locator('#toast-stack .toast', { hasText: '25566' }).textContent(), wanted);
+  assert.match(await page.locator('#notifications-list [data-notification]').first().textContent(), wanted);
+  assert.equal((await banner()).shown, false);
+  assert.equal((await bell()).important, false);
+  assert.equal((await calls('notify')).length, 0, 'no Windows notification');
+  await page.evaluate(() => window.seedNotifications.portMoved({ serverId: 'alpha', from: 25565, to: 25567, holder: null }));
+  assert.match(await page.locator('#toast-stack .toast', { hasText: '25567' }).textContent(), /used by another program/);
+  await page.screenshot({ path: path.join(process.env.TMPDIR, 'port-moved-toast.png') });
+});
+
 test('wiring: pushed `notify` and `notify-sound` events, keep-online requests, incoming hand-offs and backup failures reach the hub', async () => {
   const renderer = await readFile(new URL('../apps/desktop/renderer.js', import.meta.url), 'utf8');
   assert.match(renderer, /msg\.type === 'notify'[^\n]*seedNotifications\?\.post/);
@@ -159,4 +173,5 @@ test('wiring: pushed `notify` and `notify-sound` events, keep-online requests, i
   assert.match(renderer, /seedNotifications\?\.keepOnline\?\.\(/);
   assert.match(renderer, /seedNotifications\?\.handoff\?\.\(/);
   assert.match(renderer, /ev\.type === 'backup-failed'[\s\S]{0,200}seedNotifications\?\.backupFailed/);
+  assert.match(renderer, /ev\.type === 'port-moved'[\s\S]{0,200}seedNotifications\?\.portMoved/);
 });

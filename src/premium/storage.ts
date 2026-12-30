@@ -1,9 +1,9 @@
-import { createHash, createHmac } from 'node:crypto';
-import { mkdir, readFile, rename, rm, open } from 'node:fs/promises';
-import { openAsBlob } from 'node:fs';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, rename, rm, open } from 'node:fs/promises';
+import { createReadStream, openAsBlob } from 'node:fs';
 import { Readable } from 'node:stream';
 import path from 'node:path';
-import { durableWriteFile } from '../core/atomic-fs.js';
+import { durableWriteFile, renameRetryingWindowsLock, syncDirectory } from '../core/atomic-fs.js';
 
 export interface CloudObjectStore {
   putFile(key: string, file: string, digest: string): Promise<void>;
@@ -38,10 +38,29 @@ export class LocalDiskObjectStore implements CloudObjectStore {
     return target;
   }
 
-  async putFile(key: string, file: string): Promise<void> {
+  // Preserve the concrete two-argument API; CloudObjectStore callers supply the expected digest.
+  async putFile(key: string, file: string, digest?: string): Promise<void> {
     const target = this.resolve(key);
     await mkdir(path.dirname(target), { recursive: true });
+    if (digest === undefined) return rename(file, target);
+    const matches = async (name: string) => {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(name)) hash.update(chunk);
+      return hash.digest('hex') === digest;
+    };
+    // A group upload retry can target an already durable content-addressed object.
+    const existing = await lstat(target).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (existing?.isFile() && await matches(target)) return;
+    const incoming = await lstat(file, { bigint: true });
     await rename(file, target);
+    if (!await matches(target)) {
+      const now = await lstat(target, { bigint: true });
+      if (now.dev === incoming.dev && now.ino === incoming.ino) await rm(target, { force: true });
+      throw new Error('The stored cloud backup failed verification. Try the upload again.');
+    }
   }
 
   async openStream(key: string): Promise<Readable | null> {
@@ -54,8 +73,19 @@ export class LocalDiskObjectStore implements CloudObjectStore {
 
   async putObject(key: string, data: Buffer): Promise<void> {
     const target = this.resolve(key);
-    await mkdir(path.dirname(target), { recursive: true });
-    await durableWriteFile(target, data, { ensureDir: true });
+    const dir = path.dirname(target);
+    if (!key.endsWith('.json')) return durableWriteFile(target, data, { ensureDir: true });
+    // A readback after publishing latest.json is too late: a short write would
+    // already have damaged the pointer required for both restore and retry.
+    const candidate = path.join(dir, `.${randomUUID()}.tmp`);
+    try {
+      await durableWriteFile(candidate, data, { ensureDir: true });
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(candidate)) hash.update(chunk);
+      if (hash.digest('hex') !== sha256(data)) throw new Error('The replacement cloud record failed verification');
+      await renameRetryingWindowsLock(candidate, target);
+      await syncDirectory(dir);
+    } finally { await rm(candidate, { force: true }); }
   }
 
   async getObject(key: string): Promise<Buffer | null> {

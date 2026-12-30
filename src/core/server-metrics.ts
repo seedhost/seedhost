@@ -21,6 +21,8 @@ export interface ServerResourceSample {
 export const SERVER_METRICS_REUSE_MS = 500;
 /** At most this many processes in one server's tree are read. */
 const MAX_TREE = 64;
+// Like MachineCpu, start a fresh measurement when nobody has sampled for over ten seconds.
+const MAX_SAMPLE_GAP_MS = 10_000;
 
 export interface ProcessReading {
   pid: number;
@@ -173,8 +175,9 @@ async function readProcessTree(pid: number, dependencies: NonNullable<ServerMetr
 function validateReading(value: unknown, pid: number): asserts value is ProcessReading {
   if (!value || typeof value !== 'object') throw new Error('Invalid process metrics reading');
   const reading = value as ProcessReading;
-  if (reading.pid !== pid || ![reading.cpuSeconds, reading.memoryBytes, reading.uptimeSeconds]
-    .every(number => typeof number === 'number' && Number.isFinite(number) && number >= 0)
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff || reading.pid !== pid
+    || ![reading.cpuSeconds, reading.memoryBytes, reading.uptimeSeconds]
+      .every(number => typeof number === 'number' && Number.isFinite(number) && number >= 0)
     || !Number.isSafeInteger(reading.memoryBytes) || typeof reading.identity !== 'string'
     || !reading.identity || reading.identity.length > 128) throw new Error('Invalid process metrics reading');
 }
@@ -233,6 +236,7 @@ export class ServerMetrics {
   private async collect(pid: number, result: ServerResourceSample): Promise<ServerResourceSample> {
     const generation = this.generation;
     try {
+      const started = this.monotonicNow();
       const raw = await this.read(pid);
       if (generation !== this.generation) return { ...result, error: 'Server process metrics reset during read' };
       if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_TREE) throw new Error('Invalid process metrics reading');
@@ -244,6 +248,15 @@ export class ServerMetrics {
       }
       const reading = readings[0]!;
       const monotonicAt = this.monotonicNow();
+      // A viewer may resume with a pre-sleep process snapshot still in flight.
+      // Dating that snapshot now would inflate the next one-second CPU delta.
+      const duration = monotonicAt - started;
+      if (!Number.isFinite(duration) || duration < 0 || duration > MAX_SAMPLE_GAP_MS) throw new Error('Process sample expired during read');
+      // A sampler lives across launches. Don't retain a process tree for every historical PID.
+      for (const [id, last] of this.previous) {
+        const gap = monotonicAt - last.monotonicAt;
+        if (gap < 0 || gap > MAX_SAMPLE_GAP_MS) this.previous.delete(id);
+      }
       const previous = this.previous.get(pid);
       const elapsedMs = previous ? monotonicAt - previous.monotonicAt : 0;
       const cpuPercent = previous ? treeCpuPercent(previous.readings, readings, elapsedMs) : null;

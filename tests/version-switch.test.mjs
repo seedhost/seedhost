@@ -155,6 +155,25 @@ test('switching backs up first, updates mods, turns off the ones with no build, 
   assert.equal(backup.note, 'Before switching to Fabric 26.4', 'and shows its name in Backups');
 });
 
+test('a failed version switch preserves new files made during the test start, including after cleanup', async t => {
+  const {app,id}=await moddedWorld(t);
+  const dir=app.activeServer().serverDir;
+  let hit=false;
+  t.mock.method(app,'testStartServer',async()=>{
+    hit=true;
+    await writeFile(path.join(dir,'player-notes.txt'),'progress during check');
+    return {ok:false,reason:'inert failure'};
+  });
+  const result=await app.upgradeServer(id,{targetGameVersion:'26.4',updateMods:true}).catch(e=>e);
+  assert.ok(hit);assert.match(result.message,/Switched back/);
+  const parent=path.dirname(dir);
+  await app.freeUpSpace({scope:'app',categories:['old-server-copies','unfinished']});
+  const candidates=(await readdir(parent)).filter(name=>result.message.includes(name));
+  const files=await Promise.all(candidates.map(name=>readFile(path.join(parent,name,'player-notes.txt'),'utf8').catch(()=>null)));
+  assert.ok(files.includes('progress during check'), 'lost the only copy of a post-backup edit');
+  assert.equal(await readFile(path.join(app.activeServer().serverDir,'world.dat'),'utf8'),'the 26.3 world');
+});
+
 test('a switch whose test start fails puts the previous version, mods and world back and says why', async t => {
   const { app, id, profile } = await moddedWorld(t, { starts: false });
   const before = (await app.listSnapshots()).length;
@@ -245,4 +264,17 @@ test('the world dashboard carries its memory advice', async t => {
   const dashboard = await app.getServerDashboard(id);
   assert.match(dashboard.memoryAdvice.reason, /^Fabric with 2 mods, 10 players, view distance 12$/);
   assert.ok(dashboard.memoryAdvice.high - dashboard.memoryAdvice.low <= 2048);
+});
+
+test('a version change refuses a mod whose file no longer matches its recorded project', async t => {
+  const { app, id, root } = await moddedWorld(t);
+  const before = (await app.getState()).server;
+  const file = path.join(before.serverDir, 'mods', 'goodmod-1.0.0.jar');
+  const edited = await modJar(root, { id:'personal', name:'My own changes', version:'1.1.0' });
+  await writeFile(file,edited);
+  const result = await app.upgradeServer(id,{targetGameVersion:'26.4',updateMods:true}).catch(error => error);
+  const after = (await app.getState()).server;
+  assert.ok((await readFile(path.join(after.serverDir, 'mods', 'goodmod-1.0.0.jar'))).equals(edited));
+  assert.deepEqual(after.profile,before.profile);
+  assert.match(result.message ?? '', /no longer matches|mod.*changed|changed.*mod/i);
 });

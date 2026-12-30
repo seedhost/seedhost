@@ -29,7 +29,12 @@ test('background relay check stays quiet while explicit relay check animates',as
 test('slow setup metadata preserves side-by-side guide layout and visible navigation',async()=>{
  await reset();await page.evaluate(()=>window.dashboardFixture.set({holdCalls:['listServerVersions','discoverJava']}));
  try{
-  await click('#nav-setup');await pending('listServerVersions');
+  // The fixture already owns a server. Its existing guide now correctly
+  // skips release metadata; exercise the new-world entry that needs it.
+  await click('#add-server');await pending('listServerVersions');
+  await click('#setup-choose-create');
+  await page.locator('#setup-dialog [data-loading-context="dialog"]').waitFor({state:'visible'});
+  assert.ok(await page.locator('#setup-create-form').isVisible());
   for(const [width,height]of [[1000,700],[1240,860]]){
    await app.evaluate(({BrowserWindow},{width,height})=>{const w=BrowserWindow.getAllWindows()[0];w.setFullScreen(false);w.setContentSize(width,height);},{width,height});
    const geometry=await page.evaluate(()=>{const rail=document.querySelector('.setup-rail').getBoundingClientRect(),main=document.querySelector('.setup-main').getBoundingClientRect(),footer=document.querySelector('.setup-footer').getBoundingClientRect();return{topDelta:Math.abs(rail.top-main.top),sideBySide:main.left>=rail.right-1,footerVisible:footer.bottom<=innerHeight&&footer.top>=0,mainWidth:main.width};});

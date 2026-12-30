@@ -163,3 +163,21 @@ test('group hosting changes: someone else starting or stopping the group’s wor
   step = hostingTransitions(step.next, read(true, 'b'.repeat(64), '<b>Bob</b>\u0007'), names, at + 5);
   assert.equal(step.events[0].title, 'Bob started hosting Mossy Hollow', 'names are plain text');
 });
+
+test('native callbacks preserve the individual request, ignoring compound and mismatched legacy keys',async()=>{
+  const { createNotifyCenter } = await load();
+  const { seen, deps } = rig();
+  const center = createNotifyCenter(deps);
+  await center.load();
+  const keyA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', keyB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  await center.post({ ...invite, key:`group-invite:${keyA}` });
+  const first = seen.click;
+  await center.post({ ...invite, key:`friend-request:${keyB}`,kind:'friend-request',destination:'friends' });
+  seen.click(); first();
+  await center.post(invite);seen.click();
+  await center.post({ ...invite,key:'friend-request:' + keyA });seen.click();
+  assert.deepEqual(seen.opened,[
+    { destination:'friends', requestId:keyB }, { destination:'hosting', requestId:keyA },
+    { destination:'hosting' }, { destination:'hosting' },
+  ]);
+});

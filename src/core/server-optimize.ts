@@ -246,11 +246,16 @@ export const CLIENT_MODS: readonly PerformanceMod[] = Object.freeze([
  * The shader pack for the client pack: low shadow distance, no volumetric clouds, still water reflections.
  * `settings` are its own options, saved beside it the way Iris does.
  */
-export const SHADER_PACK = Object.freeze({ projectId: 'izsIPI7a', title: 'MakeUp Ultra Fast shaders', settings: {
-    SHADOW_CASTING: 'true', SHADOW_QTY_SLIDER: '1', SHADOW_DISTANCE_SLIDER: '0', REFLECTION_SLIDER: '1', AO: '0', AA_TYPE: '0',
-    V_CLOUDS: '0', BLOOM: 'false', VOL_LIGHT: '0', CLOUD_REFLECTION: 'false', COLORED_SHADOW: 'false', WAVING: '1', REFRACTION: '1',
+export const SHADER_PACK = Object.freeze({ projectId: 'lLqFfGNs', title: 'Photon shaders', settings: {
+    // Photon 1.4 low profile, shortened shadow range and cheaper clouds. Keep soft shadows and water.
+    INFO:'0', shadowMapResolution:'1024', shadowDistance:'64.0', SHADOW_PCF:'true', SHADOW_COLOR:'false',
+    SHADOW_VPS:'false', ENTITY_SHADOWS:'false', BLOCK_ENTITY_SHADOWS:'false', ENVIRONMENT_REFLECTIONS:'false',
+    SHADER_AO:'SHADER_AO_SSAO', VL:'false', AIR_FOG_COLORED_LIGHT_SHAFTS:'false', WATER_CAUSTICS:'false',
+    WATER_PARALLAX:'false', COLORED_LIGHTS:'false', SHADOW_SSRT:'false', CLOUDS_CUMULUS_PRIMARY_STEPS_H:'20',
+    CLOUDS_CUMULUS_PRIMARY_STEPS_Z:'10', CLOUDS_CUMULUS_LIGHTING_STEPS:'3', CLOUDS_CUMULUS_AMBIENT_STEPS:'1',
+    BORDER_FOG:'false', OVERWORLD_FOG_INTENSITY:'0.50', BLOOMY_FOG_INTENSITY:'0.5',
   },
-  hint: 'Soft light, real shadows and moving water, made to run on ordinary PCs. Press K in the game to toggle it.' });
+  hint: 'Photon with soft shadows, lighter clouds and reduced GPU effects. Toggle shaders in Iris or Oculus.' });
 /** The files that make Iris (or Oculus) select this shader pack. Paths are inside the player's game folder. */
 export function shaderSettingsFiles(filename: string, mod: 'iris' | 'oculus'): Array<{ name: string; text: string }> {
   const lines = (values: Record<string, string>) => Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join('');

@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { cleanPlayerLog, isPlayerChatLine } from './crash-reports.js';
 import { constants } from 'node:fs';
 import { lstat, open, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -99,67 +100,84 @@ export type PlayerLogEvent =
 
 /** Parse standard Vanilla / Fabric / Paper / Forge / NeoForge player join, leave and UUID log lines. */
 export function parsePlayerLogLine(line: string): PlayerLogEvent | null {
-  if (typeof line !== 'string' || !line) return null;
-  const uuidMatch = /UUID of player ([A-Za-z0-9_]{1,16}) is ([0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12})/.exec(line);
+  if (typeof line !== 'string' || !line || isPlayerChatLine(line)) return null;
+  // Match the actual message, not text quoted in a command or a plugin's log.
+  const message = cleanPlayerLog(line)
+    .replace(/^\s*(?:\[[^\]\r\n]{1,120}\]\s*)+:\s*/, '').replace(/^System chat:\s*/, '').trim();
+  const uuidMatch = /^UUID of player ([A-Za-z0-9_]{1,16}) is ([0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12})$/.exec(message);
   if (uuidMatch && uuidMatch[1] && uuidMatch[2]) {
     const raw = uuidMatch[2].replace(/-/g, '').toLowerCase();
     const formatted = `${raw.slice(0, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}-${raw.slice(16, 20)}-${raw.slice(20)}`;
     return { kind: 'uuid', name: uuidMatch[1], uuid: formatted };
   }
-  const joinMatch = /:\s+([A-Za-z0-9_]{1,16})\s+joined the game\b/.exec(line);
+  const joinMatch = /^([A-Za-z0-9_]{1,16})(?: \(formerly known as [A-Za-z0-9_]{1,16}\))? joined the game$/.exec(message);
   if (joinMatch && joinMatch[1]) return { kind: 'join', name: joinMatch[1] };
-  const leaveMatch = /:\s+([A-Za-z0-9_]{1,16})\s+left the game\b/.exec(line);
+  const leaveMatch = /^([A-Za-z0-9_]{1,16}) left the game$/.exec(message);
   if (leaveMatch && leaveMatch[1]) return { kind: 'leave', name: leaveMatch[1] };
   return null;
 }
 
-async function readJsonArray(serverDir: string, filename: string): Promise<Array<Record<string, unknown>>> {
-  const full = path.join(serverDir, filename);
-  let st;
-  try { st = await lstat(full); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; return []; }
-  if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_LIST_BYTES) return [];
-  let handle;
-  try { handle = await open(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); }
-  catch { return []; }
+/** Dashboard display is best effort and capped. An edit must start from the complete, exact file. */
+async function playerListBytes(full: string): Promise<Buffer | null> {
+  const st = await lstat(full).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!st) return null;
+  if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_LIST_BYTES) throw new Error('Invalid player list file');
+  const handle = await open(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size > MAX_LIST_BYTES) return [];
+    if (!info.isFile() || info.size > MAX_LIST_BYTES) throw new Error('Invalid player list file');
     const buf = Buffer.alloc(info.size);
-    let offset = 0;
-    while (offset < info.size) {
+    for (let offset = 0; offset < info.size;) {
       const { bytesRead } = await handle.read(buf, offset, info.size - offset, offset);
-      if (!bytesRead) break;
+      if (!bytesRead) throw new Error('Player list changed while reading');
       offset += bytesRead;
     }
-    const parsed = JSON.parse(buf.subarray(0, offset).toString('utf8'));
-    if (!Array.isArray(parsed)) return [];
-    return parsed.slice(0, 500).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)));
-  } catch {
-    return [];
-  } finally {
-    await handle.close();
-  }
+    const after = await handle.stat();
+    if (after.size !== info.size || after.mtimeMs !== info.mtimeMs) throw new Error('Player list changed while reading');
+    return buf;
+  } finally { await handle.close(); }
 }
 
-async function writeJsonArrayAtomic(serverDir: string, filename: string, entries: unknown[]): Promise<void> {
+type PlayerRow = Record<string, unknown>;
+const isPlayerRow = (item: unknown): item is PlayerRow => Boolean(item && typeof item === 'object' && !Array.isArray(item));
+
+async function readJsonArray(serverDir: string, filename: string): Promise<PlayerRow[]> {
+  try {
+    const bytes = await playerListBytes(path.join(serverDir, filename));
+    const parsed = bytes && JSON.parse(bytes.toString('utf8'));
+    return Array.isArray(parsed) ? parsed.slice(0, 500).filter(isPlayerRow) : [];
+  } catch { return []; }
+}
+
+async function editableList(serverDir: string, filename: string) {
   const full = path.join(serverDir, filename);
+  let before: Buffer | null, rows: PlayerRow[];
   try {
-    const existing = await lstat(full);
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new Error(`Refusing to overwrite non-regular file ${filename}`);
+    before = await playerListBytes(full);
+    const parsed = before === null ? [] : JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(before));
+    if (!Array.isArray(parsed) || !parsed.every(isPlayerRow)) throw new Error('Invalid list');
+    rows = parsed;
+  } catch (cause) { throw new Error(`Could not read the complete ${filename}. It was not changed.`, { cause }); }
+  const save = async (entries: PlayerRow[]) => {
+    let text = JSON.stringify(entries, null, 2) + '\n';
+    if (Buffer.byteLength(text) > MAX_LIST_BYTES) text = JSON.stringify(entries);
+    if (Buffer.byteLength(text) > MAX_LIST_BYTES) throw new Error(`${filename} is too large. It was not changed.`);
+    const tmp = path.join(serverDir, `.${filename}.${randomUUID()}.tmp`);
+    try {
+      await writeFile(tmp, text, { encoding: 'utf8', flag: 'wx' });
+      // A lookup may have waited on the network while someone edited the stopped world.
+      const current = await playerListBytes(full);
+      if (before === null ? current !== null : !current?.equals(before)) throw new Error(`${filename} changed. Try the player action again.`);
+      await rename(tmp, full);
+    } catch (error) {
+      await unlink(tmp).catch(() => undefined);
+      throw error;
     }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  const tmp = path.join(serverDir, `.${filename}.${process.pid}.${Date.now()}.tmp`);
-  try {
-    await writeFile(tmp, JSON.stringify(entries, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
-    await rename(tmp, full);
-  } catch (error) {
-    await unlink(tmp).catch(() => undefined);
-    throw error;
-  }
+  };
+  return { rows, save };
 }
 
 const cleanStr = (v: unknown, max: number) => typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f]/g, '').slice(0, max) : '';
@@ -270,7 +288,7 @@ export async function editOfflinePlayerList(serverDir: string, action: RoutinePl
   if (!isMinecraftPlayerName(name)) throw new Error('Invalid player action or Minecraft name');
   const lower = name.toLowerCase();
   if (action === 'ban') {
-    const rows = await readJsonArray(serverDir, 'banned-players.json');
+    const { rows, save } = await editableList(serverDir, 'banned-players.json');
     const uuid = await resolveKnownUuid(serverDir, name, options);
     const filtered = rows.filter((row) => cleanStr(row.name, 32).toLowerCase() !== lower);
     filtered.push({
@@ -281,27 +299,27 @@ export async function editOfflinePlayerList(serverDir: string, action: RoutinePl
       expires: 'forever',
       reason: sanitizePlayerReason(reason) || 'Banned by an operator.',
     });
-    await writeJsonArrayAtomic(serverDir, 'banned-players.json', filtered);
+    await save(filtered);
     return;
   }
   if (action === 'pardon') {
-    const rows = await readJsonArray(serverDir, 'banned-players.json');
+    const { rows, save } = await editableList(serverDir, 'banned-players.json');
     const filtered = rows.filter((row) => cleanStr(row.name, 32).toLowerCase() !== lower);
-    await writeJsonArrayAtomic(serverDir, 'banned-players.json', filtered);
+    await save(filtered);
     return;
   }
   if (action === 'whitelist-add') {
-    const rows = await readJsonArray(serverDir, 'whitelist.json');
+    const { rows, save } = await editableList(serverDir, 'whitelist.json');
     if (rows.some((row) => cleanStr(row.name, 32).toLowerCase() === lower)) return;
     const uuid = await resolveKnownUuid(serverDir, name, options);
     rows.push({ uuid, name });
-    await writeJsonArrayAtomic(serverDir, 'whitelist.json', rows);
+    await save(rows);
     return;
   }
   if (action === 'whitelist-remove') {
-    const rows = await readJsonArray(serverDir, 'whitelist.json');
+    const { rows, save } = await editableList(serverDir, 'whitelist.json');
     const filtered = rows.filter((row) => cleanStr(row.name, 32).toLowerCase() !== lower);
-    await writeJsonArrayAtomic(serverDir, 'whitelist.json', filtered);
+    await save(filtered);
     return;
   }
   throw new Error('This action only works while the server is running.');
@@ -313,14 +331,14 @@ export async function editOfflineOperatorList(serverDir: string, action: Operato
     throw new Error('Invalid operator action or Minecraft name');
   }
   const lower = name.toLowerCase();
-  const rows = await readJsonArray(serverDir, 'ops.json');
+  const { rows, save } = await editableList(serverDir, 'ops.json');
   if (action === 'op') {
     if (rows.some((row) => cleanStr(row.name, 32).toLowerCase() === lower)) return;
     const uuid = await resolveKnownUuid(serverDir, name, options);
     rows.push({ uuid, name, level: 4, bypassesPlayerLimit: false });
-    await writeJsonArrayAtomic(serverDir, 'ops.json', rows);
+    await save(rows);
     return;
   }
   const filtered = rows.filter((row) => cleanStr(row.name, 32).toLowerCase() !== lower);
-  await writeJsonArrayAtomic(serverDir, 'ops.json', filtered);
+  await save(filtered);
 }

@@ -189,3 +189,29 @@ test('new server gets a literal seed and world preset before the first snapshot'
   assert.match(settings,/^level-seed=-9223372036854775807$/m);
   assert.match(settings,/^level-type=minecraft\\?:amplified$/m);
 });
+
+for(const existing of [false,true])test('Uncertain setup: recovery details never become an editable or saved world, prior library='+existing,async t=>{
+  const f=await fixture(t);
+  const file=path.join(f.root,'state.json');
+  if(existing){
+    await f.app.createServer({...f.input,name:'Known good'});
+    await rename(file,path.join(f.root,'previous-test-state.json'));
+  }
+  await mkdir(file);
+  const result=await f.app.createServer({...f.input,name:'Could not save'}).catch(e=>e);
+  const state=await f.app.getState();
+  const before=existing?['Known good']:[];
+  t.diagnostic(JSON.stringify({existing,names:state.servers.map(w=>w.name),selected:state.server?.name,authority:state.server?.ownership?.state,code:result.code}));
+  assert.deepEqual(state.servers.map(w=>w.name),before);
+  assert.deepEqual(f.app.saved.servers.map(w=>w.name),before);
+  assert.equal(state.server?.name,existing?'Known good':'Could not save');
+  assert.equal(state.server.ownership.state,existing?'owned':'uncertain');
+  assert.equal(f.app.activeServer()?.name,existing?'Known good':undefined);
+  await assert.rejects(f.app.startServer(true),/reopen/i);
+  await assert.rejects(f.app.createServer(f.input),/reopen/i);
+  assert.ok((await lstat(file)).isDirectory());
+  assert.ok(result instanceof Error);
+  assert.match(result.message,/reopen/i);
+  assert.ok(result.code&&result.syscall);
+  assert.ok(!result.message.includes(f.root));
+});

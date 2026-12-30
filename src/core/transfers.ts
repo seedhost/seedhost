@@ -1,16 +1,20 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, rm, statfs } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readFile, rm, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { TLSSocket } from 'node:tls';
 import { connectPeer, readBinaryFrame, readFrame, writeBinaryFrame, writeFrame, type PeerIdentity } from './peer-transport.js';
-import { assertSafeStore, loadManifest, parseManifest, syncDirectory, type SnapshotManifest, setAside } from './snapshots.js';
-import type { TransferOffer } from './ownership.js';
-import { placeNewFile } from './atomic-fs.js';
+import { assertSafeStore, loadManifest, parseManifest, syncDirectory, type SnapshotManifest, DAMAGED_FOLDER, STORE_DAMAGED } from './snapshots.js';
+import { sameOffer, type TransferOffer } from './ownership.js';
+import { placeNewFile, renameRetryingWindowsLock } from './atomic-fs.js';
 export type { TransferOffer } from './ownership.js';
 
 export interface TransferPeer { fingerprint: string; host: string; port: number }
 export interface ReceiveOptions {
+  /** Local recovery guard. Reject a different offer before reading or publishing any repair data. */
+  expectedOffer?: TransferOffer;
+  /** Read-only fetch to repair an already-acknowledged claim. Never grants custody. */
+  expectedReplica?: Pick<TransferOffer, 'source' | 'snapshotId'>;
   /** Free space that must remain on the receiving volume after the transfer. Default 1 GiB. */
   reserveBytes?: number;
   /** Interval (ms) between Protocol v3 `need-progress` heartbeats while verifying pre-existing objects. Default 20000 ms (0 disables). */
@@ -23,6 +27,7 @@ export interface ReceiveOptions {
  */
 export type TransferProtocolVersion = 2 | 3 | 4;
 export interface SendOptions {
+  beforeComplete?: () => Promise<void>;
   preface?: unknown;
   /** Protocol 2 = base64 JSON chunks (0.9.x compatible); Protocol 3 = raw 256 KiB binary chunks (zero base64 overhead). */
   protocolVersion?: TransferProtocolVersion;
@@ -62,7 +67,13 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, worker: (item:
       results[index] = await worker(items[index]!);
     }
   });
-  await Promise.all(runners);
+  try { await Promise.all(runners); }
+  catch (error) {
+    // The transfer owns staging until the last in-flight publication or read has ended.
+    cursor = items.length;
+    await Promise.allSettled(runners);
+    throw error;
+  }
   return results;
 }
 
@@ -98,44 +109,58 @@ async function frame(socket: TLSSocket, timeoutMs = SLOW_PHASE_TIMEOUT_MS): Prom
   return message;
 }
 async function safeOpen(filename: string) {
-  const before = await lstat(filename);
+  const before = await lstat(filename, { bigint: true });
   if (before.isSymbolicLink() || !before.isFile()) throw new Error('Unsafe object link or file type');
   const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  const actual = await handle.stat();
-  if (!actual.isFile() || actual.ino !== before.ino || actual.dev !== before.dev) {
+  try {
+    const actual = await handle.stat({ bigint: true });
+    if (!actual.isFile() || actual.ino !== before.ino || actual.dev !== before.dev) throw new Error('Object changed while opening');
+    return { handle, actual };
+  } catch (error) {
     await handle.close();
-    throw new Error('Object changed while opening');
+    throw error;
   }
-  return handle;
 }
-async function verifyFile(filename: string, expected: { hash: string; size: number }): Promise<void> {
-  const handle = await safeOpen(filename);
+function objectStamp(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+class DamagedObject extends Error {
+  constructor(message: string, readonly stamp: string) { super(message); }
+}
+
+/** Quarantine only the damaged file we checked. Another receiver can publish a repair
+ * during download, directory creation or a Windows sharing-violation retry. The caller
+ * always uses no-clobber publication and verifies whichever file won. */
+async function setAsideUnchanged(store: string, file: string, stamp: string): Promise<void> {
+  const folder = path.join(store, DAMAGED_FOLDER);
+  await mkdir(folder, { recursive: true });
+  const replaced = new Error('Another receiver changed this file');
+  try {
+    await renameRetryingWindowsLock(file, path.join(folder, `${path.basename(file)}.${randomUUID().slice(0, 8)}`), async () => {
+      const current = await lstat(file, { bigint: true });
+      if (!current.isFile() || objectStamp(current) !== stamp) throw replaced;
+    });
+  } catch (error) {
+    if (error !== replaced && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+async function verifyFile(filename: string, expected: { hash: string; size: number }): Promise<string> {
+  const { handle, actual } = await safeOpen(filename);
   try {
     const hash = createHash('sha256');
     let size = 0;
     for await (const chunk of handle.createReadStream({ highWaterMark: VERIFY_CHUNK_BYTES, autoClose: false })) {
       size += chunk.length;
-      if (size > expected.size) throw new Error('Object integrity length mismatch');
+      if (size > expected.size) throw new DamagedObject('Object integrity length mismatch', objectStamp(actual));
       hash.update(chunk);
     }
-    if (size !== expected.size || hash.digest('hex') !== expected.hash) throw new Error('Object integrity hash/length mismatch');
+    if (size !== expected.size || hash.digest('hex') !== expected.hash) throw new DamagedObject('Object integrity hash/length mismatch', objectStamp(actual));
+    const stamp = objectStamp(actual);
+    if (objectStamp(await handle.stat({ bigint: true })) !== stamp) throw new Error('Object changed while verifying');
+    return stamp;
   } finally { await handle.close(); }
-}
-/**
- * The staged object was hashed while it streamed in and flushed to disk.
- * When `link` creates the target fresh (no EEXIST), confirming exact inode identity proves the published
- * path points to that freshly verified immutable inode without re-reading multi-GB worlds from disk.
- * On EEXIST (existing or concurrent collision), the published target is still fully SHA-256 verified.
- */
-async function publishObject(temporary: string, target: string, expected: { hash: string; size: number }, stagedStat?: BigIntStats) {
-  const existed = !await placeNewFile(temporary, target);
-  if (!existed && stagedStat) {
-    const actual = await lstat(target, { bigint: true });
-    if (actual.isFile() && !actual.isSymbolicLink() && actual.dev === stagedStat.dev && actual.ino === stagedStat.ino && actual.size === BigInt(expected.size)) {
-      return;
-    }
-  }
-  await verifyFile(target, expected);
 }
 /** Unique objects of one revision, with the per-object and total policy limits. */
 function objectsOf(files: FileEntry[]) {
@@ -221,12 +246,12 @@ export interface SendResult { snapshot: SnapshotManifest; filesSent: number; byt
  * operation); everything after it is the ordinary transfer protocol.
  */
 export async function sendSnapshotToPeer(identity: PeerIdentity, peer: TransferPeer, storeDir: string,
-  snapshotId: string, offer?: TransferOffer, { preface, protocolVersion = PROTOCOL_VERSION_V3 }: SendOptions = {}): Promise<SendResult> {
+  snapshotId: string, offer?: TransferOffer, { preface, beforeComplete, protocolVersion = PROTOCOL_VERSION_V3 }: SendOptions = {}): Promise<SendResult> {
   const prepared = await prepareSend(storeDir, snapshotId, offer).catch((error) => { throw notTaken(error); });
   const socket = await connectPeer(identity, peer.fingerprint, peer.host, peer.port);
   try {
     if (preface !== undefined) await writeFrame(socket, preface);
-    return await sendPrepared(socket, prepared, undefined, protocolVersion);
+    return await sendPrepared(socket, prepared, beforeComplete, protocolVersion);
   } finally { socket.destroy(); }
 }
 
@@ -286,7 +311,7 @@ async function sendPrepared(socket: TLSSocket, { storeDir, snapshotId, snapshot,
     let filesSent = 0, bytesSent = 0;
     for (const hash of requested) {
       const object = objects.get(hash)!;
-      const handle = await safeOpen(path.join(storeDir, 'objects', hash));
+      const { handle } = await safeOpen(path.join(storeDir, 'objects', hash));
       try {
         await writeTransferFrame(socket, { type: 'object', hash, size: object.size });
         const digest = createHash('sha256');
@@ -323,7 +348,7 @@ async function sendPrepared(socket: TLSSocket, { storeDir, snapshotId, snapshot,
 }
 
 export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprint: string, storeDir: string,
-  onSnapshot?: (snapshot: SnapshotManifest, source: string, offer?: TransferOffer) => Promise<boolean | void>,
+  onSnapshot?: (snapshot: SnapshotManifest, source: string, offer: TransferOffer | undefined, verifyCopy: () => Promise<void>) => Promise<boolean | void>,
   options: ReceiveOptions = {}): Promise<void> {
   let staging: string | undefined;
   const pendingFlushes = new Set<Promise<void>>();
@@ -349,6 +374,13 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
     if (typeof hello.fileCount !== 'number' || !Number.isSafeInteger(hello.fileCount) || hello.fileCount < 0) throw new Error('Invalid manifest file count');
     if (hello.fileCount > MAX_FILE_ENTRIES) throw new Error('Manifest file count limit exceeded');
     const offer = validateOffer(hello.offer, hello.snapshotId);
+    if (options.expectedReplica && (offer || options.expectedReplica.source !== authenticatedFingerprint ||
+        options.expectedReplica.snapshotId !== hello.snapshotId)) {
+      throw new Error('The group copy changed before repair. Keep this world and retry.');
+    }
+    if (options.expectedOffer && (options.expectedOffer.source !== authenticatedFingerprint || !sameOffer(offer, options.expectedOffer))) {
+      throw new Error('The original handoff changed. Keep the original copy and check your backups.');
+    }
     const entries = await readFileEntries(socket, hello.fileCount);
     const snapshot = parseManifest({ version: 1, id: hello.snapshotId, parentId: hello.parentId, files: entries }, hello.snapshotId);
     const objects = objectsOf(snapshot.files);
@@ -370,14 +402,17 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
       }, needProgressIntervalMs);
       heartbeatTimer.unref?.();
     }
+    const verified = new Map<string, string>();
     let missingFlags: boolean[];
-    const damaged = new Set<string>();
+    const damaged = new Map<string, string>();
     try {
       missingFlags = await mapLimit(uniqueObjects, IO_CONCURRENCY, async (object) => {
-        try { await verifyFile(path.join(storeDir, 'objects', object.hash), object); return false; }
-        catch (error) {
+        try {
+          verified.set(object.hash, await verifyFile(path.join(storeDir, 'objects', object.hash), object));
+          return false;
+        } catch (error) {
           // A damaged copy here (a failing drive, a power cut) is fetched again; it is set aside once the good one arrived.
-          if (/^Object integrity/.test(String((error as Error).message))) { damaged.add(object.hash); return true; }
+          if (error instanceof DamagedObject) { damaged.set(object.hash, error.stamp); return true; }
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
           return true;
         }
@@ -408,7 +443,6 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
         await writeTransferFrame(socket, { type: isLast ? 'need' : 'need-batch', hashes: slice });
       }
     }
-    const stagedStats = new Map<string, BigIntStats>();
     let filesSent = 0, bytesSent = 0;
     for (const hash of hashes) {
       if (flushError !== undefined) throw flushError;
@@ -472,7 +506,6 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
         const flushJob = (async () => {
           try {
             await handle.sync();
-            stagedStats.set(hash, await handle.stat({ bigint: true }));
           } finally { await handle.close(); }
         })().catch((error) => { if (flushError === undefined) flushError = error; });
         pendingFlushes.add(flushJob);
@@ -494,29 +527,72 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
     const objectsDir = path.join(storeDir, 'objects'), snapshotsDir = path.join(storeDir, 'snapshots');
     await mkdir(objectsDir, { recursive: true });
     await mkdir(snapshotsDir, { recursive: true });
-    await mapLimit([...damaged], IO_CONCURRENCY, (hash) => setAside(storeDir, path.join(objectsDir, hash)));
-    await mapLimit(hashes, IO_CONCURRENCY, (hash) =>
-      publishObject(path.join(staging!, 'objects', hash), path.join(objectsDir, hash), objects.get(hash)!, stagedStats.get(hash)));
-    if (hashes.length) await syncDirectory(objectsDir);
-    // Pre-existing objects were hashed above; confirm they are still in place before the revision becomes visible.
-    await mapLimit(uniqueObjects, IO_CONCURRENCY, async (object) => {
-      const stat = await lstat(path.join(objectsDir, object.hash));
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== object.size) throw new Error('Object integrity: an object disappeared or changed before publication');
+    await mapLimit(hashes, IO_CONCURRENCY, async (hash) => {
+      const target = path.join(objectsDir, hash), incoming = path.join(staging!, 'objects', hash);
+      const damagedStamp = damaged.get(hash);
+      if (damagedStamp !== undefined) {
+        // Do not displace even the broken original until the replacement is verified on disk.
+        await verifyFile(incoming, objects.get(hash)!);
+        await setAsideUnchanged(storeDir, target, damagedStamp);
+      }
+      await placeNewFile(incoming, target);
     });
+    if (hashes.length) await syncDirectory(objectsDir);
+    // The stream digest covers the network, not the bytes that landed on disk. A hard
+    // link can publish the same damaged inode. Check every new or changed object before
+    // exposing a manifest or calling the ownership callback; keep delta reads cheap.
+    const checkObjects = () => mapLimit(uniqueObjects, IO_CONCURRENCY, async (object) => {
+      const file = path.join(objectsDir, object.hash);
+      const stamp = verified.get(object.hash);
+      if (stamp !== undefined) {
+        const stat = await lstat(file, { bigint: true });
+        if (stat.isFile() && objectStamp(stat) === stamp) return;
+      }
+      verified.set(object.hash, await verifyFile(file, object));
+    });
+    await checkObjects();
     const stagedManifest = path.join(staging, `${snapshot.id}.json`);
     const manifestHandle = await open(stagedManifest, 'wx');
     try { await manifestHandle.writeFile(JSON.stringify(snapshot)); await manifestHandle.sync(); }
     finally { await manifestHandle.close(); }
-    await placeNewFile(stagedManifest, path.join(snapshotsDir, `${snapshot.id}.json`));
-    if (JSON.stringify(await loadManifest(storeDir, snapshot.id)) !== JSON.stringify(snapshot)) throw new Error('Published manifest integrity mismatch');
+    const targetManifest = path.join(snapshotsDir, `${snapshot.id}.json`);
+    const fresh = await placeNewFile(stagedManifest, targetManifest);
+    let published: SnapshotManifest;
+    let manifestStamp = objectStamp(await lstat(targetManifest, { bigint: true }));
+    try { published = await loadManifest(storeDir, snapshot.id); }
+    catch (error) {
+      // A lost ACK may be retried against a damaged receiver record. Preserve it
+      // only after verifying the replacement; never move a link or an unreadable file.
+      if (fresh || (error as NodeJS.ErrnoException).code !== STORE_DAMAGED) throw error;
+      if (await readFile(stagedManifest, 'utf8') !== JSON.stringify(snapshot)) throw new Error('Staged manifest integrity mismatch');
+      await setAsideUnchanged(storeDir, targetManifest, manifestStamp);
+      await placeNewFile(stagedManifest, targetManifest);
+      manifestStamp = objectStamp(await lstat(targetManifest, { bigint: true }));
+      published = await loadManifest(storeDir, snapshot.id);
+    }
+    if (JSON.stringify(published) !== JSON.stringify(snapshot)) throw new Error('Published manifest integrity mismatch');
     await syncDirectory(snapshotsDir);
+    // Publishing, repairing, and flushing the manifest can take time. Don't transfer custody if
+    // those bytes disappeared in the meantime. Only changed objects need a second full hash.
+    const verifyCopy = async () => {
+      await checkObjects();
+      const currentStamp = objectStamp(await lstat(targetManifest, { bigint: true }));
+      if (currentStamp !== manifestStamp) {
+        // A concurrent publisher can legitimately replace the same manifest or unlink a staging name.
+        const current = await loadManifest(storeDir, snapshot.id);
+        if (JSON.stringify(current) !== JSON.stringify(snapshot) || objectStamp(await lstat(targetManifest, { bigint: true })) !== currentStamp) {
+          throw new Error('Published manifest changed during transfer');
+        }
+      }
+    };
+    await verifyCopy();
     let decision: boolean | void = undefined;
     if (onSnapshot) {
       let approvalTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         // Bound the wait, not the callback's side effects: durable authority cannot be rolled back here.
         decision = await Promise.race([
-          onSnapshot(snapshot, authenticatedFingerprint, offer),
+          onSnapshot(snapshot, authenticatedFingerprint, offer, verifyCopy),
           new Promise<never>((_, reject) => {
             approvalTimer = setTimeout(() => reject(new Error(
               'Snapshot approval timed out after 120000ms; callback may still complete; ownership requires explicit reconciliation',

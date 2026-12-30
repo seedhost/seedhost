@@ -154,7 +154,7 @@ function playitDeps(state, binary, approves) {
 }
 const bedrockTunnels = (state) => state.tunnels.filter((tunnel) => tunnel.tunnel_type === 'minecraft-bedrock');
 
-test('group: the switch syncs to every member, and the shared group agent carries (then drops) the Bedrock tunnel', async (t) => {
+async function runningBedrockMember(t) {
   const root = await scratchRoot(t, 'seedhost-bedrock-group-');
   const state = provider();
   const geyser = await geyserFixture(t), modrinth = await modrinthFixture(t);
@@ -191,6 +191,48 @@ test('group: the switch syncs to every member, and the shared group agent carrie
   assert.equal(bedrockTunnels(state)[0].origin.details.config_data.fields.find((f) => f.name === 'local_port').value, String(BEDROCK));
   assert.deepEqual((await member.getState()).server.bedrock.groupAddress, { address: 'group-bedrock.gl.at.ply.gg', port: 41234 });
   assert.equal((await member.getState()).server.bedrock.port, BEDROCK);
+  return { owner, member, state, relay, peer };
+}
+
+for (const pathTaken of ['retry', 'lease']) test(`group: Bedrock result while stopping via ${pathTaken} reaches the next member`, {timeout: 60000}, async t => {
+  const { owner, member, state, relay, peer } = await runningBedrockMember(t);
+  const server = member.activeServer();
+  const marker = `member-save-${pathTaken}`;
+  await writeFile(path.join(server.serverDir, 'revision.txt'), marker);
+  await member.stopGroupSharedAddress();
+  const expected = { address:'updated.gl.at.ply.gg', port:41235 };
+  const endpoint = bedrockTunnels(state)[0].connect_addresses[0].value;
+  endpoint.address = expected.address; endpoint.default_port = expected.port;
+  const agent = member.groupAddressFor(peer.fingerprint);
+  const start = agent.startHosting.bind(agent);
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  agent.startHosting = async (...args) => {
+    await start(...args);
+    entered.resolve();
+    await gate.promise;
+  };
+  const job = member.startGroupSharedAddress(server, 1);
+  // The real provider result arrives as soon as Stop drains the in-flight task.
+  const drain = { then(ok, fail) { gate.resolve(); return job.then(ok, fail); } };
+  try {
+    await Promise.race([entered.promise, job.then(() => { throw Error('retry did not reach provider'); })]);
+    if (pathTaken === 'retry') member.groupAddressAttempt = drain;
+    else member.groupLease = { serverId:server.id, fingerprint:peer.fingerprint, state:'lost', action:drain };
+    await member.stopServer();
+    assert.equal(await job, true);
+  } finally { gate.resolve(); await job; }
+  await relay.settled();
+  await owner.syncGroupWorld();
+  const read = async app => (await app.getState()).server;
+  const local = await read(member), next = await read(owner);
+  t.diagnostic(JSON.stringify({pathTaken, local:local.bedrock.groupAddress, next:next.bedrock.groupAddress}));
+  assert.equal(await readFile(path.join(next.serverDir, 'revision.txt'), 'utf8'), marker);
+  assert.deepEqual(local.bedrock.groupAddress, expected);
+  assert.deepEqual(next.bedrock.groupAddress, expected);
+});
+
+test('group: the switch syncs to every member, and the shared group agent carries (then drops) the Bedrock tunnel', async (t) => {
+  const { owner, member, state, relay, peer } = await runningBedrockMember(t);
   await member.stopServer(); await relay.settled();
 
   // The owner hosts next: same Bedrock tunnel, never a second one; every member sees the same Bedrock address.
@@ -236,7 +278,7 @@ test('a world switched to a server type Geyser cannot run on never starts with a
   await app.stopServer();
 });
 
-test('group: a Bedrock address that could not be published again is not left showing as the group’s address', async (t) => {
+for (const failedSave of [false, true]) test(failedSave ? 'group: a failed Bedrock address save is visible and retried before handing the map back' : 'group: a Bedrock address that could not be published again is not left showing as the group’s address', async (t) => {
   const root = await scratchRoot(t, 'seedhost-bedrock-group-');
   const state = provider();
   const geyser = await geyserFixture(t), modrinth = await modrinthFixture(t);
@@ -264,10 +306,39 @@ test('group: a Bedrock address that could not be published again is not left sho
   // Someone deletes the Bedrock tunnel in the playit account, and playit refuses a new one.
   state.tunnels = state.tunnels.filter((tunnel) => tunnel.tunnel_type !== 'minecraft-bedrock');
   refuseBedrock = true;
-  await owner.startGroup(peer.fingerprint, true);
-  assert.equal((await owner.getState()).server.bedrock.groupAddress, null, 'the old Bedrock address is not shown as current');
+  if (!failedSave) {
+    await owner.startGroup(peer.fingerprint, true);
+    assert.equal((await owner.getState()).server.bedrock.groupAddress, null, 'the old Bedrock address is not shown as current');
+    await owner.stopServer(); await relay.settled();
+    assert.equal((await owner.getState()).server.bedrock.groupAddress, null, 'and members are not handed it in the world either');
+    return;
+  }
+  const { default: fs } = await import('node:fs/promises');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const { BEDROCK_FILE, readBedrock } = await import('../dist/src/core/bedrock.js');
+  const { id, serverDir } = (await owner.getState()).server;
+  const rename = fs.rename;
+  let failures = 0;
+  fs.rename = async (src, dest) => {
+    if (dest === path.join(serverDir, BEDROCK_FILE)) {
+      failures++;
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    }
+    return rename(src, dest);
+  };
+  syncBuiltinESMExports();
+  try { await owner.startGroup(peer.fingerprint, true); }
+  finally { fs.rename = rename; syncBuiltinESMExports(); }
+  const displayed = (await owner.getState()).server.bedrock.groupAddress;
+  const log = owner.serverLogs(id).filter(line => /Bedrock address.*(sav|stor)/i.test(line));
+  const old = (await readBedrock(serverDir)).groupAddress;
   await owner.stopServer(); await relay.settled();
-  assert.equal((await owner.getState()).server.bedrock.groupAddress, null, 'and members are not handed it in the world either');
+  const after = (await readBedrock(serverDir)).groupAddress;
+  t.diagnostic(`journal failures=${failures}, displayed=${displayed?.address}, old=${old?.address}, warnings=${log.length}, at stop=${after?.address}`);
+  assert.ok(failures > 0 && old?.address);
+  assert.ok(log.length > 0, 'warn the host that friends can see an outdated address');
+  assert.equal(displayed, null);
+  assert.equal(after, null, 'retry the failed clear before the next group copy');
 });
 
 test('two worlds on one PC never share a Bedrock port, so one world’s Bedrock address never leads into the other', async (t) => {

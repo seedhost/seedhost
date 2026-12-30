@@ -5,8 +5,14 @@
 (() => {
   const $ = id => document.getElementById(id);
   const nav = () => window.seedNav;
-  let state = null;
-  window.addEventListener('seedhost-state-read', event => { state = event.detail || null; });
+  let state = null, worldKey = '', worldGeneration = 0, pageGeneration = 0;
+  window.addEventListener('seedhost-state-read', event => {
+    state = event.detail || null;
+    const server = state?.server;
+    const next = JSON.stringify([server?.id, server?.serverDir, server?.snapshotId, server?.state]);
+    if (next !== worldKey) { worldKey = next; worldGeneration++; }
+  });
+  window.addEventListener('seedhost-page-changed', () => { pageGeneration++; });
 
   // ---------------------------------------------------------------- helpers
   const visible = node => Boolean(node && !node.hidden && node.getClientRects().length);
@@ -28,15 +34,24 @@
   }
   const activeServer = () => worlds().find(s => s.active) || null;
   function goPage(name) {
-    if (['home', 'friends', 'premium', 'settings'].includes(name)) return press($(name + '-tab'));
-    const tab = $(name + '-tab'); if (!tab || tab.hidden) return false;
-    nav()?.select(name); return true;
+    const tab = $(name + '-tab');
+    if (!usable(tab)) return false;
+    if (['home', 'friends', 'premium', 'settings'].includes(name)) tab.click();
+    else nav()?.select(name);
+    if (nav()?.current() !== name) return false;
+    tab.focus();
+    return true;
   }
-  function openWorld(id) {
+  async function openWorld(id) {
+    const generation = pageGeneration;
     const rail = document.querySelector(`#rail-servers .rail-server[data-server-id="${CSS.escape(id)}"]`);
-    if (!rail) return false;
-    if (rail.disabled) { toast(rail.title || 'Stop the running world before switching.'); return false; }
-    rail.click(); return true;
+    if (!rail) return;
+    if (rail.disabled) { toast(rail.title || 'Stop the running world before switching.'); return; }
+    // A synthetic rail click closes the Worlds menu and focuses its toggle. Keyboard navigation
+    // should focus Overview instead, but never pull the user back from a newer page or dialog.
+    if (!await nav()?.selectWorld(id) || pageGeneration !== generation || palette?.open || openModal()) return;
+    nav()?.select('operate');
+    $('operate-tab')?.focus();
   }
 
   // ---------------------------------------------------------------- history (Alt+← / Alt+→, mouse back/forward)
@@ -49,14 +64,22 @@
     history.splice(cursor + 1); history.push(entry); if (history.length > 50) history.shift(); cursor = history.length - 1;
   }
   window.addEventListener('seedhost-page-changed', record);
-  function travel(step) {
-    const target = history[cursor + step]; if (!target) return false;
+  async function travel(step) {
+    const target = history[cursor + step];
+    if (!target || palette?.open || openModal()) return;
+    const worldPage = !['home', 'friends', 'engineer', 'premium', 'settings'].includes(target.page);
+    if (worldPage && target.server !== activeServer()?.id) {
+      if (!target.server || !await nav()?.selectWorld(target.server)) return;
+      if (history[cursor + step] !== target || palette?.open || openModal()) return;
+    }
     replaying = true;
     try {
-      const sameWorld = !target.server || target.server === activeServer()?.id;
-      if (!sameWorld && !['home', 'friends', 'engineer', 'premium', 'settings'].includes(target.page)) { if (!openWorld(target.server)) return false; }
-      else if (!goPage(target.page)) return false;
-      cursor += step; return true;
+      // World tabs are hidden on Home. Restore the recorded route, not the rail's default Overview.
+      if (worldPage) nav()?.select(target.page);
+      else if (!goPage(target.page)) return;
+      if (nav()?.current() !== target.page) return;
+      cursor += step;
+      $(target.page + '-tab')?.focus();
     } finally { replaying = false; }
   }
   window.addEventListener('mouseup', event => { if (event.button === 3 || event.button === 4) { event.preventDefault(); travel(event.button === 3 ? -1 : 1); } });
@@ -103,7 +126,16 @@
 
   // ---------------------------------------------------------------- command palette
   const palette = $('command-palette'), input = $('command-input'), list = $('command-list'), empty = $('command-empty');
-  let returnFocus = null, results = [], selected = 0;
+  let returnFocus = null, results = [], selected = 0, paletteWorld = 0;
+  function forOpenWorld(run) {
+    return () => {
+      if (worldGeneration !== paletteWorld || !nav()?.worldOpen()) {
+        toast('The world changed. Choose the action again.');
+        return;
+      }
+      run();
+    };
+  }
   const TAB_LABELS = { operate: 'Overview', console: 'Console', players: 'Players', mods: 'Mods', backups: 'Backups', peers: 'Group', tunnels: 'Addresses', 'server-settings': 'Server settings', scheduler: 'Automation', 'server-files': 'Storage' };
   const TAB_HINTS = { peers: 'Sharing', tunnels: 'Sharing · how friends join', 'server-settings': 'Settings · properties, memory, Bedrock', scheduler: 'Settings · schedules', 'server-files': 'Settings · files and location' };
   function commands() {
@@ -120,12 +152,12 @@
     for (const world of worlds()) add('Worlds', world.name || 'Untitled server', () => openWorld(world.id), { keywords: 'world server open switch', hint: world.active ? 'Open now' : '' });
     if (nav()?.worldOpen()) {
       const name = activeServer()?.name || 'this world';
-      Object.entries(TAB_LABELS).forEach(([page, label]) => { const tab = $(page + '-tab'); if (tab && !tab.disabled) add(name, label, () => goPage(page), { keywords: 'tab ' + (TAB_HINTS[page] || ''), hint: TAB_HINTS[page] || '' }); });
+      Object.entries(TAB_LABELS).forEach(([page, label]) => { const tab = $(page + '-tab'); if (tab && !tab.disabled) add(name, label, forOpenWorld(() => goPage(page)), { keywords: 'tab ' + (TAB_HINTS[page] || ''), hint: TAB_HINTS[page] || '' }); });
     }
     const start = $('start-server'), stop = $('stop-server');
-    if (nav()?.worldOpen() && visible(start) && !start.disabled) add('Actions', 'Start world', () => press(start), { keywords: 'run play launch server', shortcut: 'Ctrl Enter' });
-    if (nav()?.worldOpen() && visible(stop) && !stop.disabled) add('Actions', 'Stop world', () => press(stop), { keywords: 'shut down server' });
-    if (nav()?.worldOpen()) add('Actions', 'Copy join address', copyAddress, { keywords: 'playit address clipboard share', shortcut: 'Ctrl Shift C' });
+    if (nav()?.worldOpen() && visible(start) && !start.disabled) add('Actions', 'Start world', forOpenWorld(() => press(start)), { keywords: 'run play launch server', shortcut: 'Ctrl Enter' });
+    if (nav()?.worldOpen() && visible(stop) && !stop.disabled) add('Actions', 'Stop world', forOpenWorld(() => press(stop)), { keywords: 'shut down server' });
+    if (nav()?.worldOpen()) add('Actions', 'Copy join address', forOpenWorld(copyAddress), { keywords: 'playit address clipboard share', shortcut: 'Ctrl Shift C' });
     if (!$('add-server')?.disabled) add('Actions', 'New server', () => press($('add-server')), { keywords: 'create world', shortcut: 'Ctrl N' });
     if (window.seedImport?.canOpen?.()) add('Actions', 'Import a server', () => window.seedImport.open(), { keywords: 'existing world folder zip archive', shortcut: 'Ctrl Shift O' });
     add('Actions', 'Open the setup guide', () => press($('nav-setup')), { keywords: 'help onboarding guide' });
@@ -180,6 +212,7 @@
   function openPalette() {
     if (!palette || palette.open) return;
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    paletteWorld = worldGeneration;
     input.value = ''; selected = 0; render();
     palette.showModal(); input.focus();
   }
@@ -213,12 +246,10 @@
     if (radio) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); }
   }
   function copyAddress() {
-    const id = activeServer()?.id;
-    const copy = id ? document.querySelector(`#server-list button[data-copy-address="${CSS.escape(id)}"]`) : null;
-    if (copy && !copy.disabled) { copy.click(); return true; }
-    const live = $('public-copy'); if (visible(live)) return press(live);
+    // The shared header belongs to the active world. A hidden Home card cannot show copy feedback here.
     const bubble = $('header-address-bubble');
-    if (bubble && visible(bubble) && bubble.dataset.address) { bubble.click(); return true; }
+    if (visible(bubble) && bubble.dataset.address) { bubble.click(); return true; }
+    const live = $('public-copy'); if (visible(live) && !live.disabled) return press(live);
     toast('This world has no join address yet. Get one in Sharing → Addresses.');
     return false;
   }
@@ -228,9 +259,9 @@
     const current = rail.findIndex(node => node.dataset.serverId === activeServer()?.id);
     for (let i = 1; i <= rail.length; i++) {
       const next = rail[(current + step * i + rail.length * i) % rail.length];
-      if (!next.disabled) { next.click(); next.focus(); return; }
+      if (!next.disabled && next !== rail[current]) { void openWorld(next.dataset.serverId); return; }
     }
-    toast('Stop the running world before switching.');
+    if (rail.length > 1) toast('Stop the running world before switching.');
   }
   function focusFilter() {
     const page = nav()?.current();

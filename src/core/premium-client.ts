@@ -109,26 +109,33 @@ export function validatePremiumBaseUrl(raw: string): string {
 }
 
 const UPLOAD_STALL_MS = 15 * 60 * 1000;
+const UPLOAD_UNCONFIRMED = 'Cloud Sync could not confirm this upload. Check Cloud backups before uploading again.';
 /** `fetch` gives up when no reply starts within five minutes, even mid-upload. This only ends when nothing moves. */
-async function postFile(url: string, headers: Record<string, string>, payload: Buffer | string): Promise<{ status: number; data: Record<string, any> }> {
+async function postFile(url: string, headers: Record<string, string>, payload: Buffer | string, beforeSend: () => Promise<void>): Promise<{ status: number; data: Record<string, any>; length: number; sha256: string | null }> {
   const length = typeof payload === 'string' ? (await stat(payload)).size : payload.length;
+  const digest = createHash('sha256');
+  let sent = 0;
+  await beforeSend();
   const send = url.startsWith('https:') ? httpsRequest : httpRequest;
   return new Promise((resolve, reject) => {
+    const failed = (error: Error) => reject(sent === length ? new Error(UPLOAD_UNCONFIRMED, { cause: error }) : error);
     const req = send(url, { method: 'POST', headers: { accept: 'application/json', ...headers, 'content-length': length } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('error', reject);
+      res.on('error', failed);
       res.on('end', () => {
         let data: Record<string, any> = {};
         try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) ?? {}; } catch { /* reported by status */ }
-        resolve({ status: res.statusCode ?? 0, data });
+        resolve({ status: res.statusCode ?? 0, data, length, sha256: sent === length ? digest.digest('hex') : null });
         req.destroy(); // A refusal can arrive before the whole file was sent.
       });
     });
     req.setTimeout(UPLOAD_STALL_MS, () => req.destroy(new Error('The Cloud Sync upload stopped moving. Check your connection and try again.')));
-    req.on('error', reject);
+    req.on('error', failed);
     // A failed send surfaces through the request; after a refusal the reply above has already settled this.
-    pipeline(typeof payload === 'string' ? createReadStream(payload) : Readable.from([payload]), req).catch((error) => { if (!req.destroyed) req.destroy(error); });
+    pipeline(typeof payload === 'string' ? createReadStream(payload) : Readable.from([payload]), async function* (source: AsyncIterable<Buffer>) {
+      for await (const chunk of source) { digest.update(chunk); sent += chunk.length; yield chunk; }
+    }, req).catch((error) => { if (!req.destroyed) req.destroy(error); });
   });
 }
 
@@ -140,10 +147,26 @@ export class PremiumClient {
   private readonly sessionFile: string;
   private baseUrlOverride?: string;
   private sessionCache: StoredPremiumSession | null | undefined;
+  private loadingSession?: Promise<StoredPremiumSession | null>;
+  private sessionWrites = Promise.resolve();
+  private accountEpoch = 0;
+
+  get accountGeneration(): number { return this.accountEpoch; }
+
+  private checkAccount(epoch: number): void {
+    if (epoch !== this.accountEpoch) throw new Error('Premium account changed. Try again.');
+  }
+
+  // Serialize only local commits. A slow service reply must never block signing out.
+  private commitSession<T>(commit: () => Promise<T>): Promise<T> {
+    const task = this.sessionWrites.then(commit);
+    this.sessionWrites = task.then(() => undefined, () => undefined);
+    return task;
+  }
 
   constructor(
     private readonly root: string,
-    private readonly options: { baseUrl?: string; vault?: IdentityVault } = {},
+    private readonly options: { baseUrl?: string; vault?: IdentityVault; directoryUser?: () => Promise<string | null> } = {},
   ) {
     this.sessionFile = path.join(root, 'premium-session.json');
     if (options.baseUrl) this.baseUrlOverride = validatePremiumBaseUrl(options.baseUrl);
@@ -170,6 +193,10 @@ export class PremiumClient {
 
   private async readSession(): Promise<StoredPremiumSession | null> {
     if (this.sessionCache !== undefined) return this.sessionCache;
+    return this.loadingSession ??= this.loadSession().finally(() => { this.loadingSession = undefined; });
+  }
+
+  private async loadSession(): Promise<StoredPremiumSession | null> {
     let handle;
     try {
       handle = await open(this.sessionFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -183,14 +210,19 @@ export class PremiumClient {
     try {
       const info = await handle.stat();
       if (!info.isFile() || info.size > 32 * 1024) throw new Error('Invalid saved Premium session');
-      const parsed = JSON.parse((await handle.readFile()).toString('utf8')) as StoredPremiumSession;
+      // A temporary read failure is not a new profile: reconnect must be able to
+      // reload the original backup settings instead of permanently replacing them.
+      const bytes = await handle.readFile();
+      if (bytes.length !== info.size) throw new Error('Could not read the saved Premium settings. Try again.');
+      const parsed = JSON.parse(bytes.toString('utf8')) as StoredPremiumSession;
       if (parsed?.version !== 1 || typeof parsed.username !== 'string') {
         this.sessionCache = null;
         return null;
       }
       this.sessionCache = parsed;
       return parsed;
-    } catch {
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
       this.sessionCache = null;
       return null;
     } finally {
@@ -198,9 +230,9 @@ export class PremiumClient {
     }
   }
 
-  private async writeSession(session: StoredPremiumSession): Promise<void> {
+  private async writeSession(session: StoredPremiumSession, beforeRename?: () => Promise<void>): Promise<void> {
     await mkdir(this.root, { recursive: true });
-    await durableWriteJson(this.sessionFile, session, { ensureDir: true, mode: 0o600 });
+    await durableWriteJson(this.sessionFile, session, { ensureDir: true, mode: 0o600, beforeRename });
     this.sessionCache = session;
   }
 
@@ -218,23 +250,62 @@ export class PremiumClient {
     return { plain: secret };
   }
 
-  async getSessionInfo(): Promise<{ signedIn: boolean; username: string | null; baseUrl: string; autoSyncOnStop: boolean }> {
+  // The directory and Premium are two separate files. A restart may fall between their writes.
+  // A different (or unreadable) link must never use the previous account's backup or billing access.
+  private async sameDirectoryUser(username: string, onUnreadable?: () => void): Promise<boolean> {
+    if (!this.options.directoryUser) return true;
+    try { return await this.options.directoryUser() === username; }
+    catch { onUnreadable?.(); return false; }
+  }
+
+  // The local directory identity can change before the desktop notifies Premium.
+  // Recheck both it and the generation after an in-flight cloud request completes.
+  private async confirmCloudOwner(epoch: number, owner: string | undefined): Promise<void> {
+    if (!owner || !await this.sameDirectoryUser(owner) || epoch !== this.accountEpoch || this.sessionCache?.username !== owner) {
+      throw new Error('Account changed. Check Cloud backups on the original account before continuing.');
+    }
+  }
+
+  async getSessionInfo(): Promise<{ signedIn: boolean; username: string | null; baseUrl: string; autoSyncOnStop: boolean; autoSyncUnverified?: true }> {
+    const epoch = this.accountEpoch;
     const stored = await this.readSession();
     const baseUrl = await this.resolveBaseUrl();
     const token = stored?.baseUrl === baseUrl ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
-    const valid = Boolean(stored && token && stored.expiresAt > Date.now());
+    let unreadable = false;
+    const valid = Boolean(stored && token && stored.expiresAt > Date.now() && await this.sameDirectoryUser(stored.username, () => { unreadable = true; }) && epoch === this.accountEpoch);
     return {
       signedIn: valid,
       username: valid ? stored!.username : null,
       baseUrl,
       autoSyncOnStop: valid && Boolean(stored?.autoSyncOnStop),
+      // Auto-sync is on but this PC could not read which account is linked right now: not the same as signed out.
+      ...(!valid && unreadable && epoch === this.accountEpoch && stored?.autoSyncOnStop ? { autoSyncUnverified: true as const } : {}),
     };
   }
 
   async setAutoSyncOnStop(enabled: boolean): Promise<{ autoSyncOnStop: boolean }> {
-    const stored = await this.readSession();
-    if (!stored || stored.baseUrl !== await this.resolveBaseUrl()) throw new Error('Connect to Premium before changing Cloud Sync auto-sync');
-    await this.writeSession({ ...stored, autoSyncOnStop: Boolean(enabled) });
+    const epoch = this.accountEpoch;
+    const baseUrl = await this.resolveBaseUrl();
+    await this.commitSession(async () => {
+      this.checkAccount(epoch);
+      const stored = await this.readSession();
+      if (!stored || stored.baseUrl !== baseUrl || (!stored.encryptedToken && !stored.plainToken) || !await this.sameDirectoryUser(stored.username)) {
+        throw new Error('Connect to Premium before changing Cloud Sync auto-sync');
+      }
+      this.checkAccount(epoch);
+      const next = { ...stored, autoSyncOnStop: Boolean(enabled) };
+      try {
+        await this.writeSession(next, () => this.confirmCloudOwner(epoch, stored.username));
+        if (await readFile(this.sessionFile, 'utf8') !== JSON.stringify(next)) {
+          throw new Error('Cloud Sync could not confirm the saved setting. Check it before continuing.');
+        }
+        this.checkAccount(epoch);
+      } catch (error) {
+        // A filesystem error may follow a completed rename. Reload the actual choice on the next read.
+        this.sessionCache = undefined;
+        throw error;
+      }
+    });
     return { autoSyncOnStop: Boolean(enabled) };
   }
 
@@ -270,13 +341,19 @@ export class PremiumClient {
     }
   }
 
-  async getOrCreateSyncKey(passphrase?: string): Promise<Buffer> {
+  async getOrCreateSyncKey(passphrase?: string, account?: {username: string | null; baseUrl: string}): Promise<Buffer> {
     if (passphrase && passphrase.trim()) {
       return createHash('sha256').update(`seedhost-cloud-sync-v1:${passphrase.trim()}`, 'utf8').digest();
     }
-    const stored = await this.readSession();
-    if (stored && stored.baseUrl !== await this.resolveBaseUrl()) throw new Error('Connect to Premium before using Cloud Sync');
-    if (stored) {
+    const epoch = this.accountEpoch;
+    const baseUrl = await this.resolveBaseUrl();
+    return this.commitSession(async () => {
+      this.checkAccount(epoch);
+      const stored = await this.readSession();
+      if (account && (!stored || stored.username !== account.username || stored.baseUrl !== account.baseUrl)) throw new Error('Cloud account changed. Try again.');
+      if (!stored) return randomBytes(32);
+      if (stored.baseUrl !== baseUrl || !await this.sameDirectoryUser(stored.username)) throw new Error('Connect to Premium before using Cloud Sync');
+      this.checkAccount(epoch);
       const hex = this.decodeSecret(stored.encryptedSyncKey, stored.plainSyncKey);
       if (hex && /^[a-f0-9]{64}$/i.test(hex)) return Buffer.from(hex, 'hex');
       if (stored.encryptedSyncKey || stored.plainSyncKey) throw new Error('Could not open the saved Cloud Sync key on this PC');
@@ -288,23 +365,28 @@ export class PremiumClient {
         plainSyncKey: enc.plain,
       });
       return Buffer.from(fresh, 'hex');
-    }
-    return randomBytes(32);
+    });
   }
 
-  private async authToken(baseUrl: string): Promise<string> {
+  private async authToken(baseUrl: string, account?: {username: string | null; baseUrl: string}): Promise<string> {
     const stored = await this.readSession();
+    if (account && (account.baseUrl !== baseUrl || account.username !== stored?.username)) throw new Error('Cloud account changed. Try again.');
     const token = stored?.baseUrl === baseUrl ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
-    if (!stored || !token || stored.expiresAt <= Date.now()) {
+    if (!stored || !token || stored.expiresAt <= Date.now() || !await this.sameDirectoryUser(stored.username)) {
       throw new PremiumApiError('Sign in to SeedHost Premium first', 401);
     }
     return token;
   }
 
   private async requestJson<T>(method: string, route: string, body?: unknown, auth = true): Promise<T> {
+    const epoch = this.accountEpoch;
     const baseUrl = await this.resolveBaseUrl();
     const headers: Record<string, string> = { accept: 'application/json' };
-    if (auth) headers.authorization = `Bearer ${await this.authToken(baseUrl)}`;
+    if (auth) {
+      headers.authorization = `Bearer ${await this.authToken(baseUrl)}`;
+      this.checkAccount(epoch);
+    }
+    const owner = this.sessionCache?.username;
     if (body !== undefined) headers['content-type'] = 'application/json';
     const res = await fetch(`${baseUrl}${route}`, {
       method,
@@ -312,6 +394,12 @@ export class PremiumClient {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (auth && route.startsWith('/v1/cloud-sync/')) await this.confirmCloudOwner(epoch, owner);
+    if (auth && method === 'GET') this.checkAccount(epoch);
+    if (auth && route.startsWith('/v1/subscription/') && epoch !== this.accountEpoch) {
+      // A billing action might already have been accepted. Do not open its link or tell the next user to repeat it.
+      throw new Error('Your account changed. Check your plan before continuing.');
+    }
     if (!res.ok) {
       throw new PremiumApiError(String(data?.error ?? `Premium request failed (HTTP ${res.status})`), res.status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
     }
@@ -335,13 +423,13 @@ export class PremiumClient {
   }
 
   /** Signs in as the SeedHost account this PC is already signed in to, using a single-use ticket from the directory. */
-  async signInWithTicket(ticket: string): Promise<PremiumSubscriptionView> {
-    return this.openSession({ ticket }, '');
+  async signInWithTicket(ticket: string, username = ''): Promise<PremiumSubscriptionView> {
+    return this.openSession({ ticket }, username);
   }
 
-  private async openSession(credentials: Record<string, string>, username: string, serviceUrl?: string): Promise<PremiumSubscriptionView> {
+  private async openSession(credentials: Record<string, string>, username: string, serviceUrl?: string, epoch = this.accountEpoch): Promise<PremiumSubscriptionView> {
+    this.checkAccount(epoch);
     const baseUrl = serviceUrl?.trim() ? validatePremiumBaseUrl(serviceUrl) : await this.resolveBaseUrl();
-    const prev = await this.readSession();
     const res = await fetch(`${baseUrl}/v1/auth/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -356,31 +444,59 @@ export class PremiumClient {
     const account = String(data.subscription?.username ?? username);
     const previous: string[] = Array.isArray(data.previousUsernames) ? data.previousUsernames.filter((name: unknown) => typeof name === 'string' && /^[a-z0-9_]{3,24}$/.test(name)) : [];
     if (!/^[a-z0-9_]{3,24}$/.test(account) || (credentials.ticket && username && account !== username && !previous.includes(username))) throw new PremiumApiError('SeedHost Premium sent an invalid sign-in reply', 502);
-    await this.keepSyncKey(prev);
-    const key = await this.loadSyncKey(baseUrl, account, previous);
-    await this.writeSession({
-      version: 1,
-      baseUrl,
-      username: account,
-      encryptedToken: tokenEnc.encrypted,
-      plainToken: tokenEnc.plain,
-      expiresAt: Number(data.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000),
-      ...key,
-      autoSyncOnStop: Boolean(prev?.baseUrl === baseUrl && (prev.username === account || previous.includes(prev.username)) && prev.autoSyncOnStop),
+    await this.commitSession(async () => {
+      this.checkAccount(epoch);
+      const prev = await this.readSession();
+      await this.keepSyncKey(prev);
+      const key = await this.loadSyncKey(baseUrl, account, previous);
+      await this.writeSession({
+        version: 1,
+        baseUrl,
+        username: account,
+        encryptedToken: tokenEnc.encrypted,
+        plainToken: tokenEnc.plain,
+        expiresAt: Number(data.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000),
+        ...key,
+        autoSyncOnStop: Boolean(prev?.baseUrl === baseUrl && (prev.username === account || previous.includes(prev.username)) && prev.autoSyncOnStop),
+      });
+      this.baseUrlOverride = baseUrl;
+      if (prev?.baseUrl !== baseUrl || (prev.username !== account && !previous.includes(prev.username))) this.accountEpoch++;
     });
-    this.baseUrlOverride = baseUrl;
     return data.subscription as PremiumSubscriptionView;
   }
 
+  /** Fence stale redemptions before a directory login is announced. A previous key and its backup preference
+   * remain available only to the server-confirmed owner (including a verified rename) on successful relinking. */
+  async beginDirectoryLogin(username: string): Promise<void> {
+    this.accountEpoch++;
+    await this.commitSession(async () => {
+      const saved = await this.readSession();
+      if (!saved || saved.username === username || !saved.expiresAt) return;
+      const detached = { ...saved, encryptedToken: undefined, plainToken: undefined, expiresAt: 0 };
+      this.sessionCache = detached;
+      await this.writeSession(detached);
+    });
+  }
+
   async signOut(): Promise<void> {
-    await this.keepSyncKey(await this.readSession());
-    await rm(this.sessionFile, { force: true });
-    this.sessionCache = null;
-    this.baseUrlOverride = this.options.baseUrl ? validatePremiumBaseUrl(this.options.baseUrl) : undefined;
+    await this.commitSession(async () => {
+      await this.keepSyncKey(await this.readSession());
+      await rm(this.sessionFile, { force: true });
+      this.sessionCache = null;
+      this.baseUrlOverride = this.options.baseUrl ? validatePremiumBaseUrl(this.options.baseUrl) : undefined;
+      this.accountEpoch++;
+    });
   }
 
   async getSubscription(): Promise<PremiumSubscriptionView> {
-    return this.requestJson<PremiumSubscriptionView>('GET', '/v1/subscription');
+    const epoch = this.accountEpoch;
+    const subscription = await this.requestJson<PremiumSubscriptionView>('GET', '/v1/subscription');
+    const owner = this.sessionCache?.username;
+    if (!owner || subscription?.username !== owner || !await this.sameDirectoryUser(owner)) {
+      throw new Error('Could not confirm Premium for this account. Retry Premium.');
+    }
+    this.checkAccount(epoch);
+    return subscription;
   }
 
   async getSubscriptionOrSignedOut(renewTicket?: () => Promise<string>): Promise<{
@@ -391,6 +507,7 @@ export class PremiumClient {
     subscription: PremiumSubscriptionView | null;
     error: string | null;
   }> {
+    const epoch = this.accountEpoch;
     const info = await this.getSessionInfo();
     const catalog = this.getLocalCatalog();
     if (!info.signedIn) {
@@ -400,14 +517,19 @@ export class PremiumClient {
       // Only retry this read on a definitive authentication failure, never replay a billing operation.
       const subscription = await this.getSubscription().catch(async error => {
         if (!renewTicket || !(error instanceof PremiumApiError) || error.statusCode !== 401) throw error;
-        return this.openSession({ ticket: await renewTicket() }, info.username!, info.baseUrl);
+        this.checkAccount(epoch);
+        return this.openSession({ ticket: await renewTicket() }, info.username!, info.baseUrl, epoch);
       });
-      return { signedIn: true, baseUrl: info.baseUrl, autoSyncOnStop: info.autoSyncOnStop, catalog, subscription, error: null };
+      this.checkAccount(epoch);
+      return { signedIn: true, baseUrl: info.baseUrl, autoSyncOnStop: Boolean(this.sessionCache?.autoSyncOnStop), catalog, subscription, error: null };
     } catch (error) {
+      // A slow outage can overlap a preference save or an account change.
+      const current = info.username && await this.sameDirectoryUser(info.username) &&
+        epoch === this.accountEpoch && this.sessionCache?.username === info.username;
       return {
         signedIn: false,
         baseUrl: info.baseUrl,
-        autoSyncOnStop: info.autoSyncOnStop,
+        autoSyncOnStop: Boolean(current && this.sessionCache?.autoSyncOnStop),
         catalog,
         subscription: null,
         error: plainMessage(error),
@@ -475,35 +597,54 @@ export class PremiumClient {
     snapshots: CloudSnapshotView[];
   }> {
     const qs = serverId ? `?serverId=${encodeURIComponent(serverId)}` : '';
-    return this.requestJson('GET', `/v1/cloud-sync/snapshots${qs}`);
+    const list = await this.requestJson<{ entitled: boolean; usedBytes: number; quotaBytes: number; snapshots: CloudSnapshotView[] }>('GET', `/v1/cloud-sync/snapshots${qs}`);
+    if (!Array.isArray(list?.snapshots) || list.snapshots.some(row => !row || (row.username !== undefined && row.username !== this.sessionCache?.username))) {
+      throw new Error('Cloud Sync could not confirm the backup list. Try again.');
+    }
+    return list;
   }
 
   async uploadCloudSnapshot(
     meta: { serverId: string; serverName: string; game: 'minecraft' | 'rust'; snapshotId: string; encrypted: boolean; note?: string | null },
     payload: Buffer | string,
+    account?: {username: string | null; baseUrl: string},
   ): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number }> {
+    const epoch = this.accountEpoch;
     const baseUrl = await this.resolveBaseUrl();
-    const token = await this.authToken(baseUrl);
-    const { status, data } = await postFile(`${baseUrl}/v1/cloud-sync/snapshots`, {
+    const token = await this.authToken(baseUrl, account);
+    this.checkAccount(epoch);
+    const owner = this.sessionCache?.username;
+    const { status, data, length, sha256 } = await postFile(`${baseUrl}/v1/cloud-sync/snapshots`, {
       authorization: `Bearer ${token}`,
       'content-type': 'application/octet-stream',
       'x-seedhost-server-id': meta.serverId,
-      'x-seedhost-server-name': encodeURIComponent(meta.serverName),
+      'x-seedhost-server-name': encodeURIComponent(meta.serverName.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd')), // a half emoji in an old name must not block backups
       'x-seedhost-game': meta.game,
       'x-seedhost-snapshot-id': meta.snapshotId,
       'x-seedhost-encrypted': meta.encrypted ? '1' : '0',
       ...(meta.note ? { 'x-seedhost-note': encodeURIComponent(meta.note) } : {}),
-    }, payload);
+    }, payload, () => this.confirmCloudOwner(epoch, owner));
+    // Once sent, a backup may already be saved. Never replay it or claim it for a new account.
+    await this.confirmCloudOwner(epoch, owner);
     if (status < 200 || status > 299) {
       throw new PremiumApiError(String(data?.error ?? `Cloud Sync upload failed (HTTP ${status})`), status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
+    }
+    const row = data.snapshot;
+    if (!row || !/^[a-f0-9]{32}$/.test(row.id) || row.username !== owner || row.serverId !== meta.serverId ||
+        row.snapshotId !== meta.snapshotId || row.game !== meta.game || row.encrypted !== meta.encrypted ||
+        row.sizeBytes !== length || !sha256 || row.sha256 !== sha256) {
+      throw new Error(UPLOAD_UNCONFIRMED);
     }
     return data as { snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number };
   }
 
   /** Saves the backup to the new file `target`, checked against the digest the service recorded. */
   async downloadCloudSnapshot(cloudSnapshotId: string, target: string): Promise<{ sha256: string; encrypted: boolean; game: 'minecraft' | 'rust' }> {
+    const epoch = this.accountEpoch;
     const baseUrl = await this.resolveBaseUrl();
     const token = await this.authToken(baseUrl);
+    this.checkAccount(epoch);
+    const owner = this.sessionCache?.username;
     const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}/download`, {
       headers: { authorization: `Bearer ${token}` },
     });
@@ -516,6 +657,7 @@ export class PremiumClient {
     await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), async function* (source: AsyncIterable<Buffer>) {
       for await (const chunk of source) { hash.update(chunk); yield chunk; }
     }, createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+    await this.confirmCloudOwner(epoch, owner);
     const sha256 = String(res.headers.get('x-seedhost-sha256') ?? '');
     const actual = hash.digest('hex');
     if (sha256 && actual !== sha256) {
@@ -529,7 +671,9 @@ export class PremiumClient {
   }
 
   async deleteCloudSnapshot(cloudSnapshotId: string): Promise<{ deleted: true; usedBytes: number }> {
-    return this.requestJson('DELETE', `/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}`);
+    const receipt = await this.requestJson<{ deleted: true; usedBytes: number }>('DELETE', `/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}`);
+    if (receipt?.deleted !== true) throw new Error('Deletion could not be confirmed. Check Cloud backups before trying again.');
+    return receipt;
   }
 }
 

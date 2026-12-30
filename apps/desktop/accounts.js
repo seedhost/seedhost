@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  let status=null, working=false, checking=false, mode='register', prompted=false;
+  let status=null, working=false, checking=false, mode='register', prompted=false, recoveryMissing=false;
   let hasGroup=false, serverName='', hostingGroups=[], selectedServerId=null, selectedGroupPin=null;
   const groupChecks=new Map();
   let groupCheckInFlight=false, groupCheckAt=0;
@@ -253,7 +253,7 @@
     renderedGroupsKey=JSON.stringify([signedIn,entries.map(e=>e.sig)]);
   }
   // context bumps whenever the signed-in identity/context changes; opToken makes the newest async operation win.
-  let context=0, opToken=0, worldContext=0, worldKey=null;
+  let context=0, opToken=0, worldContext=0, worldKey=null, groupCreationContext=0, worldDevice=null;
   let routePin=null,routeGeneration=0,routeLoading=false,routeRemote=false;
   function routeControls(){
     const localBlocked=working||routeLoading||routeRemote;
@@ -343,9 +343,15 @@
     });
   });
   function syncWorld(state){
-    const key=JSON.stringify([state?.server?.id??null,state?.relay??null,state?.peers??[],state?.deviceId??null]);
-    if(key!==worldKey){worldKey=key;worldContext++;$('hosting-friend-feedback').textContent='';delete $('hosting-friend-feedback').dataset.tone;}
-    selectedServerId=state?.server?.id??null;selectedGroupPin=state?.relay?.fingerprint??null;
+    const id=state?.server?.id??null, pin=state?.relay?.fingerprint??null, device=state?.deviceId??null;
+    const key=JSON.stringify([id,state?.relay??null,state?.peers??[],device]);
+    // The first group binding can arrive in a poll before the Create reply. Only
+    // that transition on the original world belongs to the pending operation.
+    const moved=id!==selectedServerId||device!==worldDevice;
+    if(moved||(selectedGroupPin!==null&&pin!==selectedGroupPin))groupCreationContext++;
+    if(moved||pin!==selectedGroupPin){$('hosting-friend-feedback').textContent='';delete $('hosting-friend-feedback').dataset.tone;}
+    if(key!==worldKey){worldKey=key;worldContext++;}
+    selectedServerId=id;selectedGroupPin=pin;worldDevice=device;
     hasGroup=Boolean(selectedServerId&&validPin(selectedGroupPin));serverName=validText(state?.server?.name)?state.server.name:'';
     worlds=Array.isArray(state?.servers)?state.servers.filter(s=>validText(s?.id)&&validText(s?.name)).map(s=>({id:s.id,name:s.name,grouped:Boolean(s.group)||(s.id===selectedServerId&&hasGroup)})):worlds;
   }
@@ -373,14 +379,22 @@
   function applyStatus(next){
     const identity=s=>JSON.stringify([Boolean(s?.signedIn),s?.username??null,s?.directoryFingerprint??null]);
     if(!status||identity(status)!==identity(next)){
-      context++;friendRequests=[];friends=[];hostingRequests=[];hostingGroups=[];
+      recoveryMissing=false;
+      context++;friendRequests=[];friends=[];hostingRequests=[];hostingGroups=[];friendSeamAvailable=true;
+      // A rename or session expiry can arrive while a profile or recovery sheet is still open.
+      clearProfilePasswords();$('profile-username').value=next?.username??'';
+      for(const id of ['friend-add-username','setup-friend-username','hosting-add-username'])$(id).value='';
+      $('account-profile-feedback').textContent='';
+      if($('account-recovery').open){$('account-recovery-code').textContent='';$('account-recovery').close();}
       groupChecks.clear();groupCheckAt=0;presence={supported:false,online:new Set()};
       listsLoaded=false;alertsPrimed=false;alertSeen.clear();
       if($('hosting-route-dialog').open)$('hosting-route-dialog').close();clearControlRoute();
       for(const id of ['account-friends-feedback','hosting-request-feedback','hosting-group-feedback','hosting-friend-feedback','setup-friend-feedback'])$(id).textContent='';
     }
+    if(next?.signedIn)prompted=true; // The first-use sign-up sheet is not a signed-out state.
     status=next;window.seedNotifications?.setAccount(status);window.seedProfiles?.setAccount(status);
   }
+  const friendReadNotice='Couldn’t update friends and requests. Try Refresh.';
   const friendSeamNotice='Friend features need the account-service update; this build does not include them yet.';
   const changed=()=>window.dispatchEvent(new Event('seedhost-account-changed'));
   const message=e=>String(e?.message||e).replace(/^Error invoking remote method '[^']+': Error: /,'');
@@ -436,7 +450,8 @@
     const nextName=signedIn?'@'+status.username:'';
     if($('profile-name').textContent!==nextName)$('profile-name').textContent=nextName;
     $('profile-open').disabled=working;
-    $('profile-status').textContent=status?.detail||'Account directory is not configured. Local hosting still works.';
+    const detail=status?.detail||'Account directory is not configured. Local hosting still works.';
+    $('profile-status').textContent=recoveryMissing?`${detail} · No recovery code received. Enter your current password and choose Get a recovery code.`:detail;
     $('account-profile-form').hidden=!signedIn;
     // Explicit recovery stays available even after an ambiguous save or while a cached session is offline.
     $('profile-signin').hidden=false;
@@ -448,6 +463,10 @@
     for(const n of $('account-profile-form').querySelectorAll('input,button'))n.disabled=working||!status?.online;
     $('profile-close').disabled=working;
   }
+  function renderAccountStatus(){
+    // The feedback under the last friend can be several screens below the Refresh button.
+    $('account-status').textContent=status?.online&&$('account-friends-feedback').textContent===friendReadNotice?friendReadNotice:status?.detail??'';
+  }
   function render(){
     renderProfile(); renderGroups(); routeControls();
     if(!status)return;
@@ -456,13 +475,13 @@
     $('account-heading').textContent=status.signedIn?`@${status.username}`:'Your SeedHost account';
     $('account-avatar').hidden=!status.signedIn;
     if(status.signedIn&&$('account-avatar').dataset.paintedFor!==status.username){$('account-avatar').dataset.paintedFor=status.username;withLook($('account-avatar'),status.username);}
-    $('account-status').textContent=status.detail;
+    renderAccountStatus();
     $('account-directory-note').textContent=status.configured?'Shared directory for usernames; worlds stay local.':'Local hosting works without an account.';
     $('account-directory-note').dataset.hint=status.configured?'Usernames are shared with people using this same account directory. Your world files stay on your PCs.':'Connect this build to a shared directory to use usernames.';
     $('account-open').hidden=status.signedIn;
     $('account-open').disabled=!status.configured||working;
     $('account-signout').hidden=!status.signedIn;
-    $('account-signout').disabled=working||!status.online;
+    $('account-signout').disabled=working; // The local session can be removed even when the directory is offline.
     // Ordinary friends: requests and the accepted list, without any hosting controls here.
     $('friend-add-form').hidden=!signedIn||!friendSeamAvailable;
     for(const id of ['friend-add-username','friend-add-submit','friend-requests-refresh']) $(id).disabled=!interactive||!friendSeamAvailable;
@@ -727,13 +746,14 @@
     cards.forEach((node,index)=>{const label=node.querySelector('.invitation-sent'),text=invitationWhen(ordered[index]);if(label.textContent!==text)label.textContent=text;label.hidden=!text;});
   }
   // Every mutation runs with a context + token guard: a sign-out, newer operation, or stale reply never renders.
-  async function withOp(feedbackId, work){
+  async function withOp(feedbackId, work, creatingGroup=false){
     if(working) return;
+    const creation=groupCreationContext;
     const worldGeneration=worldContext,worldScoped=feedbackId==='hosting-friend-feedback'||feedbackId==='setup-friend-feedback';
     working=true; delete $(feedbackId).dataset.tone; render();
     const finishLoading=window.seedLoading?.begin('Updating your account / friend connection…');
     const token=++opToken, generation=context;
-    const current=()=>token===opToken&&generation===context&&(!worldScoped||worldGeneration===worldContext);
+    const current=()=>token===opToken&&generation===context&&(!worldScoped||(creatingGroup?creation===groupCreationContext:worldGeneration===worldContext));
     try{ await work(current); }
     catch(e){ if(current()){ $(feedbackId).textContent=message(e); $(feedbackId).dataset.tone='error'; } }
     finally{ finishLoading?.(); if(token===opToken){working=false;render();if(updateAgain)void update();} }
@@ -741,6 +761,15 @@
   async function readLists(current){
     const settled=await Promise.allSettled([window.seedhost.call('accountFriendRequests'),window.seedhost.call('accountFriends')]);
     if(!current())return false;
+    const feedback=$('account-friends-feedback');
+    // A failed read isn't a missing feature. Keep the last confirmed lists for this identity.
+    if(settled.some(r=>r.status==='rejected'&&!/Unsupported account operation/i.test(message(r.reason)))){
+      if(Array.isArray(settled[0].value))friendRequests=settled[0].value.filter(validFriendRequest);
+      if(Array.isArray(settled[1].value))friends=settled[1].value.filter(validFriend);
+      feedback.textContent=friendReadNotice;feedback.dataset.tone='warning';
+      return true;
+    }
+    if(feedback.textContent===friendReadNotice){feedback.textContent='';delete feedback.dataset.tone;}
     friendSeamAvailable=settled.every(r=>r.status==='fulfilled'&&Array.isArray(r.value));
     if(!friendSeamAvailable){ friendRequests=[]; friends=[]; return true; }
     friendRequests=settled[0].value.filter(validFriendRequest); friends=settled[1].value.filter(validFriend);
@@ -866,9 +895,10 @@
       if(!current()||check?.server?.id!==id||check.relay)return;
       const result=await window.seedhost.call('accountStartGroup');
       const live=await window.seedhost.call('getState');
-      if(!result?.created||live?.server?.id!==id||!validPin(live.relay?.fingerprint))throw new Error('Could not confirm the group.');
+      if(!result?.created||live?.server?.id!==id||!validPin(live.relay?.fingerprint)||
+         (selectedGroupPin&&live.relay.fingerprint!==selectedGroupPin))throw new Error('Could not confirm the group.');
       if(current()){syncWorld(live);render();changed();window.seedSounds?.action('accountStartGroup');}
-    });
+    },true);
   });
   function bindFriendAdd(formId,inputId,submitId,feedbackId){
     $(formId).addEventListener('submit',event=>{
@@ -1059,8 +1089,8 @@
       // at most every 15 seconds, and never hold the rest of the refresh for it.
       const inviteListShown=$('hosting-friend-list')?.offsetParent!==null||Boolean($('setup-dialog')?.open);
       if(current()&&status.signedIn&&(!$('friends-panel').hidden||inviteListShown||!groupCheckAt)&&Date.now()-groupCheckAt>15000)void checkGroups(true);
-    }catch(e){ if(current())$('account-friends-feedback').textContent=message(e); }
-    finally{ finishLoading?.(); checking=false; if(updateAgain&&!working){updateAgain=false;void update();} }
+    }catch(e){ if(current()){renderFriendLists();$('account-friends-feedback').textContent=message(e);} }
+    finally{ finishLoading?.(); checking=false; renderAccountStatus(); if(updateAgain&&!working){updateAgain=false;void update();} }
   }
   let updateAgain=false;
   // Directory polling backs off while the service is unreachable (each attempt can cost a TLS timeout), and snaps
@@ -1077,7 +1107,10 @@
       const next=(await window.seedhost.call('accountStatus'))??{configured:false,signedIn:false,online:false,username:null,detail:'Account directory is not configured.'};
       if(!current())return;
       // Polling may observe a remote rename, but must not overwrite a newer local login/logout.
-      applyStatus(next);generation=context;renderFriendLists();render();
+      const previouslySignedIn=status?.signedIn;
+      applyStatus(next);
+      if(previouslySignedIn&&generation!==context)window.dispatchEvent(new Event('seedhost-premium-account'));
+      generation=context;renderFriendLists();render();
       pollHealthy=!(next.configured&&next.signedIn&&next.online===false);
       const worldGeneration=worldContext;
       const state=await window.seedhost.call('getState');
@@ -1098,7 +1131,7 @@
       }else updateAgain=true;
       render();
       if(status.configured&&!status.signedIn&&!prompted&&!document.body.classList.contains('is-splashing'))openAccount('register',true);
-    }catch(e){pollHealthy=false;if(current())$('account-status').textContent=message(e);}
+    }catch(e){pollHealthy=false;if(current()){renderFriendLists();$('account-status').textContent=message(e);}}
     finally{checking=false;pollDelay=pollHealthy?POLL_BASE:Math.min(pollDelay*2,POLL_MAX);render();if(updateAgain&&!working){updateAgain=false;void update();}}
   }
   $('account-profile-form').addEventListener('submit',async event=>{
@@ -1184,9 +1217,9 @@
   window.addEventListener('seedhost-open-account',()=>{if(status?.configured&&!status.signedIn)openAccount('login');});
   for(const id of ['account-close','account-offline'])$(id).addEventListener('click',()=>{
     if(working)return;
-    $('account-password').value='';$('account-dialog').close();
+    $('account-password').value=$('account-code').value='';$('account-dialog').close();
   });
-  $('account-dialog').addEventListener('cancel',event=>{if(working)event.preventDefault();else $('account-password').value='';});
+  $('account-dialog').addEventListener('cancel',event=>{if(working)event.preventDefault();else $('account-password').value=$('account-code').value='';});
   $('account-mode').addEventListener('click',()=>{
     if(working)return;
     setAccountMode(mode==='login'?'register':'login');
@@ -1218,11 +1251,15 @@
     const password=$('profile-current-password').value;
     if(!password){$('account-profile-feedback').textContent='Type your current password first.';$('profile-current-password').focus();return;}
     clearProfilePasswords();working=true;$('account-profile-feedback').textContent='';render();
+    const generation=context;
     let code='';
-    try{code=(await window.seedhost.call('accountRecoveryCode',{password}))?.recoveryCode;}
-    catch(e){$('account-profile-feedback').textContent=message(e);}
+    try{
+      code=(await window.seedhost.call('accountRecoveryCode',{password}))?.recoveryCode;
+      if(code&&generation===context)recoveryMissing=false;
+    }
+    catch(e){if(generation===context)$('account-profile-feedback').textContent=message(e);}
     finally{working=false;render();}
-    await showRecoveryCode(code);
+    if(generation===context)await showRecoveryCode(code);
   });
   $('account-form').addEventListener('submit',async event=>{
     event.preventDefault();if(working||!status?.configured||!$('account-form').reportValidity())return;
@@ -1233,14 +1270,15 @@
     try{
       const {recoveryCode,...signedInAs}=await window.seedhost.call({register:'accountRegister',recover:'accountRecover'}[mode]??'accountLogin',credentials);
       applyStatus(signedInAs);
+      $('account-code').value='';
+      if(mode!=='login')recoveryMissing=!recoveryCode;
       await showRecoveryCode(recoveryCode);
-      const state=await window.seedhost.call('getState');
-      hasGroup=Boolean(state?.relay); serverName=validText(state?.server?.name)?state.server.name:'';
-      $('account-dialog').close();changed();
-      await refreshLists();
+      // Authentication has committed. A separate world refresh must not ask for another sign-up.
+      $('account-dialog').close();renderFriendLists();changed();
+      if(mode!=='login'&&recoveryMissing)window.seedToast?.('Signed in without a recovery code. Try Profile → Account → Get a recovery code.','warn',8000,null);
     }
     catch(e){$('account-error').textContent=message(e);$('account-error').hidden=false;}
-    finally{credentials.password='';working=false;finishLoading?.();render();void update();}
+    finally{credentials.password='';if('code' in credentials)credentials.code='';working=false;finishLoading?.();render();void update();}
   });
   bindFriendAdd('friend-add-form','friend-add-username','friend-add-submit','account-friends-feedback');
   bindFriendAdd('setup-friend-add-form','setup-friend-username','setup-friend-send','setup-friend-feedback');
@@ -1407,23 +1445,26 @@
   });
   $('friend-requests-refresh').addEventListener('click',()=>void refreshLists());
   $('hosting-requests-refresh').addEventListener('click',()=>{void refreshLists();void checkGroups(true);});
-  $('hosting-start-group').addEventListener('click',()=>{if($('hosting-start-group').disabled)return;void withOp('hosting-friend-feedback',async current=>{
-    const result=await window.seedhost.call('accountStartGroup');
-    if(!current())return;
-    if(result?.created!==true)throw new Error('The hosting group could not be confirmed. Refresh and check before retrying.');
-    const state=await window.seedhost.call('getState');
-    if(!current())return;
-    if(!state?.relay)throw new Error('The hosting group was not confirmed by this PC. Refresh and check before retrying.');
-    syncWorld(state); renderHostingLists(); render(); changed(); window.seedSounds?.action('accountStartGroup');
-    $('hosting-friend-feedback').textContent='Your hosting group is ready. Invite a friend to host this server.';
-  });});
+  $('hosting-start-group').addEventListener('click',()=>{
+    if($('hosting-start-group').disabled||hasGroup)return;
+    const id=selectedServerId;
+    void withOp('hosting-friend-feedback',async current=>{
+      const result=await window.seedhost.call('accountStartGroup');
+      if(!current()||result===null)return;
+      if(result?.created!==true)throw new Error('The hosting group could not be confirmed. Check Sharing before trying again.');
+      const state=await window.seedhost.call('getState');
+      if(!current())return;
+      if(state?.server?.id!==id||!validPin(state?.relay?.fingerprint)||(selectedGroupPin&&state.relay.fingerprint!==selectedGroupPin)) {
+        throw new Error('Could not confirm the group for this world. Check Sharing before trying again.');
+      }
+      syncWorld(state); renderHostingLists(); render(); changed(); window.seedSounds?.action('accountStartGroup');
+      $('hosting-friend-feedback').textContent='Your hosting group is ready. Invite a friend to host this server.';
+    },true);
+  });
   $('account-signout').addEventListener('click',()=>{if(working)return;void withOp('account-profile-feedback',async current=>{
     const next=await window.seedhost.call('accountLogout');
     if(!current())return;
     applyStatus(next);
-    friendRequests=[];friends=[];hostingRequests=[];
-    const state=await window.seedhost.call('getState');
-    hasGroup=Boolean(state?.relay); serverName=validText(state?.server?.name)?state.server.name:'';
     renderFriendLists(); render();
     window.dispatchEvent(new Event('seedhost-premium-account'));
   });});

@@ -339,7 +339,7 @@
               <div id="server-empty" class="server-empty"><svg class="icon server-empty-art" aria-hidden="true"><use href="#i-sprout"/></svg><p>Your world starts here.</p><span>SeedHost runs a Minecraft Java server on this PC so you and your friends can play together. It takes about two minutes.</span><button id="create-server-empty" type="button" class="button button-primary create-server-empty" disabled>Create a server</button>
                 <ol id="getting-started" class="getting-started" aria-label="Getting started">
                   <li data-check="server"><strong>Create or import a server</strong><span>Vanilla or Fabric is downloaded for you.</span></li>
-                  <li data-check="start"><strong>Start it and join from Minecraft</strong><span>Multiplayer → Add Server → <code>localhost</code></span></li>
+                  <li data-check="start"><strong>Start it and join from Minecraft</strong><span>Multiplayer → Add Server → <code>localhost</code>. If the port changes, see the setup guide.</span></li>
                   <li data-check="friends"><strong>Invite friends</strong><span>Optional · take turns hosting the same world.</span></li>
                   <li data-check="address"><strong>Share a public address</strong><span>Optional · friends join from anywhere with one address.</span></li>
                 </ol>
@@ -423,6 +423,7 @@
             </div>
 
             <!-- ===== First-class Rust Dedicated Server Workspace (shown when active server is Rust) ===== -->
+            <p id="rust-workspace-status" role="status" class="field-help" hidden></p>
             <section id="rust-workspace" class="rust-workspace" aria-label="Rust dedicated server controls" hidden>
               <div class="rust-grid">
                 <div class="card rust-card">
@@ -948,9 +949,9 @@
                 <div class="peers-col">
                   <div class="compact-heading peer-list-heading"><h3>Trusted peers</h3><span id="peer-count" class="subtle-label">None added</span></div>
                   <div id="peers-empty" class="peers-empty well"><p>No trusted peers yet.</p><span>Exchange fingerprints and listener endpoints first. Adding a peer does not establish a connection.</span></div>
-                  <ul id="peer-list" class="peer-list" aria-label="Trusted peers"></ul>
                   <p id="peer-offer-note" class="field-help" role="status" hidden></p>
-                  <p id="peer-transfer-warning" class="warning-copy">Send snapshot shares world files, including configuration and player data, without granting ownership. Hand off transfers hosting authority to the named, pinned peer: this PC is fenced before transfer and remains fenced if the acknowledgment is lost. Retry the same offer to reconcile it; an explicit recipient decline restores ownership. The recipient must accept inline. Nothing starts automatically. Use only peers whose full fingerprint you have verified.</p>
+                  <ul id="peer-list" class="peer-list" aria-label="Trusted peers"></ul>
+                  <p id="peer-transfer-warning" class="warning-copy">Send snapshot shares world files, including configuration and player data, without granting ownership. Hand off transfers hosting authority to the named, pinned peer: this PC is fenced before transfer and remains fenced if the acknowledgment is lost. Retry the same handoff. Only a confirmed decline with no earlier uncertain delivery restores ownership. The recipient must accept inline. Nothing starts automatically. Use only peers whose full fingerprint you have verified.</p>
                   <details id="add-peer-details" class="add-peer-details well"><summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Trust a peer</span><span aria-hidden="true" class="summary-plus">＋</span></summary><form id="peer-form" class="peer-form" novalidate>
                     <label for="peer-name">Peer name</label><input id="peer-name" type="text" placeholder="A name you recognize" maxlength="80" autocomplete="off" disabled>
                     <label for="peer-fingerprint">Verified fingerprint</label><textarea id="peer-fingerprint" class="mono" rows="2" placeholder="64 lowercase hexadecimal characters" spellcheck="false" autocomplete="off" disabled aria-describedby="peer-trust-help"></textarea>
@@ -1061,7 +1062,7 @@
           </form>
           <!-- Advanced: direct PC-to-PC transfers (#advanced-peers) are moved in here by dashboard.js. -->
           <div id="settings-advanced" class="category" role="tabpanel" aria-labelledby="settings-cat-advanced" hidden>
-            <p class="field-help settings-advanced-lead" data-hint="For moving worlds between your own PCs by hand. Hosting groups and friends never need anything here.">For moving a world between your own PCs by hand.</p>
+            <p class="field-help settings-advanced-lead" data-hint="The direct listener only works on this computer.">Sharing with another PC? Use a hosting group.</p>
           </div>
           <div id="settings-storage" class="category" role="tabpanel" aria-labelledby="settings-cat-storage" hidden>
             <div id="settings-storage-card" class="card settings-card">
@@ -1281,9 +1282,9 @@
           <div id="setup-address-card" class="setup-address-card" data-state="off" aria-live="polite">
             <div class="setup-address-orb" aria-hidden="true"><svg class="icon"><use href="#i-globe"/></svg></div>
             <div class="setup-address-copy">
-              <h4 id="setup-address-title">Connect playit.gg once</h4>
-              <p id="setup-address-detail" class="setup-address-detail">Sign in or create a free playit.gg account in the window that opens, then press Approve. After that, every world gets its own public address automatically.</p>
-              <div class="setup-address-highlights" aria-label="How it works"><span>1. Sign in once</span><span>2. Approve this PC</span><span>3. Auto address per world</span></div>
+              <h4 id="setup-address-title">Connect this world to playit.gg</h4>
+              <p id="setup-address-detail" class="setup-address-detail">Sign in or create a free playit.gg account in the window that opens, then press Approve. Each new world needs its own approval.</p>
+              <div class="setup-address-highlights" aria-label="How it works"><span>1. Sign in</span><span>2. Approve this world</span><span>3. Share its address</span></div>
               <ol id="setup-address-steps" class="setup-address-steps" hidden><li data-step="download">Getting playit ready</li><li data-step="approve">Sign in and press <strong>Approve</strong></li><li data-step="done">Your address</li></ol>
               <div id="setup-address-result" class="setup-address-result" hidden><span class="subtle-label">Your world’s address</span><div class="setup-address-row"><code id="setup-address-value"></code><button id="setup-address-copy" type="button" class="button button-small">Copy</button></div><p id="setup-address-note" class="field-help">Friends add it in Minecraft → Multiplayer → Add Server. It answers whenever this world is running.</p></div>
               <div class="setup-inline-actions">
@@ -1349,7 +1350,7 @@
         </section>
         <section id="setup-ready" data-setup-panel="ready" hidden><h3 id="setup-ready-title">You’re all set</h3><ul id="setup-ready-list" class="setup-summary"></ul><div id="setup-extras" class="overview-extras" role="group" aria-label="Optional features"></div>
           <div id="setup-launcher" hidden><strong>Play with your client mods?</strong><button id="setup-add-to-launcher" type="button" class="button button-small" aria-haspopup="dialog">Choose launcher…</button></div>
-          <div class="setup-howto"><h4>How to play</h4><ol id="setup-howto-rust" hidden><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Rust and press <strong>F1</strong> for its console.</li><li>Type <code id="setup-howto-rust-connect">client.connect 127.0.0.1:28015</code> on this PC. Friends use the join command from the server’s Overview.</li></ol><ol id="setup-howto-minecraft"><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Minecraft Java Edition → <strong>Multiplayer</strong> → <strong>Add Server</strong>.</li><li>Use the address <code>localhost</code> on this PC. Friends use the addresses shown under your server.</li></ol></div><p id="setup-ready-copy" class="field-help">You can reopen this guide any time from the sidebar.</p></section>
+          <div class="setup-howto"><h4>How to play</h4><ol id="setup-howto-rust" hidden><li>Close this guide and press <strong>Start server</strong>.</li><li>Open Rust and press <strong>F1</strong> for its console.</li><li>Type <code id="setup-howto-rust-connect">client.connect 127.0.0.1:28015</code> on this PC. Friends use the join command from the server’s Overview.</li></ol><ol id="setup-howto-minecraft"><li id="setup-howto-minecraft-start">Close this guide and press <strong>Start server</strong>.</li><li>Open Minecraft Java Edition → <strong>Multiplayer</strong> → <strong>Add Server</strong>.</li><li>On this PC, use <code id="setup-howto-minecraft-connect">localhost</code>. For friends, see Sharing → Addresses.</li></ol></div><p id="setup-ready-copy" class="field-help">You can reopen this guide any time from the sidebar.</p></section>
       </div>
       <footer class="setup-footer"><button id="setup-back" type="button" class="button">Back</button><p id="setup-status" class="setup-status" role="status" aria-live="polite"></p><button id="setup-later" type="button" class="text-button">Set up later</button><button id="setup-unskip" type="button" class="text-button" hidden>Undo skip</button><button id="setup-skip" type="button" class="button" hidden>Skip</button><button id="setup-next" type="button" class="button button-primary">Next</button></footer>
     </div>
@@ -1503,14 +1504,23 @@
       <div class="page-actions"><button id="launcher-again" type="button" class="button">Pick another</button><button id="launcher-finish" type="button" class="button button-primary">Done</button></div>
     </div>
   </dialog>
+  <dialog id="rust-wipe-confirm" class="sheet account-dialog" aria-labelledby="rust-wipe-title" aria-describedby="rust-wipe-description">
+    <div class="sheet-head"><div><h2 id="rust-wipe-title">Confirm Rust wipe</h2></div></div>
+    <p id="rust-wipe-description"></p>
+    <form method="dialog" class="location-dialog-footer">
+      <button type="submit" class="button" value="cancel" autofocus>Cancel</button>
+      <button type="submit" class="button button-danger-solid" value="wipe">Back up and wipe</button>
+    </form>
+  </dialog>
   <dialog id="reset-world-dialog" class="sheet account-dialog reset-world-dialog" aria-labelledby="reset-world-title">
     <div class="sheet-head"><div><h2 id="reset-world-title">Reset world</h2></div><button id="reset-world-close" type="button" class="icon-button" aria-label="Close Reset world" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
-    <p class="field-help">Always saves a backup first, then replaces the world map. Settings, mods, ops, bans and whitelist stay.</p>
+    <p class="field-help" id="reset-world-description"></p>
+    <p class="field-help" id="reset-world-folders" hidden></p>
     <fieldset class="reset-world-seeds">
       <legend>New world seed</legend>
       <label class="reset-world-option" for="reset-world-seed-random"><input id="reset-world-seed-random" type="radio" name="reset-world-seed-mode" value="random" checked><span><strong>New random seed</strong><small>Generates a brand-new map.</small></span></label>
       <label class="reset-world-option" for="reset-world-seed-same"><input id="reset-world-seed-same" type="radio" name="reset-world-seed-mode" value="same"><span><strong>Same seed</strong><small>Rebuilds the same terrain fresh.</small></span></label>
-      <label class="reset-world-option" for="reset-world-seed-custom"><input id="reset-world-seed-custom" type="radio" name="reset-world-seed-mode" value="custom"><span><strong>My own seed</strong><small>Type any seed number or text.</small></span></label>
+      <label class="reset-world-option" for="reset-world-seed-custom"><input id="reset-world-seed-custom" type="radio" name="reset-world-seed-mode" value="custom"><span><strong>My own seed</strong><small id="reset-world-seed-hint">Type any seed number or text.</small></span></label>
     </fieldset>
     <div id="reset-world-custom-wrap" class="reset-world-custom-wrap" hidden>
       <label for="reset-world-custom-seed">Seed</label>

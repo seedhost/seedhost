@@ -13,9 +13,15 @@ async function fixture(t,jars=['server.jar']) {
  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});return{app,root,java};
 }
 test('simple profile preserves existing Java arguments and timeouts while replacing heap flags',async t=>{
- const {app,java}=await fixture(t);await app.saveProfile({executable:java,args:['-Xms1G','-Xmx2G','-Dthing=unchanged','@unix_args.txt','nogui'],startTimeoutSeconds:120,stopTimeoutSeconds:60});
+ const {app,java}=await fixture(t);
+ const file=path.join((await app.getState()).server.serverDir,'unix_args.txt');
+ await writeFile(file,'-Dlabel=fixture\n');
+ await app.saveProfile({executable:java,args:['-Xms1G','-Xmx2G','-Dthing=unchanged','@unix_args.txt','nogui'],startTimeoutSeconds:120,stopTimeoutSeconds:60});
  await app.configureSimpleProfile({javaExecutable:java,memoryMiB:2048});const p=(await app.getState()).server.profile;
  assert.deepEqual(p.args,['-Xms512M','-Xmx2048M','-Dthing=unchanged','@unix_args.txt','nogui']);assert.equal(p.startTimeoutSeconds,120);assert.equal(p.stopTimeoutSeconds,60);
+ await rm(file);
+ await assert.rejects(app.configureSimpleProfile({javaExecutable:java,memoryMiB:4096}),/argument file.*missing/i);
+ assert.deepEqual((await app.getState()).server.profile,p);
 });
 test('simple profile refuses unknown/multiple JAR layouts and launcher scripts',async t=>{
  for(const jars of [['unknown.jar'],['server.jar','other.jar']]){const{app,java}=await fixture(t,jars);await assert.rejects(app.configureSimpleProfile({javaExecutable:java,memoryMiB:1024}),/advanced/i);assert.equal((await app.getState()).server.profile.executable,'');}

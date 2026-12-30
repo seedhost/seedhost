@@ -95,10 +95,11 @@
       const categories = chosen();
       phase = 'freeing'; render();
       let answer = null;
-      const ok = await hooks.runAction('freeUpSpace', { scope, categories }, value => { answer = value; });
+      const ok = await hooks.runAction('freeUpSpace', { scope, categories, ...(scan?.review ? { review:scan.review } : {}) }, value => { answer = value; });
       if (!ok || !answer) { phase = 'preview'; render(); return; }
       const freed = Number(answer.freedBytes) || 0;
-      result.textContent = freed ? `Freed ${size(freed)}.` : 'Nothing was freed. Files may be in use.';
+      result.textContent = answer.changed ? 'Files changed. Review space again.'
+        : freed ? `Freed ${size(freed)}.` : 'Nothing was freed. Files may be in use.';
       result.classList.toggle('is-success', freed > 0);
       phase = 'done'; render();
       if (freed) window.seedToast?.(`Freed ${size(freed)}`, 'success', 3000);

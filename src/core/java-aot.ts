@@ -2,18 +2,20 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { probeJava, type JavaRuntime } from './server-setup.js';
+import { configuredLauncherGame } from './server-zip.js';
 
-const javaProbeCache = new Map<string, { sig: string; runtime: JavaRuntime | null }>();
+const javaProbeCache = new Map<string, { sig: string; runtime: JavaRuntime }>();
 
 async function cachedProbeJava(executable: string): Promise<JavaRuntime | null> {
   try {
     const st = await stat(executable, { bigint: true });
     if (!st.isFile()) return null;
-    const sig = `${st.size}:${st.mtimeNs}`;
+    const sig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
     const key = process.platform === 'win32' ? executable.toLowerCase() : executable;
     const existing = javaProbeCache.get(key);
     if (existing && existing.sig === sig) return existing.runtime;
     const runtime = await probeJava(executable).catch(() => null);
+    if (!runtime) return null; // A busy executable can be probed again next launch.
     if (javaProbeCache.size > 32) javaProbeCache.clear();
     javaProbeCache.set(key, { sig, runtime });
     return runtime;
@@ -29,18 +31,25 @@ function hasExistingAotOrCdsFlags(args: readonly string[]): boolean {
   );
 }
 
-async function listTree(root: string, limit: number): Promise<string[]> {
+async function optionalDirectory(dir: string) {
+  try { return (await readdir(dir)).sort(); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function listTree(root: string, limit: number, changed: (time: bigint) => void): Promise<string[]> {
   const out: string[] = [];
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    let names: string[];
-    try { names = (await readdir(dir)).sort(); } catch { return; }
+    const names = prefix ? (await readdir(dir)).sort() : await optionalDirectory(dir);
     for (const name of names) {
-      if (out.length >= limit) return;
+      if (out.length >= limit) throw new Error('Incomplete library inventory');
       const full = path.join(dir, name);
-      const st = await lstat(full, { bigint: true }).catch(() => null);
-      if (!st || st.isSymbolicLink()) continue;
+      const st = await lstat(full, { bigint: true });
+      if (st.isSymbolicLink()) throw new Error('Unknown linked library');
       if (st.isDirectory()) await walk(full, `${prefix}${name}/`);
-      else if (st.isFile()) out.push(`${prefix}${name}:${st.size}:${st.mtimeNs}`);
+      else if (st.isFile()) { changed(st.ctimeNs); out.push(`${prefix}${name}:${st.size}:${st.mtimeNs}`); }
     }
   };
   await walk(root, '');
@@ -52,7 +61,11 @@ async function fingerprintServerInputs(
   serverDir: string,
   jarArg: string,
   args: readonly string[],
-): Promise<string> {
+): Promise<{ key: string; changedAt: bigint }> {
+  // Keep the v2 filenames. Restores and launcher updates can retain size and mtime;
+  // never use an existing cache older than any file's last metadata change.
+  let changedAt = 0n;
+  const changed = (time: bigint) => { if (time > changedAt) changedAt = time; };
   const hash = createHash('sha256');
   hash.update(JSON.stringify({
     v: 2,
@@ -67,21 +80,29 @@ async function fingerprintServerInputs(
   }));
   const jarPath = path.isAbsolute(jarArg) ? jarArg : path.join(serverDir, jarArg);
   const jarStat = await stat(jarPath, { bigint: true });
+  changed(jarStat.ctimeNs);
+  changed((await stat(runtime.executable, { bigint: true })).ctimeNs);
+  const split = /^(fabric|quilt)-server-launch(?:er)?\.jar$/i.exec(path.basename(jarPath));
+  if (split) {
+    const game = await configuredLauncherGame(serverDir, split[1]!.toLowerCase() === 'fabric' ? 'fabric' : 'quilt');
+    if (game) changed(game.changedAt);
+    const target = await lstat(game?.target ?? path.join(serverDir, 'server.jar'), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (!game && error.code === 'ENOENT') return null; // Older self-contained launcher.
+      throw error;
+    });
+    if (target) changed(target.ctimeNs);
+  }
   hash.update(`|jar:${jarStat.size}:${jarStat.mtimeNs}`);
   // The launcher's libraries (Fabric Loader, Mixin, ASM, and the bundled game libraries): a loader update must
   // never reuse a cache made for the previous loader.
-  for (const entry of await listTree(path.join(serverDir, 'libraries'), 4096)) hash.update(`|lib:${entry}`);
+  for (const entry of await listTree(path.join(serverDir, 'libraries'), 4096, changed)) hash.update(`|lib:${entry}`);
   const modsDir = path.join(serverDir, 'mods');
-  try {
-    const names = (await readdir(modsDir)).sort();
-    for (const name of names) {
-      const entryStat = await lstat(path.join(modsDir, name), { bigint: true }).catch(() => null);
-      if (entryStat?.isFile()) hash.update(`|mod:${name}:${entryStat.size}:${entryStat.mtimeNs}`);
-    }
-  } catch {
-    // Vanilla servers have no mods directory.
+  for (const name of await optionalDirectory(modsDir)) {
+    const entryStat = await lstat(path.join(modsDir, name), { bigint: true });
+    if (entryStat.isSymbolicLink()) throw new Error('Unknown linked mod');
+    if (entryStat.isFile()) { changed(entryStat.ctimeNs); hash.update(`|mod:${name}:${entryStat.size}:${entryStat.mtimeNs}`); }
   }
-  return hash.digest('hex');
+  return { key: hash.digest('hex'), changedAt };
 }
 
 export interface JavaAotPlan {
@@ -114,14 +135,14 @@ export async function resolveJavaAotArgs(options: {
     const runtime = await cachedProbeJava(options.executable);
     if (!runtime || runtime.major < 25) return { mode: 'none', args: baseArgs };
 
-    const key = await fingerprintServerInputs(runtime, options.serverDir, jarArg, baseArgs);
+    const { key, changedAt } = await fingerprintServerInputs(runtime, options.serverDir, jarArg, baseArgs);
     const filename = `mc-${key.slice(0, 24)}.aot`;
     const aotPath = path.join(options.cacheRoot, filename);
-    const existing = await lstat(aotPath).catch(() => null);
+    const existing = await lstat(aotPath, { bigint: true }).catch(() => null);
     const prefix = baseArgs.slice(0, jarIndex);
     const suffix = baseArgs.slice(jarIndex);
 
-    if (existing && existing.isFile() && !existing.isSymbolicLink() && existing.size > 0) {
+    if (existing?.isFile() && existing.size > 0 && existing.mtimeNs >= changedAt) {
       return {
         mode: 'use',
         aotPath,

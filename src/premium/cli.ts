@@ -123,7 +123,10 @@ if (liveBilling && (!backupStore || !backupKey)) throw new Error('Live Stripe re
 if (values['restore-data-backup']) {
   if (!backupStore || !backupKey) throw new Error('Restoring needs the backup storage (S3_* or SEEDHOST_BACKUP_DIR) and the key it was made with.');
   const restored = await restoreDataBackup({ root: path.resolve(dataRoot), store: backupStore, key: backupKey });
-  console.log(`Restored ${restored.files} files from ${restored.key}${restored.createdAt ? ` (made ${new Date(restored.createdAt).toISOString()})` : ''}. Start the service normally now.`);
+  console.log(`Restored ${restored.files} files from ${restored.key}${restored.createdAt ? ` (made ${new Date(restored.createdAt).toISOString()})` : ''}. These are service records, not a complete copy of the worlds.`);
+  console.log(s3
+    ? 'Before serving players, reconnect the matching object store and verify the world files for this restore point.'
+    : 'Before starting the service, restore objects/ from the matching storage backup. Verify the world files before serving players.');
   process.exit(0);
 }
 

@@ -25,6 +25,9 @@ function clampMspt(value: number): number {
 /** The commands SeedHost sends to ask a server for its tick speed, by loader family. */
 export const TICK_PROBE_COMMANDS = Object.freeze({ vanilla: 'tick query', plugins: 'tps', forge: 'forge tps', neoforge: 'neoforge tps' });
 
+// A player quoting a diagnostic is neither a measurement nor a reply to hide from Console.
+const PLAYER_CHAT = /<[^<>\r\n]{1,64}>\s/;
+
 const PROBE_REPLIES = [
   /^The game is (?:running|frozen|stepping|sprinting)\b/i,
   /^Target tick rate:/i,
@@ -46,7 +49,7 @@ export function isTickProbeLine(line: string): boolean {
   const clean = line.replace(/\u001b\[[0-9;]*m/g, '').replace(/§[0-9a-fk-or]/gi, '');
   // Drop "[12:00:00] [Server thread/INFO] [logger]:" style prefixes; a chat line ("<Steve> ...") keeps its text.
   const message = clean.replace(/^\s*(?:\[[^\]]*\]\s*)+:?\s*/, '').replace(/^System chat: /, '').trim(); // Minecraft 26 adds that.
-  return PROBE_REPLIES.some((pattern) => pattern.test(message));
+  return !PLAYER_CHAT.test(message) && PROBE_REPLIES.some((pattern) => pattern.test(message));
 }
 
 /**
@@ -74,6 +77,8 @@ export class TickHealthTracker {
     if (!line) return;
     // Strip Minecraft color codes (§a, etc.) and ANSI escapes.
     const clean = line.replace(/\[[0-9;]*m/g, '').replace(/§[0-9a-fk-or]/gi, '');
+
+    if (PLAYER_CHAT.test(clean)) return;
 
     // Standard Vanilla / Fabric / Paper overload warning.
     const overload = /Can't keep up!.*Running\s+(\d+)ms\s+or\s+(\d+)\s+ticks\s+behind/i.exec(clean);

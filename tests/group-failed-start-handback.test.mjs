@@ -256,11 +256,14 @@ test('a holder that is online but never hands back (older app) gets a plain-Engl
 test('the always-on PC never releases a world that was being hosted, and any member may recover it after ten quiet minutes', async (t) => {
   const f = await fixture(t, { relayOptions: { idleReleaseMs: 1000 } });
   await f.member.claimFromRelay();
+  // Model a departed member before inspecting the ledger. An open app can
+  // legitimately park an unused claim while a slow disk read is in flight.
+  await f.member.close();
   const held = await f.relay.custody();
+  assert.equal(held.owner, f.memberIdentity.fingerprint);
   const ledger = JSON.parse(await readFile(path.join(f.root, 'member', 'state.json'), 'utf8')).servers[0].ledgerFile;
   const lineage = (await new OwnershipLedger(ledger, f.memberIdentity.fingerprint).status()).lineage;
   const revision = { generation: held.generation, snapshotId: held.snapshotId, lineage, reservation: randomUUID() };
-  await f.member.close();
   await relayHostState(f.memberIdentity, f.peer, 'host-start', revision);
   const session = await openRelayHostSession(f.memberIdentity, f.peer, revision);
   session.close();

@@ -2,6 +2,7 @@ import { open } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { effectiveServerPort } from './server-properties.js';
+import { MAX_SERVER_TEXT_BYTES } from './server-files.js';
 
 type Interfaces = Record<string, Array<{ address: string; family: string | number; internal: boolean }> | undefined>;
 
@@ -67,7 +68,20 @@ export async function readServerPort(serverDir: string): Promise<number> {
   try {
     const handle = await open(path.join(serverDir, 'server.properties'), 'r');
     let text: string;
-    try { const buffer = Buffer.alloc(65536); const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0); text = buffer.subarray(0, bytesRead).toString('utf8'); }
+    try {
+      // Read the entire supported settings file, not a 64 KiB prefix that can end halfway through
+      // a port or miss a later override. Keep the status poll bounded even for oversized imports.
+      const { size } = await handle.stat();
+      const buffer = Buffer.allocUnsafe(Math.min(size, MAX_SERVER_TEXT_BYTES));
+      let offset = 0;
+      while (offset < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+        if (!bytesRead) return 25565;
+        offset += bytesRead;
+      }
+      text = buffer.toString('utf8');
+      if (size > buffer.length) text = text.slice(0, Math.max(0, text.lastIndexOf('\n') + 1, text.lastIndexOf('\r') + 1));
+    }
     finally { await handle.close(); }
     // Same Java-compatible reader as launch preflight: a guard must never be given a port the JVM will not bind.
     return effectiveServerPort(text);

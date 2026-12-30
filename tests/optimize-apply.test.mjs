@@ -84,7 +84,7 @@ async function catalogModrinth(t, root, extra = []) {
     if (mod.slug === 'sodium') versions.push(await make('sodium10', '1.0.0', '2026-11-01T00:00:00Z'));
     projects.push({ id: mod.projectId, slug: mod.slug, title: mod.title, client_side: 'required', server_side: 'unsupported', versions });
   }
-  projects.push({ id: SHADER_PACK.projectId, slug: 'shader', title: 'Shader', versions: [{ id: 'shader10', number: '1', loaders: ['iris'], filename: 'MakeUp.zip', bytes: await jarBytes(root, { 'shaders/shaders.properties': 'profile.low=SHADOW_CASTING' }) }] });
+  projects.push({ id: SHADER_PACK.projectId, slug: 'shader', title: 'Shader', versions: [{ id: 'shader10', number: '1', loaders: ['iris'], filename: 'photon_v1.4.zip', bytes: await jarBytes(root, { 'shaders/shaders.properties': 'profile.low=SHADOW_CASTING' }) }] });
   return fakeModrinth(t, projects);
 }
 
@@ -236,6 +236,30 @@ test('Undo keeps a setting changed by hand after optimizing, and still reverts t
   assert.doesNotMatch(props, /sync-chunk-writes=false/);
 });
 
+for (const kind of ['vanilla', 'fabric']) test(`Undo after optimizing ${kind} preserves player changes during downloads`, async t => {
+  const {app,id,serverDir}=await world(t,{kind});
+  const dir=await serverDir();
+  const options={switchToFabric:kind==='vanilla'};
+  const plan=await app.previewOptimize(id,options);
+  const client=kind==='vanilla'?app.options.serverSetup:app;
+  const method=kind==='vanilla'?'prepare':'guardModChange';
+  const call=client[method].bind(client);
+  let hit=false;
+  t.mock.method(client,method,async(...args)=>{
+    if(!hit) {
+      hit=true;
+      await writeFile(path.join(dir,'play-notes.txt'),'keep my notes');
+    }
+    return call(...args);
+  });
+  const result=await app.optimizeServer(id,{...options,signature:plan.signature});
+  assert.ok(hit);assert.equal(result.testStart.ok,true);
+  await app.undoOptimize(id);
+  assert.equal(await readFile(path.join(dir,'play-notes.txt'),'utf8'),'keep my notes');
+  assert.equal(await readFile(path.join(dir,'world','level.dat'),'utf8'),'the world');
+  assert.equal(await readFile(path.join(dir,'server.properties'),'utf8'),PROPS);
+});
+
 test('Vanilla: offers Fabric; switching keeps the world, adds the mods, and Undo restores Vanilla byte for byte', async t => {
   const { app, id, profile, serverDir } = await world(t, { kind: 'vanilla' });
   const before = await tree(await serverDir());
@@ -350,9 +374,9 @@ test('Iris avoids breaking Distant Horizons and selects its exact Sodium depende
   assert.ok(client.includes('moreculling-1.1.0.jar'), 'More Culling must support the Sodium version Iris pins');
   assert.ok(!(await readdir(path.join(dir, 'mods'))).some(x => /sodium|iris|culling|alternate-current/.test(x)));
   const file = rel => readFile(path.join(dir, 'seedhost-client-files', rel), 'utf8');
-  assert.match(await file('config/iris.properties'), /shaderPack=MakeUp.zip/);
+  assert.match(await file('config/iris.properties'), /shaderPack=photon_v1.4.zip/);
   assert.match(await file('config/iris.properties'), /enableShaders=true/, 'the shader is on, with Far terrain too');
-  assert.match(await file('shaderpacks/MakeUp.zip.txt'), /V_CLOUDS=0/);
+  assert.match(await file('shaderpacks/photon_v1.4.zip.txt'), /ENTITY_SHADOWS=false/);
   await app.undoOptimize(id); assert.deepEqual(await tree(await serverDir()), before);
 });
 
@@ -422,4 +446,25 @@ test('re-optimizing keeps the first undo point and does not delete similarly nam
   await app.undoOptimize(id);
   assert.equal(await readFile(path.join(await serverDir(), '.seedhost-optimize-earlier', 'keep.txt'), 'utf8'), 'mine');
   assert.deepEqual(await tree(await serverDir()), original);
+});
+
+test('Optimize selects Photon with low-cost shadows and lighting',()=>{
+  assert.equal(SHADER_PACK.projectId,'lLqFfGNs');assert.equal(SHADER_PACK.settings.VL,'false');
+  assert.equal(SHADER_PACK.settings.shadowMapResolution,'1024');assert.equal(SHADER_PACK.settings.ENTITY_SHADOWS,'false');
+});
+
+test('only unedited MakeUp files from the prior optimizer migrate to Photon',async t=>{
+  const root=await mkdtemp(path.join(process.env.TMPDIR,'migrate-')); t.after(()=>rm(root,{recursive:true,force:true}));
+  const {createHash}=await import('node:crypto'),{legacyShader,replaceLegacyShader}=await import('../dist/src/core/optimize-service.js');
+  const files=[],put=async(name,text)=>{const file=path.join(root,name);await mkdir(path.dirname(file),{recursive:true});await writeFile(file,text);};
+  const zip='shaderpacks/MakeUp-UltraFast-9.6c.zip';
+  for(const [name,text] of [[zip,'old'],[zip+'.txt','old preset'],['config/iris.properties','shaderPack=MakeUp-UltraFast-9.6c.zip\nenableShaders=true\n']]){
+    const rel='seedhost-client-files/'+name;await put(rel,text);files.push({path:rel,existed:false,afterHash:createHash('sha256').update(text).digest('hex')});
+  }
+  await put('.seedhost-optimize/undo.json',JSON.stringify({version:1,files}));await put('incoming','new');
+  assert.ok(await legacyShader(root,'iris'));
+  await put('seedhost-client-files/'+zip+'.txt','edited');assert.equal(await legacyShader(root,'iris'),null);
+  await put('seedhost-client-files/'+zip+'.txt','old preset');
+  await replaceLegacyShader(root,'iris',path.join(root,'incoming'),'photon.zip',[{name:'config/iris.properties',text:'shaderPack=photon.zip'}]);
+  assert.deepEqual(await readdir(path.join(root,'seedhost-client-files/shaderpacks')),['photon.zip']);
 });

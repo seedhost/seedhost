@@ -2,11 +2,29 @@ import { EventEmitter } from 'node:events';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
-import { isJvmHousekeepingLine } from './crash-reports.js';
+import { StringDecoder } from 'node:string_decoder';
+import { isJvmHousekeepingLine, isPlayerChatLine } from './crash-reports.js';
 import { sanitizeRustLogLine } from './rust-config.js';
 import { RustWebRconClient, type RustRconSocketLike } from './rust-rcon.js';
 
 const MAX_LINE_BYTES = 32 * 1024;
+// Recognise the logger once, at the start. Text inside chat may itself contain a complete log line.
+// Vanilla, Forge's extra category, Paper's terminal and old java.util.logging all use different headers.
+const SERVER_HEADERS = [
+  /^(?:\[\d\d:\d\d:\d\d\]\s*)?\[(?:Server thread|IO-Worker-\d+)\/(INFO|WARN|ERROR|FATAL)\](?:\s*\[[^\]]+\])?:\s*/,
+  /^\[\d\d:\d\d:\d\d (INFO|WARN|ERROR)\](?:\s*\[[^\]]+\])?:\s*/,
+  /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(INFO|WARNING|SEVERE)\]\s*/,
+];
+function minecraftMessage(line: string): { text: string; warning: boolean } | null {
+  const plain = line.replace(/\x1b\[[\d;]*m/g, '').trimStart();
+  for (const format of SERVER_HEADERS) {
+    const header = format.exec(plain);
+    if (header) return { text: plain.slice(header[0].length), warning: header[1] !== 'INFO' };
+  }
+  // Preserve imported wrappers' existing literal matching when the logger isn't recognised.
+  return null;
+}
+
 /** Minecraft 1.6 and older write their whole log, "Done" included, to stderr in this format. */
 const LEGACY_STDERR_READY = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[INFO\] Done \(/;
 
@@ -24,7 +42,13 @@ function attachBoundedLineReader(stream: Readable, onLine: (line: string) => voi
       chunks.length = 0;
       return;
     }
-    const line = (chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, bufferedBytes)).toString('utf8');
+    const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, bufferedBytes);
+    // At the cap discard a partial final character rather than inventing a replacement symbol.
+    let line = bufferedBytes === MAX_LINE_BYTES ? new StringDecoder('utf8').write(bytes) : bytes.toString('utf8');
+    // Invalid bytes can expand to three-byte replacement symbols when re-encoded for the renderer.
+    if (bufferedBytes * 3 > MAX_LINE_BYTES && Buffer.byteLength(line) > MAX_LINE_BYTES) {
+      line = new StringDecoder('utf8').write(Buffer.from(line).subarray(0, MAX_LINE_BYTES));
+    }
     chunks.length = 0;
     bufferedBytes = 0;
     onLine(line);
@@ -155,6 +179,7 @@ interface LaunchContext {
   child?: ChildProcessWithoutNullStreams;
   closed: Promise<void>;
   stopSent?: boolean;
+  stopWait?: Promise<void>;
   /** Rust confirmed its final save after our quit ("Saving complete" then "Server Shutting Down (quit)"). */
   rustQuitSaved?: boolean;
   rustSaveSeen?: boolean;
@@ -207,7 +232,11 @@ export class ServerProcess extends EventEmitter {
     if (profile.readyPattern !== undefined && (typeof profile.readyPattern !== 'string' || profile.readyPattern.length === 0)) {
       throw new Error('readyPattern must be a nonempty literal string');
     }
-    this.profile = { ...profile, args: [...profile.args] };
+    if (profile.readyPatterns !== undefined && (!Array.isArray(profile.readyPatterns)
+      || profile.readyPatterns.some(value => typeof value !== 'string' || value.length === 0))) {
+      throw new Error('readyPatterns must contain nonempty literal strings');
+    }
+    this.profile = { ...profile, args: [...profile.args], readyPatterns: profile.readyPatterns?.slice() };
   }
 
   get state(): ServerProcessState {
@@ -271,7 +300,14 @@ export class ServerProcess extends EventEmitter {
     const launch = this.launch;
     const child = launch?.child;
     if (!launch || !child) return;
+    if (launch.stopWait) return launch.stopWait;
     this.setState('stopping', launch);
+    // A duplicate Minecraft Stop joins the original deadline and outcome, not a new grace period.
+    if (this.profile.rustRcon) return this.stopLaunch(launch, child);
+    return launch.stopWait ??= this.stopLaunch(launch, child);
+  }
+
+  private async stopLaunch(launch: LaunchContext, child: ChildProcessWithoutNullStreams): Promise<void> {
     if (!launch.stopSent && !launch.forceRequested) {
       launch.stopSent = true;
       if (this.profile.rustRcon) {
@@ -388,13 +424,14 @@ export class ServerProcess extends EventEmitter {
         if (ready) return;
         // The JVM's own AOT/CDS housekeeping (hundreds of lines at exit after a failed start) must not push the
         // server's real error out of the few lines kept for the failure message.
-        if (isJvmHousekeepingLine(line)) return;
+        if (isJvmHousekeepingLine(line) || (!this.profile.rustRcon && isPlayerChatLine(line))) return;
         const bounded = line.slice(0, 512);
         startupLines.push(bounded);
         if (startupLines.length > 16) startupLines.shift();
         if (/FAILED TO BIND TO PORT|Address already in use|EADDRINUSE/i.test(line)) bindReason = bounded;
       };
       const rconPassword = this.profile.rustRcon?.password;
+      const defaultMinecraftMarker = !this.profile.rustRcon && !this.profile.readyPattern && !this.profile.readyPatterns?.length;
       const readyMatchers = this.profile.readyPatterns?.length
         ? this.profile.readyPatterns
         : [this.profile.readyPattern ?? 'Done ('];
@@ -406,14 +443,18 @@ export class ServerProcess extends EventEmitter {
           if (/^Saving complete\s*$/.test(line.trim())) launch.rustSaveSeen = true;
           if (launch.rustSaveSeen && /\[Raknet\] Server Shutting Down \(quit\)/.test(line)) launch.rustQuitSaved = true;
         }
-        if (launch.stopSent && !this.profile.rustRcon) {
-          const message = line.replace(/^(?:(?:\[\d\d:\d\d:\d\d\] )?\[Server thread\/INFO\]|\[\d\d:\d\d:\d\d INFO\]):\s*/, '');
+        if (launch.stopSent && !this.profile.rustRcon && !isPlayerChatLine(line)) {
+          const body = minecraftMessage(line);
+          const message = body?.text ?? line;
           if (/^(?:Saving (?:players|worlds|chunks for level)|ThreadedAnvilChunkStorage .*All chunks are saved|All dimensions are saved)/i.test(message)) launch.lastSaveProgress = Date.now();
           if (/^Stopping (?:the )?server\b/i.test(message)) launch.stopAcknowledged = true;
-        }
-        // Minecraft may log a failed shutdown but still exit with status zero.
-        if (launch.stopSent && /(?:^|:\s*)Exception stopping the server[.!]?\s*$/.test(line)) {
-          launch.shutdownError = 'Minecraft reported “Exception stopping the server”';
+          // Minecraft may log a failed shutdown but still exit with status zero.
+          if (body === null ? /(?:^|:\s*)Exception stopping the server[.!]?\s*$/.test(line)
+            : /^Exception stopping the server[.!]?\s*$/.test(message)) {
+            launch.shutdownError = 'Minecraft reported “Exception stopping the server”';
+          } else if (body?.warning && /^Failed to save (?:player data for |(?:data for )?chunk \[?-?\d+,\s*-?\d+)/i.test(message)) {
+            launch.shutdownError ??= 'Minecraft couldn’t save player or chunk data during shutdown';
+          }
         }
         this.emit('line', line);
       };
@@ -446,7 +487,7 @@ export class ServerProcess extends EventEmitter {
           this.setState('failed', launch);
         }
         const detail = bindReason
-          ? `Configured Minecraft port is unavailable: ${bindReason}. Stop the conflicting process or change the server/gateway port, then retry.`
+          ? `Configured Minecraft port is unavailable. Stop the conflicting process or change the server/gateway port, then retry. Startup log:\n${bindReason}`
           : startupLines.length ? `Startup log:\n${startupLines.join('\n')}` : '';
         reject(detail ? new Error(`${startupError.message}. ${detail}`, { cause: startupError }) : startupError);
         resolveClosed();
@@ -512,19 +553,28 @@ export class ServerProcess extends EventEmitter {
       // listener can deliver stop/force-stop to the real child instead of racing an empty context.
       this.setState('starting', launch);
       readinessTimer = setTimeout(() => {
+        // A cancelled launch can already be saving. Stop owns its deadline now; never auto-kill it.
+        if (launch.stopSent && !this.profile.rustRcon) {
+          reject(new Error('Startup cancelled while stopping. Wait for the server to finish saving.'));
+          return;
+        }
         failStartup(new Error(`Server stdout readiness timed out after ${this.profile.startTimeoutMs ?? 60_000} ms`), true);
       }, this.profile.startTimeoutMs ?? 60_000);
       attachBoundedLineReader(child.stdout, (line: string) => {
         if (this.launch !== launch) return;
         captureLine(line);
-        if (readyMatchers.some((pattern) => line.includes(pattern))) {
-          markReady();
+        if (ready) return;
+        if (!defaultMinecraftMarker) {
+          if (readyMatchers.some(pattern => line.includes(pattern))) markReady();
+        } else if (line.includes('Done (') && !isPlayerChatLine(line)) {
+          const message = minecraftMessage(line);
+          if (!message || message.text.startsWith('Done (')) markReady();
         }
       });
       attachBoundedLineReader(child.stderr, (line: string) => {
         if (this.launch !== launch) return;
         captureLine(line);
-        if (LEGACY_STDERR_READY.test(line)) markReady();
+        if (defaultMinecraftMarker && LEGACY_STDERR_READY.test(line)) markReady();
       });
       if (this.profile.rustRcon) {
         const rconCfg = this.profile.rustRcon;

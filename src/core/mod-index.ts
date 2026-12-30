@@ -1,7 +1,8 @@
 import { constants, createReadStream } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, open, rename, rm } from 'node:fs/promises';
+import { lstat, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { ModWrites } from './mod-writes.js';
 import { isModKind, isModName, listMods, modsDirectory, type ModEntry, type ModKind } from './mods.js';
 import { detectModTarget, isGameVersion, isModLoader, isProjectKey, type ModLoader, type ModrinthClient, type ModTarget } from './modrinth.js';
 
@@ -59,21 +60,44 @@ export async function readModIndex(serverDir: string): Promise<ModIndex> {
 }
 
 /** An atomic, flushed index inside the server: snapshots and handoffs carry it without local profile changes. */
-export async function writeModIndex(serverDir: string, index: ModIndex): Promise<void> {
+export async function writeModIndex(serverDir: string, index: ModIndex, beforePublish?: () => Promise<void>): Promise<void> {
   validateIndex(index);
   const text = JSON.stringify(index);
   if (Buffer.byteLength(text) > LIMIT) throw new Error('Server mod index is too large');
   const file = path.join(serverDir, MOD_INDEX_FILE);
-  try {
-    const stat = await lstat(file);
+  const stamp = async () => {
+    const stat = await lstat(file, { bigint: true }).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!stat) return null;
     if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Server mod index must be an ordinary file');
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    return fileStamp(stat);
+  };
+  const original = await stamp();
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, 'wx', 0o644);
-    try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); }
-    await rename(temporary, file);
-  } finally { await rm(temporary, { force: true }); }
+    let staged;
+    try { await handle.writeFile(text); await handle.sync(); staged = await handle.stat({ bigint: true }); } finally { await handle.close(); }
+    if (staged.size !== BigInt(Buffer.byteLength(text)) || await readFile(temporary, 'utf8') !== text) {
+      throw new Error('The saved mod list failed verification. Check disk space and try again.');
+    }
+    if (await stamp() !== original) throw new Error('The mod list changed while saving. Check Mods and try again.');
+    if (beforePublish) await beforePublish();
+    try { await rename(temporary, file); }
+    catch (error) {
+      // A lost rename acknowledgement must not roll binaries back while leaving a new mod target.
+      const published = await lstat(file, { bigint: true }).catch(() => null);
+      if (!published || staged.dev !== published.dev || staged.ino !== published.ino ||
+          await readModIndex(serverDir).then(value => JSON.stringify(value), () => null) !== text) throw error;
+    }
+    ModWrites.current.getStore()?.indexes.set(file, text);
+  } catch (error) {
+    // Once rename succeeds the staging path is gone; never turn a commit into a reported failure.
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function modTarget(serverDir: string, index?: ModIndex): Promise<ModTarget & { detected: boolean }> {
@@ -146,6 +170,7 @@ export async function adoptInstalledMods(serverDir: string, client: Pick<Modrint
     }
   }
   const mods = index.mods.filter((mod) => present.has(`${mod.kind}:${mod.name.toLowerCase()}`));
+  const retained = mods.length;
   if (unlisted.length) {
     const found = await client.versionsFromHashes(unlisted.map((mod) => mod.sha512)).catch(() => ({} as Awaited<ReturnType<ModrinthClient['versionsFromHashes']>>));
     const ids = [...new Set(Object.values(found).map((version) => version.projectId))];
@@ -155,12 +180,19 @@ export async function adoptInstalledMods(serverDir: string, client: Pick<Modrint
       if (project) mods.push({ kind: mod.kind, name: mod.name, source: { provider: 'modrinth', projectId: project.id, versionId: version.id, slug: project.slug, title: project.title, versionNumber: version.versionNumber, sha512: mod.sha512, loader: target.loader, gameVersion: target.gameVersion } });
     }
   }
-  if (mods.length !== index.mods.length || mods.some((mod, i) => mod !== index.mods[i])) await writeModIndex(serverDir, { ...index, mods });
+  if (mods.length === index.mods.length && mods.every((mod, i) => mod === index.mods[i])) return;
+  // Identification is best effort. A late response cannot claim a replacement jar, reset
+  // the loader or drop records from another operation. A later scan can retry safely.
+  for (const mod of mods.slice(retained)) if (!await sourceMatches(serverDir, mod)) return;
+  const current = await readModIndex(serverDir);
+  const now = await modTarget(serverDir, current);
+  if (JSON.stringify(current) !== JSON.stringify(index) || now.loader !== target.loader || now.gameVersion !== target.gameVersion) return;
+  await writeModIndex(serverDir, { ...index, mods });
 }
 
-export async function indexedMods(serverDir: string, kind: ModKind, index: ModIndex, cache?: ModVerificationCache, loader?: ModLoader | null): Promise<ModEntry[]> {
+export async function indexedMods(serverDir: string, kind: ModKind, index: ModIndex, cache?: ModVerificationCache, loader?: ModLoader | null, includeRevision = false): Promise<ModEntry[]> {
   const effectiveLoader = loader ?? index.target?.loader ?? null;
-  const entries = await listMods(serverDir, kind, effectiveLoader);
+  const entries = await listMods(serverDir, kind, effectiveLoader, includeRevision);
   for (const entry of entries) {
     const indexed = index.mods.find((mod) => mod.kind === kind && mod.name === entry.name);
     if (indexed && await sourceMatches(serverDir, indexed, cache, effectiveLoader)) entry.source = { ...indexed.source };

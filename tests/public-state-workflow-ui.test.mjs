@@ -61,13 +61,21 @@ test('the start path never enables the always-on gateway or any helper role on i
   const source=await mainSource(),block=slice(source,"case 'startServer':","case 'stopServer':");
   const world={id:id32('a'),serverDir:'C:/worlds/a',playerPort:25565,state:'running'};
   const helperAccess=[],publicAccess=[];
-  const helpers=new Proxy({runningGamePorts:async()=>[]},{get(target,key){helperAccess.push(String(key));return target[key];}});
-  const publicAddress=new Proxy({agentApproved:async()=>true,invalidateVerification(){},enable:async()=>{}},{get(target,key){publicAccess.push(String(key));return target[key];}});
-  const backend={getState:async()=>({server:world,servers:[world]}),startServerWithApproval:async confirm=>{await confirm({serverDir:world.serverDir});}};
+  const gatewayPorts=[];
+  const helpers=new Proxy({runningGamePorts:async()=>gatewayPorts},{get(target,key){helperAccess.push(String(key));return target[key];}});
+  const publicAddress=new Proxy({assertCanStart:async server=>assert.equal(server.playerPort,world.playerPort),agentApproved:async()=>true,invalidateVerification(){},enable:async()=>{}},{get(target,key){publicAccess.push(String(key));return target[key];}});
+  // The port check runs only on the final port, after approval and any automatic move.
+  const guardSource=slice(source,'beforeServerStart: async',', chooseServerPort:').slice('beforeServerStart: '.length);
+  const guard=await new AsyncFunction('helpers','publicAddress',`return (${guardSource});`)(helpers,publicAddress);
+  const backend={getState:async()=>({server:world,servers:[world]}),startServerWithApproval:async confirm=>{assert.equal(await confirm({serverDir:world.serverDir}),true);assert.deepEqual(helperAccess,[]);await guard(world);}};
   const run=new AsyncFunction('backend','helpers','publicAddress','readServerPort','appNotice',`const publishHolderEndpointNow=async()=>{};switch('startServer'){${block}}`);
   await run(backend,helpers,publicAddress,async()=>25565,null);
   assert.deepEqual(helperAccess,['runningGamePorts'],'only the port-collision read may touch the helper layer');
-  assert.deepEqual([...new Set(publicAccess)].sort(),['agentApproved','enable','invalidateVerification','probeNow']);
+  assert.deepEqual([...new Set(publicAccess)].sort(),['agentApproved','assertCanStart','enable','invalidateVerification','probeNow']);
+  gatewayPorts.push(world.playerPort);
+  await assert.rejects(guard(world), /reserved by .*gateway/i);
+  assert.deepEqual(helperAccess,['runningGamePorts','runningGamePorts']);
+  assert.equal(publicAccess.filter(key=>key==='assertCanStart').length,1,'collision must stop before public setup');
 });
 
 test('isolated test-loopback harnesses never initiate real provider setup on Start',async()=>{
@@ -479,4 +487,76 @@ test('home cards hold a remote endpoint unknown instead of repeating this PC’s
   assert.doesNotMatch(plain,/another PC/i);
   const mine=await render({id:'y',name:'Mine',group:{fingerprint:'f'.repeat(64)},ownership:{state:'hosting',owner:'me'}});
   assert.doesNotMatch(mine,/another PC/i);
+});
+
+async function recoveryPoll(respond) {
+  const deviceId = 'me'.padEnd(64, 'm');
+  const server = { id: id32('a'), group: { fingerprint: 'f'.repeat(64) }, state: 'offline', ownership: { state: 'uncertain', owner: deviceId } };
+  const evidence = { serverId: server.id, groupFingerprint: server.group.fingerprint, admission: { stopped: false, revision: revision() },
+    remote: { custody: null, observation: { owner: deviceId, state: 'hosting', ...revision() } } };
+  const snapshot = { settings: {}, logs: [], peers: [], server, deviceId };
+  let requests = 0;
+  const { ctx, get } = await recoveryFixture(async method => {
+    if (method === 'getState') return snapshot;
+    assert.equal(method, 'groupRecoveryStatus');
+    return respond(++requests, evidence);
+  }, { server, deviceId });
+  Object.assign(ctx, {
+    isStopped: () => !server.processAlive && ['offline', 'failed'].includes(server.state),
+    refreshInFlight: null, handoffWaiting: false, publicStatus: {}, errorKind: null, CustomEvent: class {},
+    render: () => vm.runInContext('renderGroupRecovery()', ctx), syncPublicContext() {}, showError(m) { assert.fail(m); }
+  });
+  ctx.window.dispatchEvent = () => {};
+  vm.runInContext(slice(await rendererSource(), '  function refresh()', '  function schedulePoll()'), ctx);
+  const poll = async () => { assert.equal(await vm.runInContext('refresh()', ctx), true); await new Promise(r => setImmediate(r)); };
+  return { server, snapshot, poll, get, requests: () => requests };
+}
+
+test('ordinary hosting and a stop in progress are not old sessions to recover', async () => {
+  const { poll, get, requests, server, snapshot } = await recoveryPoll((_, evidence) => evidence);
+  for (const stage of ['starting', 'running', 'stopping', 'failed']) {
+    server.state = stage;
+    server.processAlive = stage !== 'starting';
+    await poll();
+    assert.equal(get('group-recovery-status').hidden, true, stage);
+    assert.equal(get('group-recovery-actions').hidden, true);
+  }
+  server.processAlive = false;
+  server.state = 'offline';
+  snapshot.busy = 'stopServer';
+  await poll();
+  assert.equal(get('group-recovery-status').hidden, true);
+  assert.equal(requests(), 0);
+  snapshot.busy = null;
+  await poll();
+  assert.equal(get('group-recovery-status').dataset.state, 'ready', 'genuine recovery after a failed stop stays accessible');
+  assert.equal(requests(), 1);
+});
+
+test('a slow recovery check survives refreshes but not the next session on that same world', async () => {
+  let finish;
+  const { poll, get, requests, server } = await recoveryPoll((n, evidence) => n === 1 ? new Promise(r => { finish = () => r(evidence); }) : { ...evidence, admission: null });
+  await poll(); await poll(); await poll();
+  assert.equal(requests(), 1, 'ordinary refreshes should not continually restart the slow read');
+  Object.assign(server, { state: 'running', processAlive: true });
+  await poll();
+  finish(); await new Promise(r => setImmediate(r));
+  assert.equal(get('group-recovery-status').hidden, true);
+  Object.assign(server, { state: 'offline', processAlive: false });
+  await poll();
+  assert.equal(requests(), 2);
+  assert.equal(get('group-recovery-status').dataset.state, 'blocked');
+  assert.equal(get('group-recovery-status').hidden, true);
+});
+
+test('recovery evidence is bound to local custody and revision, not just the selected group', async () => {
+  const { poll, get, requests, server } = await recoveryPoll((n, evidence) => n === 1 ? evidence : { ...evidence, admission: null });
+  await poll();
+  assert.equal(get('group-recovery-status').dataset.state, 'ready');
+  server.snapshotId = '4'.repeat(64);
+  await poll();
+  assert.equal(get('group-recovery-status').hidden, true);
+  server.ownership = { state: 'transferred', owner: 'x'.repeat(64) };
+  await poll(); await poll();
+  assert.equal(requests(), 3);
 });

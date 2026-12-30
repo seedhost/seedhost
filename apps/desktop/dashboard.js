@@ -292,7 +292,7 @@
     if (blocked || !stoppedShared()) return;
     whitelistBusy = true; renderWhitelistState();
     try {
-      const ok = await panelAction('saveServerSettings', { settings: { 'white-list': turnOn } }, 'player-feedback', d => !d.settingsError && propertyValue('white-list', d.settings) === turnOn,
+      const ok = await panelAction('saveServerSettings', { settings: { 'white-list': turnOn }, ...settingsGuard(dashboard?.settingsRevision) }, 'player-feedback', d => !d.settingsError && propertyValue('white-list', d.settings) === turnOn,
         turnOn ? 'Whitelist turned on.' : 'Whitelist turned off.');
       if (ok) window.seedToast?.(turnOn ? 'Whitelist turned on' : 'Whitelist turned off', 'success');
     } finally { whitelistBusy = false; renderWhitelistState(); }
@@ -443,6 +443,7 @@
   addressesBedrock.innerHTML = '<div class="addresses-bedrock-head"><h2>Bedrock players</h2><button id="addresses-bedrock-open" type="button" class="button button-small">Bedrock setting</button></div>'
     + '<p id="addresses-bedrock-status" class="field-help"></p><div id="addresses-bedrock-slot" class="addresses-bedrock-slot"></div>';
   tunnelsBody.append(tunnelsScope, $('old-address'), $('public-card'), addressesBedrock, ...[$('group-address'), $('group-address-kept')].filter(Boolean), $('playit-panel'));
+  let bedrockCopyNotice = null;
   function renderAddressesBedrock() {
     const server = state?.server ?? null, bedrock = server?.bedrock;
     addressesBedrock.hidden = !server || !bedrock || (!bedrock.supported && !bedrock.enabled);
@@ -450,18 +451,36 @@
     const row = seedBedrock?.addressRow(server) ?? null;
     // The Home card's row is the one tests and scripts find by data-bedrock-for; this copy is the Addresses page's own.
     if (row) { row.classList.remove('server-card-bedrock'); delete row.dataset.bedrockFor; }
-    const shown = row ? `${row.querySelector('.bedrock-address').textContent}:${row.querySelector('.bedrock-port').textContent}` : '';
+    const id = server.id, { address, port } = bedrock.public ?? {};
+    const shown = row ? `${id}:${address}:${port}` : '';
     if (addressesBedrock.dataset.shown !== shown) {
+      const hadFocus = document.activeElement === $('addresses-bedrock-copy');
       addressesBedrock.dataset.shown = shown;
       if (row) {
         const copy = el('button', 'button button-small', 'Copy address'); copy.type = 'button'; copy.id = 'addresses-bedrock-copy';
+        let copying = false;
         copy.addEventListener('click', async () => {
-          try { await navigator.clipboard.writeText(row.querySelector('.bedrock-address').textContent); window.seedToast?.('Bedrock address copied', 'success'); }
-          catch { window.seedToast?.('Couldn’t copy the address. Select it and copy it by hand.', 'error'); }
+          if (copying) return;
+          copying = true;
+          bedrockCopyNotice?.dismiss();
+          try {
+            const fresh = (await window.seedhost.call('getState').catch(() => null))?.server;
+            const current = fresh?.bedrock?.enabled && fresh.bedrock.public;
+            if (!copy.isConnected || state?.server?.id !== id || fresh?.id !== id || !current ||
+                current.address !== address || current.port !== port) {
+              bedrockCopyNotice = window.seedToast?.(fresh ? 'The Bedrock address or port changed. Check it and copy again.' : 'Couldn’t check the Bedrock address. Try again.', 'warn');
+              window.dispatchEvent(new Event('seedhost-request-refresh'));
+              return;
+            }
+            await navigator.clipboard.writeText(address);
+            window.seedToast?.('Bedrock address copied', 'success');
+          } catch { bedrockCopyNotice = window.seedToast?.('Couldn’t copy the address. Select it and copy it by hand.', 'error'); }
+          finally { copying = false; }
         });
         row.append(copy);
       }
       $('addresses-bedrock-slot').replaceChildren(...(row ? [row] : []));
+      if (hadFocus) $('addresses-bedrock-copy')?.focus({ preventScroll: true });
     }
     $('addresses-bedrock-status').textContent = row ? 'Add this address and port in Bedrock.'
       : bedrock.enabled ? 'On. Shows once this world has a public address.'
@@ -486,6 +505,9 @@
   settingsBody.insertAdjacentHTML('beforeend', '<section class="card dashboard-card properties-card"><h2>Server properties</h2><p id="properties-help" class="field-help"></p><form id="properties-form" class="properties-form"></form><p id="properties-feedback" class="field-help" role="status"></p></section>');
   const propertyInput = field => $('property-' + field);
   const propertiesDirty = new Set();
+  // Bind the draft when editing starts. A poll can show the same world id but a restored revision.
+  let propertiesRevision, propertyConflicts = 0;
+  const settingsGuard = revision => revision ? { revision } : {};
   const propertyRevisions = new Map();
   function propertyValue(field, values) {
     const value = values?.[field], kind = PROPERTY_FIELDS.find(([key]) => key === field)?.[2];
@@ -565,8 +587,9 @@
   const setT = (fn, ms) => (typeof setTimeout === 'function' ? setTimeout(fn, ms) : null);
   function resetPropertiesAutosave() {
     clearT(propertiesSaveTimer); propertiesSaveTimer = null;
-    propertiesSaving = false; propertiesSaveQueued = false; propertiesSaved = {};
+    propertiesSaving = false; propertiesSaveQueued = false; propertiesSaved = {}; propertiesRevision = undefined;
     propertiesDirty.clear();
+    $('properties-feedback').textContent = '';
     setPropertiesStatus('', '');
     for (const [field] of PROPERTY_FIELDS) {
       const errNode = $('property-error-' + field);
@@ -607,7 +630,9 @@
     // While Hardcore is on, difficulty shows Hard, game mode shows Survival, and both are locked.
     const hardcore = propertyInput('hardcore').checked;
     for (const [field, { value }] of Object.entries(HARDCORE_LOCKS)) {
-      if (hardcore && propertyInput(field).value !== value) { propertyInput(field).value = value; propertiesDirty.add(field); }
+      // Preview the locks without inventing an edit on every refresh (including while running).
+      // The Hardcore input handler marks both fields dirty when the user actually turns it on.
+      if (hardcore && propertyInput(field).value !== value) propertyInput(field).value = value;
       if (hardcore) propertyInput(field).disabled = true;
       $(`property-${field}-lock`).hidden = !hardcore;
     }
@@ -646,7 +671,9 @@
       if (value !== undefined && value !== before) changed[field] = value;
     }
     if (!Object.keys(changed).length) {
-      propertiesDirty.clear();
+      propertiesDirty.clear(); propertiesRevision = undefined;
+      $('properties-feedback').textContent = '';
+      setPropertiesStatus('', '');
       renderProperties();
       return;
     }
@@ -659,17 +686,32 @@
     const slow = setT(() => { if (current() && propertiesSaving) setPropertiesStatus(state?.server?.group ? 'Sharing with your group…' : 'Saving…', 'busy'); }, 600);
     let failed = false;
     try {
-      await window.seedhost.call('saveServerSettings', { id, settings: changed });
+      const saved = await window.seedhost.call('saveServerSettings', { id, settings: changed, ...settingsGuard(propertiesRevision) });
       if (!current()) return;
-      for (const field of Object.keys(changed)) if (propertyRevisions.get(field) === revisions.get(field)) propertiesDirty.delete(field);
+      if (saved?.revision && dashboard) dashboard.settingsRevision = saved.revision;
+      // Clear this round's edits (including unchanged locks), never newer input during the save.
+      for (const field of propertiesDirty) if (propertyRevisions.get(field) === revisions.get(field)) propertiesDirty.delete(field);
+      propertiesRevision = propertiesDirty.size ? saved?.revision ?? propertiesRevision : undefined;
       Object.assign(propertiesSaved, changed);
       $('properties-feedback').textContent = '';
-      setPropertiesStatus('Saved', 'ok');
+      if (propertiesDirty.size) setPropertiesStatus('', '');
+      else setPropertiesStatus('Saved', 'ok');
       window.seedSounds?.action?.('saveServerSettings');
       void refreshDashboard(true).then(read => { if (read && current()) { for (const [field, value] of Object.entries(changed)) if (propertiesSaved[field] === value) delete propertiesSaved[field]; renderProperties(); } });
     } catch (error) {
       if (!current()) return;
       failed = true;
+      if (/world changed before saving/i.test(reason(error))) {
+        // Do not let a later Start, blur, or Enter silently replay this draft over the new world.
+        resetPropertiesAutosave();
+        dashboard = null;
+        setPropertiesStatus('Not saved', 'error');
+        propertyConflicts++;
+        $('properties-feedback').textContent = 'The world changed. Review its current settings before editing again.';
+        window.seedToast?.('World changed. Settings not saved.', 'error', 5000);
+        void refreshDashboard(true);
+        return;
+      }
       setPropertiesStatus('Not saved', 'error');
       $('properties-feedback').textContent = `${reason(error)} Your changes are still here; edit or press Enter to try again.`;
     } finally {
@@ -685,13 +727,22 @@
   }
   /** Start and the like use the settings on screen: save what is still waiting first. False when it could not be saved. */
   async function flushProperties() {
+    // A selection change clears the old form. An empty new form is not a successful save of the old one.
+    const generation = selectionGeneration, conflicts = propertyConflicts;
     for (let turn = 0; turn < 400 && (propertiesSaving || propertiesDirty.size); turn++) {
+      if (selectionGeneration !== generation) return false;
       if (propertiesSaving) { await new Promise(done => setT(done, 25)); continue; }
-      if (blocked || !stoppedShared() || !dashboard || dashboard.settingsError || [...propertiesDirty].some(field => validatePropertyField(field))) return true;
+      if (blocked || !stoppedShared() || !dashboard || dashboard.settingsError) return false;
+      const invalid = [...propertiesDirty].find(field => validatePropertyField(field));
+      if (invalid) {
+        $('properties-feedback').textContent = validatePropertyField(invalid);
+        propertyInput(invalid)?.focus();
+        return false;
+      }
       await savePropertiesNow();
       if (propertiesStatusTone === 'error') return false;
     }
-    return true;
+    return generation === selectionGeneration && conflicts === propertyConflicts && !propertiesSaving && propertiesDirty.size === 0;
   }
   function schedulePropertiesAutosave(immediate = false) {
     clearT(propertiesSaveTimer); propertiesSaveTimer = null;
@@ -706,6 +757,7 @@
   $('properties-form').addEventListener('input', event => {
     const field = event.target?.dataset?.field;
     if (!field) return;
+    if (!propertiesDirty.size) propertiesRevision = dashboard?.settingsRevision;
     propertiesDirty.add(field);
     propertyRevisions.set(field, (propertyRevisions.get(field) || 0) + 1);
     if (field === 'hardcore' && event.target.checked) {
@@ -724,6 +776,13 @@
     if (event.relatedTarget && $('properties-form').contains(event.relatedTarget)) return;
     const field = event.target?.dataset?.field;
     if (field && propertiesDirty.has(field)) void savePropertiesNow();
+  });
+  // Multiple inputs and no submit button: Enter does not implicitly submit this form in Chromium.
+  $('properties-form').addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (propertiesStatusTone !== 'error' || propertiesSaving || !event.target?.dataset?.field) return;
+    event.preventDefault();
+    void savePropertiesNow();
   });
   $('properties-form').addEventListener('submit', event => { event.preventDefault(); void savePropertiesNow(); });
   // Get the safe file writer ready while the person is still looking, so even the first change saves at once.
@@ -1056,7 +1115,7 @@
   settingsBody.append($('profile-details'));
   // Reset world ends the world's tab row (removes world folders only, backs up first, respects owner/group permission).
   const resetWorldBtn = button('Reset world…', 'button button-small button-danger'); resetWorldBtn.id = 'reset-world-btn';
-  let resetWorldBusy = false;
+  let resetWorldBusy = false, resetTarget = null;
   function renderResetWorld() {
     const btn = resetWorldBtn;
     const server = state?.server;
@@ -1098,6 +1157,20 @@
   }
   resetWorldBtn.addEventListener('click', () => {
     if (resetWorldBtn.disabled || !selectedId()) return;
+    const server = state?.server;
+    if (!server || server.id !== selectedId()) return;
+    const rust = server.game === 'rust';
+    const level = !rust && dashboard?.serverId === server.id ? dashboard.resetLevelName : null;
+    resetTarget = { id: server.id, generation: selectionGeneration, level };
+    const folders = $('reset-world-folders');
+    folders.hidden = !level;
+    folders.textContent = level ? `Folders if present: ${level}, ${level}_nether, ${level}_the_end` : '';
+    $('reset-world-title').textContent = `Reset ${server.name}?`;
+    $('reset-world-description').textContent = rust
+      ? 'Saves a backup first, then removes the Rust map and saves. Blueprints and settings stay.'
+      : 'Saves a backup first, then replaces the configured map, Nether and End only. Other maps, settings, mods, ops, bans and whitelist stay.';
+    $('reset-world-seed-hint').textContent = rust ? 'Use a whole number from 0 to 2147483647.' : 'Type any seed number or text.';
+    $('reset-world-custom-seed').placeholder = rust ? 'Enter a seed number' : 'Enter a seed number or phrase';
     $('reset-world-seed-random').checked = true;
     $('reset-world-custom-seed').value = '';
     setResetDialogError('');
@@ -1117,9 +1190,13 @@
   }
   $('reset-world-dialog')?.addEventListener('cancel', event => { if (resetWorldBusy) event.preventDefault(); });
   $('reset-world-confirm')?.addEventListener('click', async () => {
-    if (resetWorldBusy || !hooks) return;
-    const id = selectedId(), generation = selectionGeneration;
-    if (!id) return;
+    if (resetWorldBusy || !hooks || !resetTarget || !$('reset-world-dialog')?.open) return;
+    const { id, generation } = resetTarget;
+    if (selectedId() !== id || generation !== selectionGeneration || state?.server?.id !== id) {
+      $('reset-world-dialog')?.close();
+      return;
+    }
+    if (resetWorldBtn.disabled) { setResetDialogError('The world is busy or unavailable. Close this dialog and try again.'); return; }
     const seedMode = selectedResetSeedMode();
     const customSeed = $('reset-world-custom-seed').value.trim();
     if (seedMode === 'custom' && !customSeed) {
@@ -1133,6 +1210,7 @@
     renderResetWorld();
     let failure = null;
     const payload = seedMode === 'custom' ? { id, seedMode, customSeed } : { id, seedMode };
+    if (resetTarget.level) payload.expectedLevelName = resetTarget.level;
     const ok = await hooks.runAction('resetWorld', payload, () => {}, why => { failure = why; });
     resetWorldBusy = false;
     syncResetDialogUi();
@@ -2149,7 +2227,10 @@
           const who = rc.holderName || 'another PC';
           if (rc.supported === false) { title = `${who}’s PC doesn’t share its console yet.`; sub = 'Ask them to update SeedHost.'; }
           else { title = `Waiting for console output from ${who}…`; sub = 'Live output and commands appear here.'; }
-        } else if (state?.server?.group && !['running', 'starting'].includes(state?.server?.state)) {
+        } else if (['running', 'starting', 'stopping'].includes(state?.server?.state)) {
+          title = 'Waiting for new output…';
+          sub = 'New console lines will appear here.';
+        } else if (state?.server?.group) {
           title = 'Nobody is hosting right now.';
           sub = 'Start the server or wait for a friend to host.';
         }
@@ -2303,6 +2384,13 @@
     keepOnlineAlertServers = next;
     renderRail();
   }
+  // History must wait for the same selection and read-back as a click on the world rail.
+  async function selectWorld(id) {
+    const open = [...railList.querySelectorAll('.rail-server')].find(button => button.dataset.serverId === id);
+    if (!open || open.disabled || !hooks) return false;
+    if (selectedId() !== id && !await hooks.runAction('selectServer', { id })) return false;
+    return selectedId() === id && state?.server?.id === id;
+  }
   function renderRail() {
     if (!railList) return;
     const servers = Array.isArray(state?.servers) ? state.servers : [];
@@ -2328,9 +2416,7 @@
         stateEl = el('span', 'rail-server-state'); stateEl.hidden = true;
         open.append(led, iconSlot, nameEl, stateEl);
         open.addEventListener('click', async () => {
-          if (open.disabled || !hooks) return;
-          if (!state.servers.some(s => s.id === entry.id && s.active)) { if (!await hooks.runAction('selectServer', { id: entry.id })) return; }
-          selectPage('operate');
+          if (await selectWorld(entry.id)) selectPage('operate');
         });
         item.append(open);
       } else {
@@ -2393,11 +2479,14 @@
     syncRemoteConsole(currentPage === 'console');
   }
 
+  let pageWorld = null;
   function selectPage(name, focus = false) {
     if (TAB_GROUPS[name]) { const group = name; name = groupMemory[group] || TAB_GROUPS[group][0]; if (focus) { selectPage(name); $(group + '-tab').focus(); return; } }
     if (!pages.includes(name) || (name === 'engineer' && $('engineer-tab').hidden)) return;
     if (!['home', 'friends', 'engineer', 'premium', 'settings'].includes(name) && !state?.server) return;
-    const pageChanged = currentPage !== name;
+    const world = GLOBAL_PAGES.includes(name) ? null : selectedId();
+    const pageChanged = currentPage !== name || pageWorld !== world;
+    pageWorld = world;
     currentPage = name;
     for (const p of pages) {
       $(p + '-panel').hidden = p !== name;
@@ -2465,6 +2554,7 @@
   }
   window.seedNav = Object.freeze({
     select: name => selectPage(name),
+    selectWorld,
     current: () => currentPage,
     group: name => groupOf(name),
     worldOpen: () => !GLOBAL_PAGES.includes(currentPage) && Boolean(state?.server),
@@ -2580,7 +2670,8 @@
     } catch {
       if (token === addressCopyToken) label('Copy failed. Select the address and copy it manually.');
     } finally {
-      if (token === addressCopyToken) copy.disabled = false;
+      // Another card may have superseded this read; it cannot release this card's button.
+      copy.disabled = false;
     }
   }
   // Who is hosting each card right now (this PC, a group member elsewhere, or nobody), from hosting.js.
@@ -2814,6 +2905,8 @@
     state = next; blocked = busy;
     if (selectedId() !== dashboardId) {
       selectionGeneration++;
+      resetTarget = null;
+      if (!resetWorldBusy && $('reset-world-dialog')?.open) $('reset-world-dialog').close();
       memoryDirty = false; renderedConsoleKey = null; renderedLines = []; resetRemoteConsole();
       dismissedCrashAt = null; liveCrashOverride = null;
       dashboardRequest++; dashboardInFlight = false; dashboard = null; dashboardId = selectedId(); requestedAt = 0; resetPropertiesAutosave(); resetFiles(); resetSchedule(); resetUpgrade(); resetCrashReports(); clearOperatorConfirm(); clearPlayerConfirm(); clearLeaveConfirm(); clearDisbandConfirm(); $('operator-feedback').textContent = ''; $('schedule-feedback').textContent = ''; $('player-feedback').textContent = ''; $('disband-feedback').textContent = ''; $('hosting-prefs-feedback').textContent = ''; renderDashboard();
@@ -2828,5 +2921,5 @@
   }
   document.addEventListener?.('visibilitychange', () => syncRemoteConsole(document.visibilityState === 'visible'));
   window.addEventListener?.('seedhost-hosting-changed', () => syncRemoteConsole(true));
-  window.seedDashboard = Object.freeze({ flushProperties, bind, update, refresh: () => refreshDashboard(true), renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
+  window.seedDashboard = Object.freeze({ currentState: () => state, flushProperties, bind, update, refresh: () => refreshDashboard(true), renderServers, refreshServers, setKeepOnlineAlerts, setNotifyAlerts, selectPage, logsFor, remoteConsoleState, pollRemoteConsoleNow, updateGroupMembership, updateLivePlayers, renderConsole, appendLogLine, clearLogs, notifyCrash, memory });
 })();

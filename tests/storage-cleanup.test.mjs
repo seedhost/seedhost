@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, utimes, access, stat } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, writeFile, readFile, readdir, rm, utimes, access, stat } from 'node:fs/promises';
 import { SeedHostApplication } from '../dist/src/core/application.js';
 import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { OwnershipLedger } from '../dist/src/core/ownership.js';
@@ -261,3 +261,40 @@ test('IPC validation for deleting backups and freeing space', () => {
   assert.throws(() => call('deleteSnapshot', { id: 'a'.repeat(32), snapshotId: '../x' }), /backup|snapshot/i);
   assert.throws(() => call('deleteSnapshot', { id: 'nope', snapshotId: 'b'.repeat(64) }), /server|world/i);
 });
+
+test('Free up space does not claim bytes for a still-linked archive', async t=>{
+  const { profile, app } = await fixture(t, { worlds: 0 });
+  const file=await put(path.join(profile,'updates','v0.9.0-beta','SeedHost.zip'),'old');
+  await link(file,path.join(profile,'player-copy'));
+  const out = await app.freeUpSpace({ scope:'app', categories:['old-updates'] });
+  assert.equal(await readFile(path.join(profile,'player-copy'),'utf8'),'old');
+  assert.equal(out.freedBytes,0);
+});
+
+for (const situation of ['plain archive', 'personal files', 'changed during cleanup', 'replaced by folder']) {
+  test(`Free up space only deletes the exact update archive: ${situation}`, async t => {
+    const { profile, app } = await fixture(t, { worlds: 0 });
+    const old = path.join(profile, 'updates', 'v0.9.0-beta');
+    const keep = await put(path.join(profile, 'updates', 'v0.9.2-beta', 'SeedHost.zip'), 'pending');
+    const file = await put(path.join(old, 'SeedHost.zip'), 'old');
+    const personal = path.join(old,'resources','app','personal.txt');
+    if (situation === 'personal files') await put(personal,'my data');
+    const scan = await app.scanStorage({ scope:'app' });
+    const plan = app.storagePlan.bind(app);
+    const changed = situation === 'changed during cleanup' || situation === 'replaced by folder';
+    if (changed) t.mock.method(app, 'storagePlan', async scope => {
+      const work = await plan(scope);
+      await rm(file);
+      if (situation === 'changed during cleanup') await writeFile(file,'new');
+      else await put(path.join(file,'mine'),'new');
+      return work;
+    });
+    const out = await app.freeUpSpace({ scope:'app', categories:['old-updates'] });
+    assert.equal(await readFile(keep,'utf8'),'pending');
+    if (situation === 'personal files') assert.equal(await readFile(personal,'utf8'),'my data');
+    if (changed) assert.equal(await readFile(situation==='replaced by folder'?path.join(file,'mine'):file,'utf8'),'new');
+    else assert.equal(await exists(file),false);
+    assert.equal(category(scan,'old-updates').bytes,3);
+    assert.equal(out.freedBytes,changed?0:3);
+  });
+}

@@ -46,10 +46,15 @@ async function renderer(t, state = appState()) {
         f.guides[world.id]=structuredClone(f.state.onboarding);return undefined;
       }
       if(method==='selectServer') {f.state.server=f.serverMap[payload.id];f.state.servers.forEach(s=>s.active=s.id===payload.id);f.state.onboarding=structuredClone(f.guides[payload.id]);return undefined;}
+      // Exercise the asynchronous request that actually survives Create. Version
+      // choices are cached now, whereas Java alternatives can still arrive late.
+      if (method === 'discoverJava' && f.holdCreatedMetadata && f.state.server?.id === 'new-world-fixture') {
+        f.holdCreatedMetadata = false;
+        f.createdMetadataPending = true;
+        await new Promise(resolve => { f.releaseCreatedMetadata = () => { f.createdMetadataPending = false; resolve(); }; });
+        return [{executable:'/fixture/late-runtime',major:23,version:'23'}];
+      }
       if (method === 'listServerVersions') {
-        if(f.holdCreatedMetadata&&f.state.server?.id==='new-world-fixture') {
-          f.createdMetadataPending=true;await new Promise(resolve=>f.releaseCreatedMetadata=()=>{f.createdMetadataPending=false;resolve();});
-        }
         return { latest: versions[0].id, versions };
       }
       if (method === 'discoverJava') return [{ executable: '/fixture/java17', major: 17, version: '17.0.2' }, { executable: '/fixture/java21', major: 21, version: '21.0.4' }];
@@ -151,6 +156,7 @@ test('late post-create metadata cannot overwrite a reopened completed guide or n
   assert.deepEqual(await page.evaluate(id=>window.fixture.guides[id],existing.id),finished,'a stale continuation must not un-complete another world');
   assert.deepEqual(await page.evaluate(()=>window.fixture.state.newServerOnboarding),pending,'a stale continuation must not clear a newer draft');
   assert.equal(await page.locator('[data-setup-step="ready"]').getAttribute('aria-current'),'step');
+  assert.equal(await page.locator('#setup-runtime-java option[value="/fixture/late-runtime"]').count(),0, 'the earlier guide cannot replace Java choices');
  }finally{await page.evaluate(()=>window.fixture.releaseCreatedMetadata?.());}
 });
 

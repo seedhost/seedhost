@@ -71,11 +71,21 @@ export function diagnoseCrashText(text: string): CrashDiagnosis {
   const exMatch = /^([a-zA-Z0-9_$.]+(?:Error|Exception)(?::[^\r\n]{0,220})?)$/m.exec(bounded)
     ?? /Caused by:\s*([a-zA-Z0-9_$.]+(?:Error|Exception)(?::[^\r\n]{0,220})?)/m.exec(bounded);
   const exception = exMatch ? exMatch[1]!.trim().slice(0, 240) : null;
+  const suspectedMods = extractSuspectedMods(bounded);
+  const worldFailure = (): CrashDiagnosis => ({
+    category: 'world-corrupt',
+    headline: 'World chunk or entity tick error',
+    suggestion: 'A loaded chunk or entity threw a fatal tick error. Restore the last clean backup in the Backups tab to recover safely.',
+    description, exception, suspectedMods,
+  });
+  // These explicit save failures block an automatic restart, even if a mod
+  // or an exhausted JVM is also named. Keep generic stack hints lower below.
+  if (/(?:^|:\s+)Failed to load level\.dat\b/im.test(bounded) ||
+      /^(?:Ticking (?:block )?entity|Exception ticking world)\b/i.test(description ?? '')) return worldFailure();
   const resolution = diagnoseFabricResolution(bounded, description, exception);
   if (resolution) return resolution;
-  const suspectedMods = extractSuspectedMods(bounded);
 
-  if (/java\.lang\.OutOfMemoryError|GC overhead limit exceeded|Java heap space|Metaspace/i.test(bounded)) {
+  if (/\bOutOfMemoryError\b|GC overhead limit exceeded|Java heap space/i.test(bounded)) {
     return {
       category: 'oom',
       headline: 'Server ran out of memory (RAM)',
@@ -93,11 +103,11 @@ export function diagnoseCrashText(text: string): CrashDiagnosis {
       description, exception, suspectedMods,
     };
   }
-  if (/FAILED TO BIND TO PORT|Address already in use|BindException/i.test(bounded)) {
+  if (/FAILED TO BIND TO PORT|Address already in use|BindException|EADDRINUSE/i.test(bounded)) {
     return {
       category: 'port-conflict',
       headline: 'Minecraft server port is already in use',
-      suggestion: 'Stop any other Minecraft server using this port, or change server-port in Settings.',
+      suggestion: 'Press Start again: Seed Hosting moves this world to a free port.',
       description, exception, suspectedMods,
     };
   }
@@ -119,12 +129,7 @@ export function diagnoseCrashText(text: string): CrashDiagnosis {
     };
   }
   if (/Ticking block entity|Ticking entity|Exception ticking world|RegionFile|Corrupt|MalformedInputException|EOFException|Failed to load level\.dat/i.test(bounded)) {
-    return {
-      category: 'world-corrupt',
-      headline: 'World chunk or entity tick error',
-      suggestion: 'A loaded chunk or entity threw a fatal tick error. Restore the last clean backup in the Backups tab to recover safely.',
-      description, exception, suspectedMods,
-    };
+    return worldFailure();
   }
   return {
     category: 'unknown',
@@ -154,7 +159,10 @@ async function readBoundedText(file: string): Promise<{ text: string; sizeBytes:
   } finally { await handle.close(); }
 }
 
-export async function listCrashReports(serverDir: string): Promise<CrashReportSummary[]> {
+export async function listCrashReports(serverDir: string, window?: { since: number; until: number }): Promise<CrashReportSummary[]> {
+  // For diagnosis, don't let old or future-dated reports take up all the visible slots.
+  // The viewer still lists the newest reports across all launches.
+  const eligible = (time: number) => !window || (Math.round(time) >= window.since && Math.round(time) <= window.until);
   const dir = path.join(serverDir, 'crash-reports');
   let dirStat;
   try { dirStat = await lstat(dir); }
@@ -165,7 +173,7 @@ export async function listCrashReports(serverDir: string): Promise<CrashReportSu
   for (const name of names) {
     try {
       const st = await lstat(path.join(dir, name));
-      if (st.isFile() && !st.isSymbolicLink()) entries.push({ name, mtimeMs: st.mtimeMs, size: st.size });
+      if (st.isFile() && !st.isSymbolicLink() && eligible(st.mtimeMs)) entries.push({ name, mtimeMs: st.mtimeMs, size: st.size });
     } catch { /* skip unreadable */ }
   }
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
@@ -173,6 +181,7 @@ export async function listCrashReports(serverDir: string): Promise<CrashReportSu
   for (const entry of entries.slice(0, MAX_REPORTS_LISTED)) {
     try {
       const { text, sizeBytes, mtimeMs } = await readBoundedText(path.join(dir, entry.name));
+      if (!eligible(mtimeMs)) continue;
       reports.push({ filename: entry.name, timestampMs: Math.round(mtimeMs), sizeBytes, ...diagnoseCrashText(text) });
     } catch { /* skip unreadable */ }
   }
@@ -189,12 +198,34 @@ export async function readCrashReport(serverDir: string, filename: string): Prom
   return { filename, text, summary: { filename, timestampMs: Math.round(mtimeMs), sizeBytes, ...diagnosis } };
 }
 
+/** Strip formatting and the old java.util.logging prefix without changing the console itself. */
+export function cleanPlayerLog(line: string): string {
+  return line.replace(/\x1b\[[\d;]*m/g, '').replace(/§[0-9a-fk-or]/gi, '')
+    .replace(/^\s*\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[INFO\]\s+/, '');
+}
+
+/** Player chat can quote a whole diagnostic, but cannot determine whether a world is safe to restart. */
+export function isPlayerChatLine(line: string): boolean {
+  const clean = cleanPlayerLog(line);
+  const message = clean.replace(/^\s*(?:\[[^\]\r\n]{1,120}\]\s*)+:?\s*/, '');
+  // Paper chat formatters may print “name: message” without angle brackets.
+  return /^\s*(?:\[[^\]\r\n]{1,120}\]\s*)?\[Async Chat Thread[^\]\r\n]{0,64}\/INFO\]:/i.test(clean)
+    || /^(?:System chat:\s*)?\[CHAT\]\s/i.test(message)
+    || /^(?:System chat:\s*)?(?:\[(?:Not Secure|CHAT)\]\s*)*<[^<>\r\n]{1,64}>\s/i.test(message);
+}
+
 export function diagnoseConsoleLines(lines: readonly string[]): CrashDiagnosis | null {
-  const meaningful = lines.filter(line => !isJvmHousekeepingLine(line));
-  if (!meaningful.length) return null;
-  // Fabric's resolution report can be long (one line per Fabric API module): keep enough of it.
-  const joined = meaningful.slice(-400).join('\n');
-  const diag = diagnoseCrashText(joined);
+  // Keep the newest evidence inside the report budget, not the start of a multi-megabyte log tail.
+  const tail: string[] = [];
+  let remaining = MAX_REPORT_BYTES;
+  for (let i = lines.length - 1; i >= 0 && tail.length < 400 && remaining > 0; i--) {
+    const line = lines[i]!;
+    if (isJvmHousekeepingLine(line) || isPlayerChatLine(line)) continue;
+    tail.push(line.slice(-remaining));
+    remaining -= line.length + 1;
+  }
+  if (!tail.length) return null;
+  const diag = diagnoseCrashText(tail.reverse().join('\n'));
   if (diag.category === 'unknown' && !diag.exception && !diag.description) return null;
   return diag;
 }

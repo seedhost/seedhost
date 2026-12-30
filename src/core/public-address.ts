@@ -729,6 +729,10 @@ export class PublicAddress {
     const own = tunnels.find((t: any) => t.id === saved.tunnelId);
     if (own && this.matches(own, saved.agentId, target)) return tunnels; // An earlier move that was not recorded.
     if (!own || !this.matches(own, saved.agentId, saved.target!)) throw new BindingFailure('The saved playit tunnel is missing or its route changed, so it was not moved to the new Minecraft port. Review it in your playit account.', own ? 'route-changed' : 'missing-binding', 'review-provider-binding');
+    // A local port change is not permission to turn public access back on.
+    if (own.user_enabled === false || own.disabled_by_admin === true) {
+      throw new BindingFailure('This tunnel is disabled on playit.gg. Check it there before retrying the port change.', 'disabled', 'review-provider-binding');
+    }
     await this.deps.api(key, '/tunnels/update', { tunnel_id: saved.tunnelId, local_ip: target.host, local_port: target.port, agent_id: saved.agentId, enabled: true });
     this.guard(epoch);
     const deadline = Date.now() + (this.deps.createVisibleMs ?? 60_000);
@@ -750,6 +754,8 @@ export class PublicAddress {
     if (moved && !(this.moveTunnel && saved.tunnelId && saved.target!.host === target.host)) throw new Error('The saved public binding targets a different Minecraft port. It was not rebound.');
     let tunnels = await this.listTunnels(key);
     this.guard(epoch);
+    // The world can change port or acquire a group address while the provider responds.
+    await this.deps.validateTarget?.(); this.guard(epoch);
     if (moved) {
       tunnels = await this.moveOwnTunnel(key, saved, target, tunnels, epoch);
       saved = { ...saved, target };
@@ -995,7 +1001,9 @@ export class PublicAddress {
  * owner has not set one up) keeps this PC's own address exactly like a solo world, so an upgrade never takes an
  * address away from anyone.
  */
-export interface PublicServer { id: string; playerPort: number; state: string; /** 'rust' worlds use a UDP address of their own (enableRust), never a Minecraft one. */ game?: string; group?: unknown; sharedGroupAddress?: boolean }
+export interface PublicServer { id: string; playerPort: number; state: string; /** 'rust' worlds use a UDP address of their own (enableRust), never a Minecraft one. */ game?: string; group?: unknown; sharedGroupAddress?: boolean;
+  /** The running launch listens on a custom server-ip: a tunnel to 127.0.0.1 at this port reaches something else (or nothing). */ loopbackUnavailable?: boolean }
+const LOOPBACK_ADDRESS_UNAVAILABLE = 'This world uses a different server-ip. For local status and forwarding, check server.properties and restart.';
 /** Binding id of a group's "keep this group online" address (never a library world id, which are UUID-like). */
 export const groupGatewayId = (groupFingerprint: string): string => `group-${groupFingerprint.slice(0, 40)}`;
 const isGroupGatewayId = (id: string): boolean => /^group-[a-f0-9]{40}$/.test(id);
@@ -1008,9 +1016,9 @@ export type PerServerPublicDeps = Omit<PublicAddressDeps, 'target' | 'agentOnly'
   /** Called when a server's public address status changes (for immediate UI push). */
   onServerStatusChange?: (serverId: string, status: PublicStatus) => void;
   /** Called when this PC's playit agent status changes (for immediate Setup Guide / Keep-Online push). */
-  onAgentStatusChange?: (status: PublicStatus) => void;
+  onAgentStatusChange?: (status: PublicStatus, serverId?: string) => void;
   /** Called immediately once this PC's playit agent finishes approval (wakes Keep-Online without waiting 15 s). */
-  onAgentApproved?: () => void;
+  onAgentApproved?: (serverId?: string) => void;
 };
 
 const OS_JUNK_FILES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
@@ -1018,10 +1026,46 @@ const OS_JUNK_FILES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
 /** One approved agent, independent pinned local-server tunnels. Never infers a world from a group/port. */
 export class PerServerPublicAddresses {
   private readonly owner: PublicAddress;
+  // Existing shared credentials stay put. New worlds own independent keys and processes,
+  // but all routes still participate in the same port reservations and pinned binary cache.
+  private readonly agents = new Map<string, PublicAddress>();
+  private readonly keys = new Map<string, Promise<string>>();
+  private agentDir(id: string) { return path.join(this.root,'world-agents',createHash('sha256').update(id).digest('hex')); }
+  async dedicate(id: string): Promise<void> {
+    if (!/^[\w-]{1,128}$/.test(id) || isGroupGatewayId(id)) throw new Error('Invalid world for playit');
+    if (this.bindings.has(id) || existsSync(path.join(this.root,'public-servers',path.basename(this.agentDir(id))))) return;
+    await durableWriteJson(path.join(this.agentDir(id),'world.json'), { serverId:id }, { ensureDir:true });
+    this.agentFor(id);
+  }
+  private agentFor(id?: string): PublicAddress {
+    if (!id || isGroupGatewayId(id)) return this.owner;
+    const cached = this.agents.get(id);
+    if (cached) return cached;
+    const dir = this.agentDir(id);
+    if (!existsSync(path.join(dir,'world.json'))) return this.owner;
+    const agent = new PublicAddress(dir,{...this.deps,binaryDir:this.sharedBinaryDir,agentOnly:true,
+      target:()=>({host:'127.0.0.1',port:1}),onStatusChange:status=>this.deps.onAgentStatusChange?.(status,id)});
+    this.agents.set(id,agent);
+    return agent;
+  }
+  private async retireWorld(id:string):Promise<boolean> {
+    const agent=this.agentFor(id);
+    if(agent===this.owner)return true;
+    this.keys.delete(id);
+    if(this.deps.deleteEmptyAgent && !await agent.removeAccountAgent(this.deps.deleteEmptyAgent))return false;
+    await agent.retire();await agent.close();
+    await rm(path.join(this.agentDir(id),'world.json'),{force:true});
+    this.agents.delete(id);
+    return true;
+  }
   private readonly bindings = new Map<string, { port: number; lastState: string; public: PublicAddress; pending?: Promise<void>; error?: string; generation: number; attemptAt?: number; retryable?: boolean; healing?: boolean }>();
   private key?: Promise<string>;
   private closed = false;
   private reservationRevision = 0;
+  /** Ports a Start had to move a world to (its own port was taken), by world. */
+  private readonly movedPorts = new Map<string, number>();
+  // A first enable does asynchronous checks before it even has a binding to invalidate.
+  private readonly enabling = new Map<string, symbol>();
   constructor(private readonly root: string, private readonly deps: PerServerPublicDeps) {
     this.owner = new PublicAddress(root, {
       ...deps,
@@ -1047,8 +1091,8 @@ export class PerServerPublicAddresses {
       binding = { port, lastState: server.state, generation: 0, public: new PublicAddress(path.join(this.root, 'public-servers', directory), {
         ...this.deps, serverId: id, agentOnly: false, externalAgent: true, openBrowser: undefined,
         binaryDir: this.sharedBinaryDir,
-        agentLogPath: path.join(this.root, 'public-address', 'agent.log'),
-        knownAgentId: () => this.owner.knownAgentId(),
+        agentLogPath: path.join(this.agentFor(id) === this.owner ? this.root : this.agentDir(id), 'public-address', 'agent.log'),
+        knownAgentId: () => this.agentFor(id).knownAgentId(),
         shouldProbe: async () => {
           if (gateway) return true;
           const list = await this.deps.servers?.().catch(() => null);
@@ -1070,13 +1114,13 @@ export class PerServerPublicAddresses {
             }
           }
         },
-        adoptKey: () => this.agentKey(), target: () => ({ host: '127.0.0.1', port }),
+        adoptKey: () => this.agentKey(id), target: () => ({ host: '127.0.0.1', port }),
         validateTarget: async () => {
           // The group address points at this PC's own loopback player port for that group, never at a world.
           if (gateway) { if (this.bindings.get(id)?.port !== port) throw new Error('The group address port changed. No public tunnel was rebound.'); return; }
           if (this.deps.servers) {
             const servers = await this.deps.servers(), current = servers.find(server => server.id === id);
-            if (!current || current.playerPort !== port) throw new Error('The captured server or Minecraft port changed. No public tunnel was rebound.');
+            if (!current || current.sharedGroupAddress || current.playerPort !== port) throw new Error('The captured server or Minecraft port changed. No public tunnel was rebound.');
             if (servers.some(other => other.id !== id && other.playerPort === port)) throw new Error('This Minecraft port conflicts with another server. The public binding is not safe.');
           }
           if ((await this.deps.reservedPorts?.())?.includes(port)) throw new Error('This Minecraft port conflicts with the shared-hosting gateway. The public binding is not safe.');
@@ -1120,6 +1164,8 @@ export class PerServerPublicAddresses {
     // rescan; a finished operation must not escape both disk and pending checks.
     if (revision !== this.reservationRevision) await this.assertCanStart(server);
   }
+  /** A Start moved this world to `port` because its own was taken: its address may follow to exactly that port. */
+  allowPortMove(serverId: string, port: number): void { this.movedPorts.set(serverId, port); }
   /** Allocate only a local Minecraft port. Never creates/repoints a provider tunnel. */
   async newServerPort(serverId: string, occupied: number[]): Promise<number> {
     if (this.closed) throw new Error('Public address manager is closed');
@@ -1136,15 +1182,22 @@ export class PerServerPublicAddresses {
   }
   agentRemovalPending(): Promise<boolean> { return this.owner.removalPending(); }
   private retiring?: Promise<{retired: boolean; pending?: boolean; agentId: string | null; detail: string}>;
-  private agentKey(): Promise<string> {
+  private agentKey(id?: string): Promise<string> {
+    const agent=this.agentFor(id);
+    if(id && agent!==this.owner){
+      const old=this.keys.get(id);
+      if(old && agent.status().state!=='error')return old;
+      const pending=agent.approvedKey().catch(error=>{this.keys.delete(id);throw error;});
+      this.keys.set(id,pending);return pending;
+    }
     if (this.retiring) return this.retiring.then(() => this.agentKey());
     // The agent gave up (it kept stopping): asking for its key again starts it again.
     if (this.owner.status().state === 'error') this.key = undefined;
     return this.key ??= this.owner.approvedKey().catch(error => { this.key = undefined; throw error; });
   }
 
-  // ---- One approval per PC; every new server then gets its own address with no further steps. ----
-  private connecting?: Promise<void>;
+  // Approval is scoped to a world, or to the existing shared agent for legacy and gateway routes.
+  private readonly connecting=new Map<PublicAddress,Promise<void>>();
   private get pendingFile(): string { return path.join(this.root, 'public-pending.json'); }
   private async readPending(): Promise<string[]> {
     try {
@@ -1163,11 +1216,18 @@ export class PerServerPublicAddresses {
   }
   /** A playit approval or an address setup is under way on this PC (the address checks wait for it to finish). */
   approving(): boolean {
-    return Boolean(this.connecting) || this.owner.status().state === 'approve' || [...this.bindings.values()].some((binding) => binding.pending);
+    return this.connecting.size>0 || this.owner.status().state === 'approve' || [...this.bindings.values()].some((binding) => binding.pending);
   }
   /** Whether this PC already has an approved playit agent (no browser or window will be needed). */
-  agentApproved(): Promise<boolean> { return this.owner.hasSaved(); }
-  agentStatus(): PublicStatus { return this.owner.status(); }
+  approvalActive(url:string):boolean {
+    return [this.owner,...this.agents.values()].some(agent=>{const status=agent.status();return status.state==='approve' && status.approveUrl===url;});
+  }
+  async releaseClosedGateway(fp:string) {
+    if(!/^[a-f0-9]{64}$/.test(fp))throw new Error('Invalid closed hosting group');
+    return this.release(groupGatewayId(fp));
+  }
+  agentApproved(id?:string): Promise<boolean> { return this.agentFor(id).hasSaved(); }
+  agentStatus(id?:string): PublicStatus { return this.agentFor(id).status(); }
   /** A server created before playit was approved: it gets its address as soon as approval completes. */
   async markPending(serverId: string): Promise<void> {
     const ids = await this.readPending();
@@ -1178,27 +1238,29 @@ export class PerServerPublicAddresses {
    * Start the one-time playit approval for this PC (no server needed). Runs in the background; poll agentStatus().
    * When it completes, every server created while waiting gets its public address.
    */
-  async connectAgent(): Promise<PublicStatus> {
+  async connectAgent(serverId?:string): Promise<PublicStatus> {
     if (this.closed) throw new Error('Public address manager is closed');
-    this.connecting ??= this.agentKey()
+    const agent=this.agentFor(serverId);
+    if(!this.connecting.has(agent))this.connecting.set(agent,this.agentKey(serverId)
       .then(async () => {
-        try { this.deps.onAgentApproved?.(); } catch { /* listener never breaks the flow */ }
-        await this.enablePending();
+        try { this.deps.onAgentApproved?.(serverId); } catch { /* listener never breaks the flow */ }
+        await this.enablePending(serverId);
       })
       .then(() => this.retryBedrock(true))
       .catch(() => undefined)
-      .finally(() => { this.connecting = undefined; });
+      .finally(() => { this.connecting.delete(agent); }));
     await sleep(0);
-    return this.owner.status();
+    return this.agentFor(serverId).status();
   }
-  async connected(): Promise<void> { await this.connecting; }
-  private async enablePending(): Promise<void> {
-    const ids = await this.readPending();
+  async connected(): Promise<void> { await Promise.all(this.connecting.values()); }
+  private async enablePending(serverId?:string): Promise<void> {
+    const ids = (await this.readPending()).filter(id=>this.agentFor(id)===this.agentFor(serverId));
     if (!ids.length) return;
     const servers = await this.deps.servers?.() ?? [];
     for (const id of ids) {
       const server = servers.find(entry => entry.id === id);
-      if (server) await this.enable(server, servers).catch(() => undefined);
+      if (server?.game==='rust') await this.enableRust(server,server.playerPort).catch(()=>undefined);
+      else if (server) await this.enable(server, servers).catch(() => undefined);
     }
     const remaining = (await this.readPending()).filter(id => !ids.includes(id));
     await this.writePending(remaining);
@@ -1213,18 +1275,26 @@ export class PerServerPublicAddresses {
   private serverStatus(server: PublicServer): PublicStatus {
     if (server.sharedGroupAddress === true) return { state: 'off', address: null, detail: GROUP_SHARED_DETAIL, approveUrl: null, readiness: 'off' };
     const binding = this.bindings.get(server.id);
+    if (server.loopbackUnavailable === true) {
+      // The tunnel points at 127.0.0.1 and this port, but the running world listens somewhere else: whatever answers
+      // there is not this world. Never report it as reachable, whatever an earlier check said.
+      if (!binding) return { state: 'off', address: null, detail: LOOPBACK_ADDRESS_UNAVAILABLE, approveUrl: null, readiness: 'off' };
+      binding.public.invalidateVerification('game-failure');
+      const saved = binding.public.status();
+      return { ...saved, state: 'reserved', joinAddress: null, verifiedAt: null, readiness: 'game-failure', detail: LOOPBACK_ADDRESS_UNAVAILABLE };
+    }
     if (!binding) return { state: 'off', address: null, detail: 'No public address is set for this server.', approveUrl: null };
-    if (binding.error || binding.port !== server.playerPort) { const owner=this.owner.status(); return { state: 'error', address: null, detail: (binding.error ?? 'Minecraft port changed. The saved public tunnel was not rebound. Press Try again to move this world’s address to the new port.').replace(/[a-fA-F0-9]{32,}/g,'[redacted]'), approveUrl: null,readiness:binding.port!==server.playerPort ? 'route-changed' : owner.readiness==='agent-failure' ? 'agent-failure' : 'provider-failure',repairAction:binding.port!==server.playerPort ? 'review-provider-binding' : owner.repairAction ?? null }; }
+    if (binding.error || binding.port !== server.playerPort) { const owner=this.agentFor(server.id).status(); return { state: 'error', address: null, detail: (binding.error ?? 'Minecraft port changed. The saved public tunnel was not rebound. Press Try again to move this world’s address to the new port.').replace(/[a-fA-F0-9]{32,}/g,'[redacted]'), approveUrl: null,readiness:binding.port!==server.playerPort ? 'route-changed' : owner.readiness==='agent-failure' ? 'agent-failure' : 'provider-failure',repairAction:binding.port!==server.playerPort ? 'review-provider-binding' : owner.repairAction ?? null }; }
     let status = binding.public.status();
     if (['pending', 'error'].includes(status.state) && (status.readiness === 'agent-failure' || status.readiness === 'provider-failure') && !status.repairAction) {
-      const owner = this.owner.status();
+      const owner = this.agentFor(server.id).status();
       if (owner.state === 'error') return { ...status, state: 'error', detail: owner.detail, repairAction: owner.repairAction ?? null };
     }
     if (status.address && [...this.bindings.entries()].some(([id, other]) => id !== server.id && other.public.status().address === status.address)) {
       return { state: 'error', address: null, detail: 'playit returned the same address for different server tunnels. No conflicting address is advertised. Check the provider bindings.', approveUrl: null };
     }
     if (binding.pending && (status.state === 'off' || binding.healing)) {
-      status = this.owner.status();
+      status = this.agentFor(server.id).status();
       return { ...status, address: null, state: status.state === 'reserved' || status.state === 'off' ? 'starting' : status.state };
     }
     if (status.state === 'reachable' && server.state !== 'running') { binding.public.invalidateVerification('game-failure'); return { ...status, state: 'reserved', joinAddress: null, verifiedAt: null, readiness: 'game-failure', detail: 'Address reserved. No running Minecraft process is tracked for this server on this PC.' }; }
@@ -1242,18 +1312,36 @@ export class PerServerPublicAddresses {
     // A group with its one shared address: this PC's own address for the world is retired (stopped and switched off,
     // its tunnel kept in the playit account), so the group never advertises two addresses.
     if (server.sharedGroupAddress === true) {
-      if (this.bindings.has(server.id)) await this.disable(server);
+      await this.disable(server);
       // The group's own agent carries its Bedrock tunnel too: this PC's Bedrock tunnel for the world is deleted.
       await this.disableBedrock(server.id).catch(() => undefined);
       return this.status(server);
     }
     if (server.game === 'rust') return this.status(server);
+    // Never create or repoint a tunnel at a loopback port the running world does not listen on.
+    if (server.loopbackUnavailable === true) return this.status(server);
     if (!Number.isInteger(server.playerPort) || server.playerPort < 1 || server.playerPort > 65535) throw new Error('Invalid Minecraft port');
     if (servers.some(other => other.id !== server.id && other.playerPort === server.playerPort)) throw new Error('This Minecraft port is used by another server. Set a distinct server-port in Server settings first.');
-    if ((await this.deps.reservedPorts?.())?.includes(server.playerPort)) throw new Error('This Minecraft port conflicts with the shared-hosting gateway. Set a distinct port first.');
-    await this.assertCanStart(server);
-    const old = this.bindings.get(server.id);
-    if (options.heal && old && !old.pending && old.port !== server.playerPort) { ++old.generation; await old.public.close(); this.bindings.delete(server.id); }
+    const token = Symbol(server.id);
+    this.enabling.set(server.id, token);
+    const current = () => !this.closed && this.enabling.get(server.id) === token;
+    const movePort = options.heal === true || this.movedPorts.get(server.id) === server.playerPort;
+    try {
+      if ((await this.deps.reservedPorts?.())?.includes(server.playerPort)) throw new Error('This Minecraft port conflicts with the shared-hosting gateway. Set a distinct port first.');
+      await this.assertCanStart(server);
+      if (!current()) return this.status(server);
+      const old = this.bindings.get(server.id);
+      if (movePort && old && old.port !== server.playerPort) {
+        // A create already sent may be saving the ID the move needs. Drain that
+        // write instead of losing the new request or making a second reservation.
+        await old.pending;
+        if (!current() || this.bindings.get(server.id) !== old) return this.status(server);
+        ++old.generation;
+        await old.public.close();
+        if (!current() || this.bindings.get(server.id) !== old) return this.status(server);
+        this.bindings.delete(server.id);
+      }
+    } finally { if (this.enabling.get(server.id) === token) this.enabling.delete(server.id); }
     const binding = this.binding(server);
     if (binding.pending) return this.status(server);
     const generation = ++binding.generation;
@@ -1263,9 +1351,9 @@ export class PerServerPublicAddresses {
       for (let healed = false; ;) {
         await binding.public.validateSaved();
         if (this.closed || binding.generation !== generation) return;
-        await this.agentKey();
+        await this.agentKey(server.id);
         if (this.closed || binding.generation !== generation) return;
-        await binding.public.enable({ moveTunnel: options.heal }); await binding.public.settled();
+        await binding.public.enable({ moveTunnel: movePort }); await binding.public.settled();
         const settled = binding.public.status();
         if (options.heal && !healed && settled.state === 'error' && settled.repairAction === 'approve-new-agent' && !this.closed && binding.generation === generation) {
           healed = true; binding.healing = true;
@@ -1296,15 +1384,16 @@ export class PerServerPublicAddresses {
   async reapprove(server: PublicServer, servers: PublicServer[]): Promise<PublicStatus> {
     if (this.closed) throw new Error('Public address manager is closed');
     if (server.sharedGroupAddress === true) throw new Error('This world uses its group’s shared address. Set that up in Group address on this tab.');
+    if (server.loopbackUnavailable === true) throw new Error(LOOPBACK_ADDRESS_UNAVAILABLE);
     const binding = this.binding(server);
-    const [owner, own] = [await this.owner.agentCheck(), await binding.public.agentCheck()];
+    const [owner, own] = [await this.agentFor(server.id).agentCheck(), await binding.public.agentCheck()];
     if (owner.state !== 'missing' && own.state !== 'missing') throw new Error('playit still has this PC’s agent, so nothing was reset. Press Try again instead.');
     ++binding.generation; binding.pending = undefined; binding.error = undefined;
-    await this.forgetDead(owner, own, null);
+    await this.forgetDead(owner, own, null, server.id);
     // This PC's agent still works (only this server's record was from an older, deleted agent): a new tunnel is enough.
     if (owner.state === 'ok') return this.enable(server, servers);
     await this.markPending(server.id);
-    return this.connectAgent();
+    return this.connectAgent(server.id);
   }
   private recordFile(serverId: string): string {
     return path.join(this.root, 'public-servers', createHash('sha256').update(serverId).digest('hex'), 'public-address', 'playit.json');
@@ -1335,7 +1424,17 @@ export class PerServerPublicAddresses {
       if (server.sharedGroupAddress === true || isGroupGatewayId(server.id) || this.bindings.get(server.id)?.pending) continue;
       const saved = await this.savedRecord(server.id);
       if (!saved?.enabled) continue;
-      targets.push({ id: `own:${server.id}`, check: () => checkPlayitAddress(api, saved.key, saved) });
+      targets.push({
+        id: `own:${server.id}`, binding: `${saved.agentId}:${saved.tunnelId}`,
+        check: async () => {
+          const verdict = await checkPlayitAddress(api, saved.key, saved);
+          const current = await this.savedRecord(server.id);
+          if (!current?.enabled || current.agentId !== saved.agentId || current.tunnelId !== saved.tunnelId) {
+            throw new Error('Public address changed during its check');
+          }
+          return verdict;
+        },
+      });
     }
     return targets;
   }
@@ -1348,16 +1447,39 @@ export class PerServerPublicAddresses {
   async replaceDeleted(server: PublicServer, servers: PublicServer[]): Promise<PublicStatus> {
     if (this.closed) throw new Error('Public address manager is closed');
     if (server.sharedGroupAddress === true) throw new Error('This world uses its group’s shared address. Set that up in Group address on this tab.');
-    const saved = await this.savedRecord(server.id);
-    if (!saved) return this.enable(server, servers, { heal: true });
-    const verdict = await checkPlayitAddress(this.deps.api, saved.key, saved);
-    if (verdict.state === 'ok') throw new Error('playit still has this world’s address, so nothing was replaced. Press Try again instead.');
-    if (verdict.what === 'agent') return this.reapprove(server, servers);
-    const binding = this.bindings.get(server.id);
-    if (binding) { ++binding.generation; binding.pending = undefined; await binding.public.close(); this.bindings.delete(server.id); }
-    ++this.reservationRevision;
-    await rm(this.recordFile(server.id), { force: true });
-    return this.enable(server, servers);
+    if (server.loopbackUnavailable === true) throw new Error(LOOPBACK_ADDRESS_UNAVAILABLE);
+    // A delayed deletion check belongs to the binding the user saw, not to a
+    // later Start, replacement, group address or Off on the same world.
+    const { id, playerPort } = server, token = Symbol(id), binding = this.bindings.get(id);
+    const generation = binding?.generation;
+    const changed = () => new Error('The public address changed during its check. Try again.');
+    const guard = () => {
+      if (this.closed || this.enabling.get(id) !== token || this.bindings.get(id) !== binding || binding?.generation !== generation || binding?.pending) throw changed();
+    };
+    this.enabling.set(id, token);
+    try {
+      const saved = await this.savedRecord(id);
+      guard();
+      if (!saved) return this.enable(server, servers, { heal: true });
+      const verdict = await checkPlayitAddress(this.deps.api, saved.key, saved);
+      guard();
+      if (verdict.state === 'ok') throw new Error('playit still has this world’s address, so nothing was replaced. Press Try again instead.');
+      const latest = await this.deps.servers?.() ?? servers, current = latest.find(entry => entry.id === id);
+      const actual = await this.savedRecord(id);
+      guard();
+      if (!current || current.sharedGroupAddress || current.playerPort !== playerPort || current.game !== server.game ||
+          !actual || actual.agentId !== saved.agentId || actual.tunnelId !== saved.tunnelId || actual.enabled !== saved.enabled) throw changed();
+      if (verdict.what === 'agent') return this.reapprove(current, latest);
+      if (binding) {
+        await binding.public.close();
+        guard();
+        this.bindings.delete(id);
+      }
+      ++this.reservationRevision;
+      await rm(this.recordFile(id), { force: true });
+      if (this.closed || this.enabling.get(id) !== token) throw changed();
+      return this.enable(current, latest);
+    } finally { if (this.enabling.get(id) === token) this.enabling.delete(id); }
   }
   private readonly leftoverNames = new Map<string, string>();
   /**
@@ -1384,20 +1506,25 @@ export class PerServerPublicAddresses {
    *  object so its running flow continues. False when playit still has the agent (nothing is forgotten). */
   private async forgetDeadAgent(keep: string): Promise<boolean> {
     const binding = this.bindings.get(keep);
-    const [owner, own] = [await this.owner.agentCheck(), binding ? await binding.public.agentCheck() : { state: 'none' as const, agentId: null }];
+    const [owner, own] = [await this.agentFor(keep).agentCheck(), binding ? await binding.public.agentCheck() : { state: 'none' as const, agentId: null }];
     if (owner.state !== 'missing' && own.state !== 'missing') return false;
     await this.forgetDead(owner, own, keep);
     if (binding) await binding.public.forgetMissingAgent();
     return true;
   }
-  private async forgetDead(owner: { state: string; agentId: string | null }, own: { state: string; agentId: string | null }, keep: string | null): Promise<void> {
+  private async forgetDead(owner: { state: string; agentId: string | null }, own: { state: string; agentId: string | null }, keep: string | null, scope = keep): Promise<void> {
     const dead = new Set([owner, own].filter((check) => check.state === 'missing').map((check) => check.agentId!));
     if (owner.state === 'missing') {
-      await this.owner.forgetMissingAgent(); this.key = undefined;
+      const agent=this.agentFor(scope ?? undefined);
+      // A delayed snapshot from the deleted agent is invalid even when the
+      // replacement uses the same port. Keep its job queued to drain writes.
+      for (const setup of this.udpJobs.values()) if (setup.agent === agent) setup.stale = true;
+      await agent.forgetMissingAgent();
+      if(agent===this.owner)this.key=undefined;else if(scope)this.keys.delete(scope);
       // The deleted agent took this PC's Bedrock tunnels with it: they are set up again on the new agent once it is
       // approved (connectAgent), so the old failure is not shown while the user approves.
       for (const [id, target] of this.bedrockTargets) {
-        if (this.bedrockStatus(id).state === 'off') continue;
+        if (this.agentFor(id)!==agent || this.bedrockStatus(id).state === 'off') continue;
         target.awaitingAgent = true;
         this.bedrock.set(id, { state: 'pending', address: null, port: null, detail: 'Waiting for the new playit agent: the Bedrock address is set up again as soon as you approve it.' });
       }
@@ -1420,15 +1547,18 @@ export class PerServerPublicAddresses {
   async refresh(server: PublicServer, force = false): Promise<PublicStatus> {
     // A failed Bedrock address heals the same way (in the background, so the address card never waits on it).
     void this.retryBedrock(false).catch(() => undefined);
-    if (server.sharedGroupAddress === true) return this.status(server);
+    if (server.sharedGroupAddress === true || server.loopbackUnavailable === true) return this.status(server);
     const binding = this.bindings.get(server.id);
     if (binding) binding.lastState = server.state;
     // Self-heal a transient setup failure (playit briefly unreachable, a new tunnel not listed yet) at most once a
     // minute while the UI is looking, instead of leaving the server without an address until someone notices.
     // Never from an unapproved PC: that path would reopen playit's sign-in window.
-    if (binding && !binding.pending && binding.retryable && binding.port === server.playerPort && !this.closed && Date.now() - (binding.attemptAt ?? 0) >= 60_000 && await this.owner.hasSaved()) {
+    const generation = binding?.generation;
+    if (binding && !binding.pending && binding.retryable && binding.port === server.playerPort && !this.closed && Date.now() - (binding.attemptAt ?? 0) >= 60_000 && await this.agentFor(server.id).hasSaved()) {
       const servers = await this.deps.servers?.().catch(() => null) ?? [server];
-      if (servers.some(entry => entry.id === server.id)) await this.enable(server, servers).catch(() => undefined);
+      const live = servers.find(entry => entry.id === server.id);
+      if (live && !live.sharedGroupAddress && live.playerPort === binding.port && this.bindings.get(server.id) === binding &&
+          binding.generation === generation && binding.retryable) await this.enable(live, servers).catch(() => undefined);
       return this.status(server);
     }
     if (binding && !binding.pending && !binding.error && binding.port === server.playerPort) await binding.public.refresh(force);
@@ -1436,7 +1566,7 @@ export class PerServerPublicAddresses {
   }
   /** Wait for an in-flight enable (if any) and run an immediate reachability check once the server is listening. */
   async probeNow(server: PublicServer): Promise<PublicStatus> {
-    if (server.sharedGroupAddress === true) return this.status(server);
+    if (server.sharedGroupAddress === true || server.loopbackUnavailable === true) return this.status(server);
     const binding = this.bindings.get(server.id);
     if (!binding || binding.error || binding.port !== server.playerPort) return this.status(server);
     binding.lastState = server.state;
@@ -1446,16 +1576,18 @@ export class PerServerPublicAddresses {
     return this.status(server);
   }
   async disable(server: PublicServer): Promise<PublicStatus> {
+    this.enabling.delete(server.id);
     ++this.reservationRevision;
     const binding = this.bindings.get(server.id);
-    if (binding) { ++binding.generation; binding.pending = undefined; await binding.public.disable(); binding.error = undefined; }
+    if (binding) { ++binding.generation; binding.pending = undefined; binding.retryable = false; await binding.public.disable(); binding.error = undefined; }
     return this.status(server);
   }
   /**
    * The server was deleted from this PC: delete its playit tunnel and free its Minecraft port. When playit cannot
    * confirm the deletion, the reservation stays (nothing can inherit the route) and releaseOrphans() retries later.
    */
-  async release(serverId: string): Promise<{ released: boolean; detail: string }> {
+  async release(serverId: string): Promise<{ released: boolean; detail: string; agentPending?:boolean; agentRetired?:boolean }> {
+    this.enabling.delete(serverId);
     const directory = createHash('sha256').update(serverId).digest('hex');
     // A Bedrock tunnel goes with the server; a failure keeps its record, so releaseOrphans() retries it next launch.
     let bedrockFailure: string | null = null, rustFailure: string | null = null, voiceFailure: string | null = null;
@@ -1484,6 +1616,11 @@ export class PerServerPublicAddresses {
       if (rustFailure) return { released: false, detail: `The server’s Rust address could not be removed from playit yet (${rustFailure}). SeedHost keeps trying automatically.` };
       if (voiceFailure) return { released: false, detail: `The server’s voice chat address could not be removed from playit yet (${voiceFailure}). SeedHost keeps trying automatically.` };
       if (bedrockFailure) return { released: false, detail: `The server’s Bedrock address could not be removed from playit yet (${bedrockFailure}). SeedHost keeps trying automatically.` };
+      if(result.released && this.agentFor(serverId)!==this.owner){
+        const hadAgent=await this.agentApproved(serverId);
+        if(!await this.retireWorld(serverId))return {...result,agentPending:true};
+        return {...result,agentRetired:hadAgent};
+      }
       return result;
     } finally { ++this.reservationRevision; }
   }
@@ -1500,17 +1637,21 @@ export class PerServerPublicAddresses {
   private async retireUnused(liveServerIds: Iterable<string>): Promise<{ retired: boolean; pending?: boolean; agentId: string | null; detail: string }> {
     const kept = (detail: string) => ({ retired: false, agentId: null, detail });
     if (this.closed) return kept('SeedHost is closing.');
-    if ([...liveServerIds].length) return kept('Other worlds on this PC still use its playit agent.');
-    if ([...this.bindings.values()].some((binding) => binding.pending) || this.connecting) return kept('A playit address is being set up on this PC.');
+    const live=[...liveServerIds];
+    if (live.some(id=>this.agentFor(id)===this.owner)) return kept('Other worlds on this PC still use its playit agent.');
+    if ([...this.bindings.values()].some((binding) => binding.pending) || this.connecting.size) return kept('A playit address is being set up on this PC.');
     try {
+      // Only verified world-owned routes are independent of the legacy agent.
+      const separate = new Set<string>();
+      for (const id of live) if (await this.agentFor(id).hasSaved()) separate.add(path.basename(this.agentDir(id)));
       const servers = await readdir(path.join(this.root, 'public-servers')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
-      if (servers.length) return kept('A playit address on this PC is still to be removed or still in use.');
+      if (servers.some(name=>!separate.has(name))) return kept('A playit address on this PC is still to be removed or still in use.');
       const bedrock = await readdir(path.join(this.root, 'public-bedrock')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
-      if (bedrock.some((name) => name.endsWith('.json'))) return kept('A Bedrock address on this PC is still to be removed.');
+      if (bedrock.some((name) => name.endsWith('.json') && !separate.has(name.slice(0,-5)))) return kept('A Bedrock address on this PC is still to be removed.');
       const rust = await readdir(path.join(this.root, 'public-rust')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
-      if (rust.some((name) => name.endsWith('.json'))) return kept('A Rust address on this PC is still to be removed.');
+      if (rust.some((name) => name.endsWith('.json') && !separate.has(name.slice(0,-5)))) return kept('A Rust address on this PC is still to be removed.');
       const voice = await readdir(path.join(this.root, 'public-voice')).catch((error) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
-      if (voice.some((name) => name.endsWith('.json'))) return kept('A voice chat address on this PC is still to be removed or still in use.');
+      if (voice.some((name) => name.endsWith('.json') && !separate.has(name.slice(0,-5)))) return kept('A voice chat address on this PC is still to be removed or still in use.');
     } catch { return kept('SeedHost could not check which playit addresses this PC still has.'); }
     if (!await this.owner.hasSaved()) return kept('No playit agent is saved on this PC.');
     if (this.deps.deleteEmptyAgent) {
@@ -1521,7 +1662,9 @@ export class PerServerPublicAddresses {
     }
     const agentId = await this.owner.retire();
     this.key = undefined;
-    await rm(this.pendingFile, { force: true }).catch(() => undefined);
+    const remaining = (await this.readPending()).filter(id=>this.agentFor(id)!==this.owner);
+    if(remaining.length)await this.writePending(remaining);
+    else await rm(this.pendingFile, { force: true }).catch(() => undefined);
     return { retired: true, agentId, detail: 'This PC’s playit agent was stopped and forgotten here.' };
   }
   /**
@@ -1544,7 +1687,9 @@ export class PerServerPublicAddresses {
       if (this.closed || binding.generation !== generation) return;
       await this.agentKey();
       if (this.closed || binding.generation !== generation) return;
-      await binding.public.enable(); await binding.public.settled();
+      // The keeper itself selects a replacement loopback listener if its saved port is busy.
+      // Follow it only through the normal saved-tunnel and previous-route checks.
+      await binding.public.enable({ moveTunnel: true }); await binding.public.settled();
     })().catch(error => { if (binding.generation === generation) binding.error = String((error as Error).message).slice(0, 300); })
       .finally(() => { ++this.reservationRevision; if (binding.generation === generation) binding.pending = undefined; });
     return this.groupGatewayStatus(groupFingerprint);
@@ -1626,8 +1771,10 @@ export class PerServerPublicAddresses {
 
   /** Remove addresses left behind by servers that no longer exist on this PC (deleted before automatic cleanup
    * existed, or a deletion playit could not confirm). Bindings of servers still in the library are never touched. */
-  async releaseOrphans(liveServerIds: Iterable<string>): Promise<Array<{ serverId: string; released: boolean; detail: string }>> {
+  async releaseOrphans(liveServerIds: Iterable<string>, closedGroups: Iterable<string> = []): Promise<Array<{ serverId: string; released: boolean; detail: string }>> {
     if (this.closed) return [];
+    const closed = new Set([...closedGroups].filter(fp=>/^[a-f0-9]{64}$/.test(fp)).map(groupGatewayId));
+    const protectedId = (id:string) => live.has(id) || (isGroupGatewayId(id) && !closed.has(id));
     const live = new Set(liveServerIds), base = path.join(this.root, 'public-servers');
     const entries = await readdir(base, { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     const results: Array<{ serverId: string; released: boolean; detail: string }> = [];
@@ -1636,11 +1783,13 @@ export class PerServerPublicAddresses {
       if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
       const saved = await readFile(path.join(base, entry.name, 'public-address', 'playit.json'), 'utf8').then(JSON.parse).catch(() => null);
       const serverId = saved?.serverId;
-      if (typeof serverId !== 'string' || !/^[\w-]{1,128}$/.test(serverId) || createHash('sha256').update(serverId).digest('hex') !== entry.name || live.has(serverId) || isGroupGatewayId(serverId)) continue;
+      if (typeof serverId !== 'string' || !/^[\w-]{1,128}$/.test(serverId) || createHash('sha256').update(serverId).digest('hex') !== entry.name || protectedId(serverId)) continue;
       try { results.push({ serverId, ...await this.release(serverId) }); }
       catch (error) { results.push({ serverId, released: false, detail: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) }); }
     }
-    // A deleted server's Bedrock or Rust tunnel whose deletion playit could not confirm (its Java address may be gone already).
+    // release() already handled every route of these deleted worlds. Other
+    // entries retry independently: Bedrock and voice can both be pending.
+    const handled = new Set(results.map(entry => entry.serverId));
     for (const kind of ['bedrock', 'rust', 'voice'] as const) {
     const bedrockBase = path.join(this.root, `public-${kind}`);
     const bedrockEntries = await readdir(bedrockBase).catch(error => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
@@ -1650,10 +1799,21 @@ export class PerServerPublicAddresses {
       if (!match) continue;
       const saved = await readFile(path.join(bedrockBase, name), 'utf8').then(JSON.parse).catch(() => null);
       const serverId = saved?.serverId;
-      if (typeof serverId !== 'string' || !/^[\w-]{1,128}$/.test(serverId) || createHash('sha256').update(serverId).digest('hex') !== match[1] || (!(kind === 'voice' && saved.removing === true) && (live.has(serverId) || isGroupGatewayId(serverId))) || results.some(entry => entry.serverId === serverId)) continue;
+      if (typeof serverId !== 'string' || !/^[\w-]{1,128}$/.test(serverId) || createHash('sha256').update(serverId).digest('hex') !== match[1] || (saved.removing !== true && protectedId(serverId)) || handled.has(serverId)) continue;
+      // A new start may be about to overwrite yesterday’s removal marker.
+      if (this.closed || (protectedId(serverId) && this.udpJobs.has(`${kind}:${serverId}`))) continue;
       try { await (kind === 'rust' ? this.disableRust(serverId) : kind === 'voice' ? this.removeVoice(serverId) : this.disableBedrock(serverId)); results.push({ serverId, released: true, detail: `The deleted server’s ${kind === 'rust' ? 'Rust' : kind === 'voice' ? 'voice chat' : 'Bedrock'} address was removed.` }); }
       catch (error) { results.push({ serverId, released: false, detail: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) }); }
     }
+    }
+    // An empty agent may outlive its tunnel if the account session expired.
+    const dirs=await readdir(path.join(this.root,'world-agents'),{withFileTypes:true}).catch(()=>[]);
+    for(const entry of dirs){
+      if(this.closed || !entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name))continue;
+      const data=await readFile(path.join(this.root,'world-agents',entry.name,'world.json'),'utf8').then(JSON.parse).catch(()=>null);
+      const id=data?.serverId;
+      if(typeof id!=='string'||!/^[\w-]{1,128}$/.test(id)||path.basename(this.agentDir(id))!==entry.name||protectedId(id)||results.some(r=>r.serverId===id))continue;
+      try {results.push({serverId:id,...await this.release(id)});}catch{results.push({serverId:id,released:false,detail:'Agent removal pending.'});}
     }
     return results;
   }
@@ -1661,7 +1821,7 @@ export class PerServerPublicAddresses {
     for (const server of servers) {
       if (server.game === 'rust') {
         // Its saved record means the address is on; it only needs this PC's agent running again.
-        if (existsSync(this.rustFile(server.id)) && await this.owner.hasSaved()) void this.enableRust(server, server.playerPort).catch(() => undefined);
+        if (existsSync(this.rustFile(server.id)) && await this.agentFor(server.id).hasSaved()) void this.enableRust(server, server.playerPort).catch(() => undefined);
         continue;
       }
       if (server.sharedGroupAddress === true) continue;
@@ -1675,11 +1835,44 @@ export class PerServerPublicAddresses {
   }
   // ---- Bedrock: a second, UDP tunnel per server on the same approved agent. ----
   private readonly bedrock = new Map<string, BedrockStatus>();
-  private readonly bedrockPending = new Map<string, Promise<BedrockStatus>>();
+  // A listener can move, or be turned off, before playit answers. Serialize only
+  // this world's route, coalesce identical requests, and let deletion drain an
+  // already-issued create before looking up the tunnel it must remove.
+  private readonly udpJobs = new Map<string, { agent: PublicAddress | null; port: number | null; job: Promise<unknown>; stale?: boolean }>();
+  private queueUdp<T>(kind: 'bedrock' | 'voice', id: string, port: number | null, work: (current: () => boolean) => Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error('Public address manager is closed'));
+    const route = `${kind}:${id}`, agent = port === null ? null : this.agentFor(id);
+    const previous = this.udpJobs.get(route);
+    if (previous?.port === port && previous.agent === agent && !previous.stale) return previous.job as Promise<T>;
+    const current = (): boolean => {
+      const active = this.udpJobs.get(route);
+      return !this.closed && active?.job === job && !active.stale;
+    };
+    const job: Promise<T> = Promise.resolve(previous?.job).catch(() => undefined).then(() => work(current)).finally(() => {
+      if (this.udpJobs.get(route)?.job === job) this.udpJobs.delete(route);
+    });
+    this.udpJobs.set(route, { agent, port, job });
+    return job;
+  }
+  private readonly cancelUdpReads = new Set<() => void>();
+  private udpApi(current?: () => boolean): PublicAddressDeps['api'] {
+    return async (key, route, body) => {
+      const reading = route === '/v1/tunnels/list';
+      if (this.closed || (!reading && current && !current())) throw new Error('Address setup cancelled');
+      if (!reading) return this.deps.api(key, route, body);
+      // Don't block Quit on a read, or let a stale cleanup list delete a
+      // tunnel that was just reopened. Never abandon an issued write.
+      let cancel!: () => void;
+      const stopped = new Promise<never>((_, reject) => { cancel = () => reject(new Error('Address setup cancelled')); });
+      this.cancelUdpReads.add(cancel);
+      try { return await Promise.race([this.deps.api(key, route, body), stopped]); }
+      finally { this.cancelUdpReads.delete(cancel); }
+    };
+  }
   private bedrockFile(serverId: string): string { return path.join(this.root, 'public-bedrock', createHash('sha256').update(serverId).digest('hex') + '.json'); }
-  private async agentIdentity(): Promise<{ key: string; agentId: string }> {
-    const key = await this.agentKey();
-    const cached = this.owner.knownAgentId();
+  private async agentIdentity(id:string): Promise<{ key: string; agentId: string }> {
+    const key = await this.agentKey(id);
+    const cached = this.agentFor(id).knownAgentId();
     if (cached && uuid(cached)) return { key, agentId: cached };
     const data = await this.deps.api(key, '/v1/agents/rundata');
     if (!uuid(data?.agent_id)) throw new Error('playit did not return a valid agent');
@@ -1694,7 +1887,7 @@ export class PerServerPublicAddresses {
     return null;
   }
   /** Where each server's Bedrock tunnel should point (Geyser's UDP port), so a failed one can be set up again later. */
-  private readonly bedrockTargets = new Map<string, { server: PublicServer; localPort: number; attemptAt: number; awaitingAgent?: boolean }>();
+  private readonly bedrockTargets = new Map<string, { server: PublicServer; localPort: number; attemptAt: number; awaitingAgent?: boolean; tunnelId?: string }>();
   /**
    * Set failed Bedrock addresses up again: right after a (new) agent is approved (`force`), otherwise at most once per
    * `bedrockRetryMs` while the app looks. Geyser keeps listening on its port, so this needs no server restart.
@@ -1705,16 +1898,18 @@ export class PerServerPublicAddresses {
     const due = [...this.bedrockTargets.entries()].filter(([id, target]) => {
       const state = this.bedrockStatus(id).state;
       // 'pending' also covers an address playit had not assigned yet when it was made.
-      return (state === 'error' || state === 'pending') && (force || now - target.attemptAt >= wait);
+      return (state === 'error' || state === 'pending' || state === 'ready') && (force || now - target.attemptAt >= wait);
     });
-    if (!due.length || !await this.owner.hasSaved()) return;
+    if (!due.length) return;
     const servers = await this.deps.servers?.().catch(() => null) ?? null;
     for (const [id, target] of due) {
       if (this.closed || this.bedrockTargets.get(id) !== target) continue;
       const current = servers ? servers.find(entry => entry.id === id) : target.server;
       if (!current || current.sharedGroupAddress === true) continue;
       target.attemptAt = Date.now();
-      await this.enableBedrock(current, target.localPort).catch(() => undefined);
+      // A once-ready route can be disabled, moved or removed externally. A poll
+      // rechecks its exact identity but may not take it back or make another one.
+      await this.setupBedrock(current, target.localPort, target.awaitingAgent ? undefined : target.tunnelId).catch(() => undefined);
     }
   }
   /**
@@ -1724,41 +1919,62 @@ export class PerServerPublicAddresses {
   async enableBedrock(server: PublicServer, localPort: number): Promise<BedrockStatus> {
     if (this.closed) throw new Error('Public address manager is closed');
     if (server.sharedGroupAddress === true) throw new Error('A group world’s Bedrock address is carried by the hosting group’s own agent.');
-    const existing = this.bedrockPending.get(server.id);
-    if (existing) return existing;
-    const run = (async (): Promise<BedrockStatus> => {
-      if (!await this.owner.hasSaved()) return this.bedrockStatus(server.id);
-      this.bedrockTargets.set(server.id, { server, localPort, attemptAt: Date.now() });
-      this.bedrock.set(server.id, { state: 'creating', address: null, port: null, detail: 'Reserving the Bedrock address…' });
+    return this.setupBedrock(server, localPort);
+  }
+  private setupBedrock(server: PublicServer, localPort: number, expectedTunnelId?: string): Promise<BedrockStatus> {
+    return this.queueUdp('bedrock', server.id, localPort, async (current): Promise<BedrockStatus> => {
+      const cancelled: BedrockStatus = { state: 'off', address: null, port: null, detail: 'Bedrock address setup cancelled.' };
+      if (!current() || !await this.agentFor(server.id).hasSaved() || !current()) return cancelled;
+      const target = { server, localPort, attemptAt: Date.now(), tunnelId: expectedTunnelId };
+      this.bedrockTargets.set(server.id, target);
+      if (!expectedTunnelId) this.bedrock.set(server.id, { state: 'creating', address: null, port: null, detail: 'Reserving the Bedrock address…' });
       try {
-        const { key, agentId } = await this.agentIdentity();
+        const { key, agentId } = await this.agentIdentity(server.id);
         const name = `Seed Hosting Bedrock ${server.id}`;
-        await mkdir(path.dirname(this.bedrockFile(server.id)), { recursive: true });
-        // Remember the reservation before creating it, so deleting the server always finds it again.
-        await this.writeBedrockFile(server.id, { version: 1, serverId: server.id, agentId, name });
-        const { endpoint } = await ensureBedrockTunnel(this.deps.api, key, { agentId, name, localPort, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs });
+        if (!current()) return cancelled;
+        if (!expectedTunnelId) {
+          await mkdir(path.dirname(this.bedrockFile(server.id)), { recursive: true });
+          // Remember the reservation before creating it, so deleting the server always finds it again.
+          await this.writeBedrockFile(server.id, { version: 1, serverId: server.id, agentId, name });
+        }
+        const { endpoint, tunnelId } = await ensureBedrockTunnel(this.udpApi(current), key, { agentId, name, localPort, expectedTunnelId, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs });
+        if (!current()) return cancelled;
+        target.tunnelId = tunnelId;
         const status: BedrockStatus = endpoint
           ? { state: 'ready', address: endpoint.address, port: endpoint.port, detail: 'Bedrock players join with this address and port.' }
           : { state: 'pending', address: null, port: null, detail: 'playit is assigning the Bedrock address (usually under a minute)…' };
         this.bedrock.set(server.id, status);
         return { ...status };
       } catch (error) {
+        if (!current()) return cancelled;
         const status: BedrockStatus = { state: 'error', address: null, port: null, detail: String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300) };
         this.bedrock.set(server.id, status);
         return { ...status };
       }
-    })();
-    this.bedrockPending.set(server.id, run);
-    try { return await run; }
-    finally { if (this.bedrockPending.get(server.id) === run) this.bedrockPending.delete(server.id); }
+    });
   }
   /** Bedrock was turned off (or the server deleted): delete its Bedrock tunnel. The Java address is untouched. */
   async disableBedrock(serverId: string): Promise<BedrockStatus> {
-    const saved = await readFile(this.bedrockFile(serverId), 'utf8').then(JSON.parse).catch(() => null);
-    if (saved?.serverId === serverId && uuid(saved.agentId) && typeof saved.name === 'string') {
-      if (!await this.owner.hasSaved()) throw new Error('This PC’s playit agent is no longer approved, so the Bedrock tunnel could not be removed. Delete it in your playit account.');
-      const key = await this.agentKey();
-      await removeBedrockTunnels(this.deps.api, key, { agentId: saved.agentId, name: saved.name, pollMs: this.deps.pollMs });
+    this.bedrockTargets.delete(serverId);
+    this.bedrock.delete(serverId);
+    return this.queueUdp('bedrock', serverId, null, () => this.removeBedrock(serverId));
+  }
+  // Only an absent file means there is nothing to delete. A read failure or
+  // partial record must not discard the only way to retry a provider removal.
+  private async removalRecord(file: string, serverId: string, name: string) {
+    try {
+      const saved = JSON.parse(await readFile(file, 'utf8'));
+      if (saved?.serverId === serverId && uuid(saved.agentId) && saved.name === name) return saved;
+    } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; }
+    throw new Error('SeedHost could not read the saved tunnel details. Nothing was removed.');
+  }
+  private async removeBedrock(serverId: string): Promise<BedrockStatus> {
+    const saved = await this.removalRecord(this.bedrockFile(serverId), serverId, `Seed Hosting Bedrock ${serverId}`);
+    if (saved) {
+      if (saved.removing !== true) await durableWriteJson(this.bedrockFile(serverId), { ...saved, removing:true });
+      if (!await this.agentFor(serverId).hasSaved()) throw new Error('This PC’s playit agent is no longer approved, so the Bedrock tunnel could not be removed. Delete it in your playit account.');
+      const key = await this.agentKey(serverId);
+      await removeBedrockTunnels(this.udpApi(), key, { agentId: saved.agentId, name: saved.name, pollMs: this.deps.pollMs });
     }
     await rm(this.bedrockFile(serverId), { force: true });
     this.bedrock.delete(serverId); this.bedrockTargets.delete(serverId);
@@ -1769,19 +1985,27 @@ export class PerServerPublicAddresses {
   /** The voice address for a world or `groupGatewayId`, forwarding to `localPort`; null without an approved agent. Never opens a sign-in. */
   async voiceEndpoint(id: string, localPort: number): Promise<UdpEndpoint | null> {
     if (this.closed) throw new Error('Public address manager is closed');
-    if (!await this.owner.hasSaved()) return null;
-    const { key, agentId } = await this.agentIdentity(), name = VOICE_TUNNEL.prefix + id;
-    // Remembered before it is made, so deleting the server always finds it again.
-    await durableWriteJson(this.voiceFile(id), { version: 1, serverId: id, agentId, name }, { ensureDir: true });
-    return (await ensureUdpTunnel(this.deps.api, key, VOICE_TUNNEL, { agentId, name, localPort, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs })).endpoint;
+    return this.queueUdp('voice', id, localPort, async current => {
+      if (!current() || !await this.agentFor(id).hasSaved() || !current()) return null;
+      const { key, agentId } = await this.agentIdentity(id), name = VOICE_TUNNEL.prefix + id;
+      // Remembered before it is made, so deleting the server always finds it again.
+      await durableWriteJson(this.voiceFile(id), { version: 1, serverId: id, agentId, name }, { ensureDir: true });
+      try {
+        const result = await ensureUdpTunnel(this.udpApi(current), key, VOICE_TUNNEL, { agentId, name, localPort, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs });
+        return current() ? result.endpoint : null;
+      } catch (error) { if (!current()) return null; throw error; }
+    });
   }
   async removeVoice(id: string): Promise<void> {
-    const saved = await readFile(this.voiceFile(id), 'utf8').then(JSON.parse).catch(() => null);
-    if (saved?.serverId === id && uuid(saved.agentId) && typeof saved.name === 'string') {
+    return this.queueUdp('voice', id, null, () => this.deleteVoiceTunnel(id));
+  }
+  private async deleteVoiceTunnel(id: string): Promise<void> {
+    const saved = await this.removalRecord(this.voiceFile(id), id, VOICE_TUNNEL.prefix + id);
+    if (saved) {
       // Marked first: a removal playit can't confirm is tried again at the next launch, even for a world that is still here.
       if (saved.removing !== true) await durableWriteJson(this.voiceFile(id), { ...saved, removing: true });
-      if (!await this.owner.hasSaved()) throw new Error('This PC’s playit agent is no longer approved, so the voice chat tunnel could not be removed. Delete it in your playit account.');
-      await removeUdpTunnels(this.deps.api, await this.agentKey(), VOICE_TUNNEL, { agentId: saved.agentId, name: saved.name, pollMs: this.deps.pollMs });
+      if (!await this.agentFor(id).hasSaved()) throw new Error('This PC’s playit agent is no longer approved, so the voice chat tunnel could not be removed. Delete it in your playit account.');
+      await removeUdpTunnels(this.udpApi(), await this.agentKey(id), VOICE_TUNNEL, { agentId: saved.agentId, name: saved.name, pollMs: this.deps.pollMs });
     }
     await rm(this.voiceFile(id), { force: true });
   }
@@ -1796,7 +2020,7 @@ export class PerServerPublicAddresses {
   /** The Rust address for a status poll: one that failed, or that playit had not assigned yet, is looked at again. */
   async refreshRust(server: PublicServer): Promise<RustPublicStatus> {
     const { state } = this.rustStatus(server.id), wait = state === 'pending' ? 10_000 : 60_000;
-    if (this.closed || !['pending', 'error'].includes(state) || Date.now() - (this.rustAttemptAt.get(server.id) ?? 0) < Math.min(wait, this.deps.bedrockRetryMs ?? wait) || !await this.owner.hasSaved()) return this.rustStatus(server.id);
+    if (this.closed || !['pending', 'error'].includes(state) || Date.now() - (this.rustAttemptAt.get(server.id) ?? 0) < Math.min(wait, this.deps.bedrockRetryMs ?? wait) || !await this.agentFor(server.id).hasSaved()) return this.rustStatus(server.id);
     return this.enableRust(server, server.playerPort);
   }
   async enableRust(server: PublicServer, localPort: number): Promise<RustPublicStatus> {
@@ -1805,18 +2029,18 @@ export class PerServerPublicAddresses {
     const existing = this.rustPending.get(server.id);
     if (existing) return existing;
     const run = (async (): Promise<RustPublicStatus> => {
-      if (!await this.owner.hasSaved()) {
+      if (!await this.agentFor(server.id).hasSaved()) {
         // Trigger playit agent approval via owner if not yet approved.
-        await this.owner.enable();
+        await this.agentFor(server.id).enable();
       }
-      if (!await this.owner.hasSaved()) {
+      if (!await this.agentFor(server.id).hasSaved()) {
         const st: RustPublicStatus = { state: 'pending', address: null, port: null, connectCommand: null, detail: 'Approve playit.gg in your browser to reserve a Rust UDP address.' };
         this.rust.set(server.id, st);
         return { ...st };
       }
       this.rust.set(server.id, { state: 'creating', address: null, port: null, connectCommand: null, detail: 'Reserving Rust UDP address on playit.gg…' });
       try {
-        const { key, agentId } = await this.agentIdentity();
+        const { key, agentId } = await this.agentIdentity(server.id);
         const name = `Seed Hosting Rust ${server.id}`;
         await mkdir(path.dirname(this.rustFile(server.id)), { recursive: true });
         const file = this.rustFile(server.id), temporary = `${file}.${randomUUID()}.tmp`;
@@ -1848,10 +2072,12 @@ export class PerServerPublicAddresses {
     finally { if (this.rustPending.get(server.id) === run) this.rustPending.delete(server.id); }
   }
   async disableRust(serverId: string): Promise<RustPublicStatus> {
+    await this.rustPending.get(serverId);
     const saved = await readFile(this.rustFile(serverId), 'utf8').then(JSON.parse).catch(() => null);
     if (saved?.serverId === serverId && uuid(saved.agentId) && typeof saved.name === 'string') {
-      if (!await this.owner.hasSaved()) throw new Error('This PC’s playit agent is no longer approved, so the Rust tunnel could not be removed. Delete it in your playit account.');
-      const key = await this.agentKey();
+      if (saved.removing !== true) await durableWriteJson(this.rustFile(serverId), { ...saved, removing:true });
+      if (!await this.agentFor(serverId).hasSaved()) throw new Error('This PC’s playit agent is no longer approved, so the Rust tunnel could not be removed. Delete it in your playit account.');
+      const key = await this.agentKey(serverId);
       await removeRustTunnels(this.deps.api, key, { agentId: saved.agentId, name: saved.name, pollMs: this.deps.pollMs });
     }
     await rm(this.rustFile(serverId), { force: true });
@@ -1869,8 +2095,13 @@ export class PerServerPublicAddresses {
 
   async close(): Promise<void> {
     this.closed = true;
+    for (const cancel of this.cancelUdpReads) cancel();
     for (const binding of this.bindings.values()) { ++binding.generation; await binding.public.close(); }
+    await Promise.all([...this.agents.values()].map(agent=>agent.close()));
     await this.owner.close();
+    // Already-sent mutations can still land. The last job on each route
+    // drains its predecessors; no new setup polls are issued while closed.
+    await Promise.allSettled([...this.udpJobs.values()].map(({ job }) => job));
   }
 }
 

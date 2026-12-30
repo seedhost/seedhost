@@ -12,6 +12,22 @@ async function harness(backend,helpers,confirm=async()=>true,helperForSelected=a
  return (method,payload)=>handler({sender:{id:1},senderFrame:mainFrame},method,payload);
 }
 const signedIn={status:async()=>({signedIn:true,online:true,username:'alex'})};
+test('Create group cannot bind another world if the selection changes during the account read', async () => {
+  for (const back of [false,true]) {
+    const other = 'b'.repeat(32), wait = Promise.withResolvers(), started = Promise.withResolvers();
+    let selected = id, created = 0, joined = 0;
+    const accounts = {status:async()=>{ started.resolve();await wait.promise;return signedIn.status(); }};
+    const backend = {getState:async()=>({server:{id:selected},relay:null}),selectServer:async next=>{selected=next;},joinHostingGroup:async()=>{joined++;}};
+    const helpers = {create:async()=>{created++;return {host:{startGroup:async()=>({enabled:false}),ownerInvite:async()=>({code:'test'})}};},disbandedGroupFingerprints:async()=>[]};
+    const invoke = await harness(backend,helpers,undefined,undefined,accounts);
+    const result = invoke('accountStartGroup').catch(e=>e);
+    await started.promise;
+    try {await invoke('selectServer',{id:other});if(back)await invoke('selectServer',{id});} finally {wait.resolve();}
+    const answer=await result;
+    assert.equal(created,0);assert.equal(joined,0);assert.match(answer.message,/selected|world changed/i);
+  }
+});
+
 test('group creation starts group control without forcing always-on opt-in or touching another server',async()=>{
  const calls=[];const state={server:{id,name:'QA'},servers:[{id,playerPort:25565}],relay:null};
  const backend={getState:async()=>state,joinHostingGroup:async p=>calls.push(['join',p]),saveRelay:async p=>calls.push(['saveRelay',p])};

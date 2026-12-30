@@ -200,3 +200,22 @@ test('a voice chat address playit could not remove keeps the agent and is remove
   assert.deepEqual((await manager.releaseOrphans(['world-a'])).map((entry) => [entry.serverId, entry.released]), [['world-a', true]]);
   assert.deepEqual(tunnels, []);
 });
+
+test('per-server: turning off Bedrock offline retries even when the Java world still exists', async (t) => {
+  const root = await mkdtemp(path.join(process.env.TMPDIR, 'bedrock-public-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const playit = fakePlayit();
+  let refuse = false;
+  const api = async (key, route, payload) => { if (refuse && route === '/tunnels/delete') throw new Error('playit is unreachable'); return playit.api(key, route, payload); };
+  const manager = new PerServerPublicAddresses(root, { vault: { encrypt: (v) => Buffer.from('encrypted:' + v), decrypt: (v) => v.toString().slice(10) }, externalAgent: true, adoptKey: async () => KEY,
+    createVisibleMs: 200, pollMs: 1, claim: async () => { throw new Error('x'); }, probe: async () => true, api });
+  t.after(() => manager.close());
+  await manager.connectAgent(); await manager.connected();
+  await manager.enableBedrock({ id: 'gone', playerPort: 25601, state: 'running' }, 19132);
+  refuse = true;
+  await assert.rejects(manager.disableBedrock('gone'));
+  refuse=false;
+  const results=await manager.releaseOrphans(['gone']);
+  assert.equal(results[0]?.released,true);
+  assert.equal(playit.tunnels.filter(t=>t.tunnel_type==='minecraft-bedrock').length,0);
+});

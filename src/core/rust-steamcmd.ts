@@ -1,12 +1,12 @@
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { chmod, lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { durableWriteFile, durableWriteJson } from './atomic-fs.js';
+import { durableWriteFile, durableWriteJson, renameRetryingWindowsLock, syncDirectory } from './atomic-fs.js';
 import { streamDownloadToFile } from './download-stream.js';
 import { readZip } from './zip.js';
-import { rustExecutableName } from './rust-config.js';
+import { assertRustDirectory, readRustConfig, rustExecutableName } from './rust-config.js';
 
 export const RUST_STEAM_APP_ID = '258550';
 export const STEAMCMD_WIN_URL = 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip';
@@ -72,26 +72,100 @@ function validateAllowedUrl(rawUrl: string, allowedHosts: Set<string>, testOrigi
   return url.href;
 }
 
-async function safeExtractZipInto(archivePath: string, destinationDir: string): Promise<string[]> {
+async function clearOxideMarker(serverDir: string): Promise<void> {
+  try { await rm(path.join(serverDir, '.seedhost-oxide.json'), { force: true }); }
+  catch (cause) { throw new Error('The Oxide marker could not be removed. Check the folder and retry.', { cause }); }
+}
+
+async function safeExtractZipInto(archivePath: string, destinationDir: string, signal?: AbortSignal, oxide?: OxideMetadata): Promise<void> {
+  signal?.throwIfAborted();
   const entries = await readZip(archivePath, {
     maxEntries: 4096,
     maxEntryBytes: 128 * 1024 * 1024,
     maxTotalBytes: 256 * 1024 * 1024,
     maxArchiveBytes: 256 * 1024 * 1024,
   });
-  const baseResolved = path.resolve(destinationDir);
-  await mkdir(baseResolved, { recursive: true });
-  const written: string[] = [];
-  for (const entry of entries) {
-    const target = path.resolve(baseResolved, entry.name);
-    if (!target.startsWith(baseResolved + path.sep) && target !== baseResolved) {
-      throw new Error(`Zip entry escapes destination directory: ${entry.name}`);
+  if (oxide) {
+    if (!entries.some(entry => /^RustDedicated_Data\/Managed\/Oxide\.(?:Core|Rust)\.dll$/i.test(entry.name) && entry.data.length)) {
+      throw new Error('The Oxide package is missing its managed runtime. Try downloading it again.');
     }
-    await mkdir(path.dirname(target), { recursive: true });
-    await durableWriteFile(target, entry.data, { ensureDir: true });
-    written.push(entry.name);
+    // An update supplies runtime files, never a saved game, a user's plugins or SeedHost state.
+    if (entries.some(entry => /^(?:server\/|oxide\/(?:plugins|plugins-disabled|config|data|lang)\/|seedhost-rust\.json$|\.seedhost-)/i.test(entry.name))) {
+      throw new Error('The Oxide package would replace server or plugin data. Nothing was installed.');
+    }
+    for (const name of ['plugins', 'config', 'data']) {
+      const folder = path.join(destinationDir, 'oxide', name);
+      await assertRustDirectory(destinationDir, folder);
+      await mkdir(folder, { recursive: true });
+    }
+    entries.push({ name: '.seedhost-oxide.json', data: Buffer.from(JSON.stringify(oxide)) });
+  } else if (!entries.some(entry => entry.name.toLowerCase() === 'steamcmd.exe' && entry.data.length)) {
+    throw new Error('The SteamCMD archive is missing steamcmd.exe or it is empty');
   }
-  return written;
+
+  // An interrupted unzip must not leave a mixed set of DLLs or a launcher that skips the next download.
+  const base = path.resolve(destinationDir);
+  const stage = await mkdtemp(path.join(base, '.seedhost-runtime-'));
+  const written: Array<{ target: string; backup: string | null }> = [];
+  let keepStage = false;
+  try {
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      const target = path.resolve(base, entry.name);
+      if (!target.startsWith(base + path.sep)) throw new Error(`Zip entry escapes destination directory: ${entry.name}`);
+      await assertRustDirectory(base, path.dirname(target));
+      const previous = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (previous && (!previous.isFile() || previous.isSymbolicLink())) throw new Error(`Expected a regular file at ${entry.name}`);
+      const backup = previous ? path.join(stage, entry.name) : null;
+      if (backup) {
+        await mkdir(path.dirname(backup), { recursive: true });
+        await copyFile(target, backup);
+      }
+      signal?.throwIfAborted();
+      try {
+        await durableWriteFile(target, entry.data, { ensureDir: true, dirSync: false });
+      } catch (error) {
+        // A drive can report an error after replacing the target. Include this file in the
+        // rollback only if the attempted bytes landed. If unreadable, retain the originals.
+        try {
+          const info = await lstat(target).catch((failure: NodeJS.ErrnoException) => {
+            if (failure.code === 'ENOENT') return null;
+            throw failure;
+          });
+          if (!info && backup) keepStage = true; // never erase the only remaining copy
+          if (info?.isFile() && info.size === entry.data.length && (await readFile(target)).equals(entry.data)) {
+            written.push({ target, backup });
+          }
+        } catch { keepStage = true; }
+        throw error;
+      }
+      written.push({ target, backup });
+      await syncDirectory(path.dirname(target));
+    }
+    signal?.throwIfAborted();
+  } catch (error) {
+    for (const { target, backup } of written.reverse()) {
+      try {
+        await assertRustDirectory(base, path.dirname(target));
+        if (backup) await renameRetryingWindowsLock(backup, target);
+        else await rm(target, { force: true });
+      } catch { keepStage = true; }
+    }
+    if (keepStage) {
+      // The old marker cannot attest a partially rolled back Oxide install.
+      let warning = '';
+      try {
+        if (oxide && (await readRustConfig(base))?.modFramework === 'oxide') await clearOxideMarker(base);
+      } catch { warning = ' The displayed Oxide version may be stale.'; }
+      throw new Error(`Could not restore every runtime file. Originals kept in ${stage}.${warning} Retry the update before starting.`, { cause: error });
+    }
+    throw error;
+  } finally {
+    if (!keepStage) await rm(stage, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+  }
 }
 
 export function steamCmdExecutablePath(steamCmdDir: string, platform: string = process.platform): string {
@@ -108,7 +182,7 @@ function steamCmdFailure({ code, tail }: { code: number | null; tail: string }):
   }
   const why = state === '0x202' || /not enough disk space|disk space/i.test(tail) ? 'There is not enough free space on this drive. Rust needs about 10 GB to download and more while it unpacks. Free up some space, then try again.'
     : state === '0x602' || /disk write failure/i.test(tail) ? 'Steam couldn’t write the Rust files to this drive. The drive may be nearly full or in a format Steam can’t install to (it needs NTFS on Windows, not exFAT or FAT32). Use another drive, then try again.'
-      : state || /timed? ?out|no connection|failed to (?:connect|install)/i.test(tail) ? 'Steam couldn’t finish downloading Rust. Check your internet connection and try again: the download continues where it stopped.' : null;
+      : state || /timed? ?out|no connection|failed to (?:connect|install)/i.test(tail) ? 'Steam couldn’t finish downloading Rust. Check your internet connection and try again.' : null;
   return why ? new Error(why, { cause: new Error(raw) }) : new Error(raw);
 }
 
@@ -126,8 +200,11 @@ export async function ensureSteamCmd(options: {
     throw new Error('Rust Dedicated Server via SteamCMD is supported on Windows and Linux hosts');
   }
   const exe = steamCmdExecutablePath(options.steamCmdDir, platform);
-  const existing = await lstat(exe).catch(() => null);
-  if (existing && existing.isFile() && !existing.isSymbolicLink()) {
+  const existing = await lstat(exe).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (existing && existing.isFile() && !existing.isSymbolicLink() && existing.size > 0) {
     return exe;
   }
 
@@ -150,8 +227,9 @@ export async function ensureSteamCmd(options: {
       validateUrl: (u) => { validateAllowedUrl(u.href, ALLOWED_STEAM_HOSTS, testOrigin); },
     });
     options.onProgress?.({ phase: 'steamcmd-extract', percent: 50, detail: 'Extracting SteamCMD…' });
+    options.signal?.throwIfAborted();
     if (platform === 'win32') {
-      await safeExtractZipInto(tmpArchive, options.steamCmdDir);
+      await safeExtractZipInto(tmpArchive, options.steamCmdDir, options.signal);
     } else {
       await new Promise<void>((resolve, reject) => {
         execFile('tar', ['-xzf', tmpArchive, '-C', options.steamCmdDir], { shell: false, timeout: 60_000 }, (err) => {
@@ -162,8 +240,8 @@ export async function ensureSteamCmd(options: {
       await chmod(exe, 0o755).catch(() => undefined);
     }
     const verified = await lstat(exe).catch(() => null);
-    if (!verified || !verified.isFile()) {
-      throw new Error(`SteamCMD archive did not contain ${path.basename(exe)}`);
+    if (!verified || !verified.isFile() || !verified.size) {
+      throw new Error(`SteamCMD archive did not contain a non-empty ${path.basename(exe)}`);
     }
     return exe;
   } finally {
@@ -179,6 +257,7 @@ export async function installOrUpdateRustServer(options: {
   testOnly?: RustInstallerTestOnly;
   signal?: AbortSignal;
 }): Promise<RustRuntimeMetadata> {
+  options.signal?.throwIfAborted();
   const platform = options.testOnly?.platform ?? process.platform;
   const steamCmd = await ensureSteamCmd({
     steamCmdDir: options.steamCmdDir,
@@ -209,12 +288,20 @@ export async function installOrUpdateRustServer(options: {
   const spawnCmd = isNodeScript ? process.execPath : steamCmd;
   const spawnArgs = isNodeScript ? [steamCmd, ...args] : args;
 
+  // Validation may replace the modded DLLs and then fail. In Oxide mode invalidate the
+  // old claim before handing the files to SteamCMD, not just after a successful exit.
+  // In Vanilla mode a leftover marker signals a mismatch: keep it until validation succeeds.
+  const wantsOxide = validate && (await readRustConfig(options.serverDir))?.modFramework === 'oxide';
+  options.signal?.throwIfAborted();
+  if (wantsOxide) await clearOxideMarker(options.serverDir);
+
   // A freshly downloaded SteamCMD updates itself on its first run, prints "Update complete, launching..." and exits
   // with code 7 without installing anything; run it again (bounded).
   const MAX_SELF_UPDATE_RUNS = 3;
   for (let run = 1; ; run++) {
+    options.signal?.throwIfAborted();
     const outcome = await runSteamCmdOnce();
-    if (outcome.code === 0) break;
+    if (outcome.code === 0 && !outcome.jobFailure) break;
     if (outcome.code === 7 && run < MAX_SELF_UPDATE_RUNS) {
       options.onProgress?.({ phase: 'rust-download', percent: 0, detail: 'SteamCMD updated itself; starting the Rust download…' });
       continue;
@@ -223,7 +310,7 @@ export async function installOrUpdateRustServer(options: {
     throw steamCmdFailure(outcome);
   }
 
-  function runSteamCmdOnce(): Promise<{ code: number | null; tail: string }> {
+  function runSteamCmdOnce(): Promise<{ code: number | null; tail: string; jobFailure?: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(spawnCmd, spawnArgs, {
       cwd: options.steamCmdDir,
@@ -233,19 +320,28 @@ export async function installOrUpdateRustServer(options: {
     });
 
     const tailLines: string[] = [];
-    const onChunk = (buf: Buffer | string) => {
-      for (const rawLine of buf.toString('utf8').split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        tailLines.push(line.slice(0, 300));
-        if (tailLines.length > 20) tailLines.shift();
-        const parsed = parseSteamCmdProgressLine(line);
-        if (parsed) options.onProgress?.(parsed);
-      }
+    let jobFailure: string | undefined;
+    const onLine = (raw: string) => {
+      const line = raw.trim();
+      if (!line || options.signal?.aborted) return;
+      tailLines.push(line.slice(0, 300));
+      if (tailLines.length > 20) tailLines.shift();
+      // A previous installation may already have a valid executable. Don't use it to turn an
+      // explicit failed update into success just because the downloader exited normally.
+      if (/error!\s+(?:failed to install )?app ['"]?258550\b/i.test(line)) jobFailure = line.slice(0, 300);
+      const parsed = parseSteamCmdProgressLine(line);
+      if (parsed) options.onProgress?.(parsed);
     };
-
-    child.stdout.on('data', onChunk);
-    child.stderr.on('data', onChunk);
+    for (const stream of [child.stdout, child.stderr]) {
+      let rest = '';
+      stream.setEncoding('utf8');
+      stream.on('data', (chunk: string) => {
+        const lines = (rest + chunk).split(/[\r\n]/);
+        rest = lines.pop()!.slice(0, 4096);
+        for (const line of lines) onLine(line);
+      });
+      stream.on('end', () => onLine(rest));
+    }
 
     const onAbort = () => {
       try { child.kill('SIGKILL'); } catch { /* ignore */ }
@@ -259,7 +355,7 @@ export async function installOrUpdateRustServer(options: {
     });
     child.on('close', (code) => {
       options.signal?.removeEventListener('abort', onAbort);
-      resolve({ code, tail: tailLines.slice(-6).join(' | ') });
+      resolve({ code, tail: jobFailure ?? tailLines.slice(-6).join(' | '), jobFailure });
     });
   });
   }
@@ -270,6 +366,7 @@ export async function installOrUpdateRustServer(options: {
   if (!exeStat || !exeStat.isFile()) {
     throw new Error(`SteamCMD completed, but ${exeName} was not found in ${options.serverDir}`);
   }
+  if (!exeStat.size) throw new Error(`SteamCMD left ${exeName} empty. Check free disk space, then try again.`);
   if (platform !== 'win32') {
     await chmod(exePath, 0o755).catch(() => undefined);
   }
@@ -280,6 +377,8 @@ export async function installOrUpdateRustServer(options: {
     platform,
     executable: exePath,
   };
+  options.signal?.throwIfAborted(); // Publishing the runtime metadata commits this installation.
+  if (validate && !wantsOxide) await clearOxideMarker(options.serverDir);
   await durableWriteJson(path.join(options.serverDir, '.seedhost-rust-runtime.json'), meta, { ensureDir: true });
   options.onProgress?.({ phase: 'done', percent: 100, detail: 'Rust Dedicated Server is up to date.' });
   return meta;
@@ -362,17 +461,12 @@ export async function installOrUpdateOxide(options: {
     });
 
     options.onProgress?.({ phase: 'oxide-extract', percent: 75, detail: 'Installing Oxide/uMod into Rust server…' });
-    await safeExtractZipInto(tmpArchive, options.serverDir);
-    await mkdir(path.join(options.serverDir, 'oxide', 'plugins'), { recursive: true });
-    await mkdir(path.join(options.serverDir, 'oxide', 'config'), { recursive: true });
-    await mkdir(path.join(options.serverDir, 'oxide', 'data'), { recursive: true });
-
     const oxideMeta: OxideMetadata = {
       version,
       installedAt: Date.now(),
       assetName: asset.name,
     };
-    await durableWriteJson(path.join(options.serverDir, '.seedhost-oxide.json'), oxideMeta, { ensureDir: true });
+    await safeExtractZipInto(tmpArchive, options.serverDir, options.signal, oxideMeta);
     options.onProgress?.({ phase: 'done', percent: 100, detail: `Oxide ${version} installed.` });
     return oxideMeta;
   } finally {
@@ -396,5 +490,4 @@ export async function removeOxideToVanilla(options: {
     testOnly: options.testOnly,
     signal: options.signal,
   });
-  await rm(path.join(options.serverDir, '.seedhost-oxide.json'), { force: true }).catch(() => undefined);
 }

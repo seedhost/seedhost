@@ -6,7 +6,7 @@
 type Tag = { type: number; value: unknown };
 type Compound = Map<string, Tag>;
 type List = { of: number; items: unknown[] };
-const MAX_BYTES = 8 * 1024 * 1024, MAX_DEPTH = 64;
+const MAX_BYTES = 8 * 1024 * 1024, MAX_DEPTH = 64, MAX_ITEMS = 100000;
 
 class Reader {
   at = 0;
@@ -30,7 +30,7 @@ class Reader {
       case 8: return this.text();
       case 9: {
         const of = this.byte(), count = this.take(4).readInt32BE(), items: unknown[] = [];
-        if (count < 0 || count > 100000 || of > 12 || (count > 0 && of === 0)) throw new Error('The server list is damaged');
+        if (count < 0 || count > MAX_ITEMS || of > 12 || (count > 0 && of === 0)) throw new Error('The server list is damaged');
         for (let i = 0; i < count; i++) items.push(this.value(of, depth + 1));
         return { of, items } satisfies List;
       }
@@ -81,14 +81,33 @@ export function withServer(bytes: Buffer | null, world: { name: string; address:
   const list = (root.get('servers')?.value as List | undefined) ?? { of: 10, items: [] };
   const entries = list.items as Compound[], ip = (entry: Compound) => decode(entry.get('ip')?.value).toLowerCase();
   const current = entries.find((entry) => ip(entry) === world.address.toLowerCase());
-  const old = world.oldAddress ? entries.find((entry) => ip(entry) === world.oldAddress!.toLowerCase()) : undefined;
-  const entry = current ?? old;
+  // A destination already listed independently is the player's, not a link we can rename or claim.
+  if (current && world.oldAddress?.toLowerCase() !== world.address.toLowerCase()) return null;
+  const old = world.oldAddress ? entries.filter(entry => ip(entry) === world.oldAddress!.toLowerCase()) : [];
+  const matches = old.length > 1 ? old.filter(entry => world.oldName && entry.get('name')?.value === encode(world.oldName)) : old;
+  if (old.length > 1 && matches.length !== 1) throw new Error('More than one server uses the old address. Check the duplicate entries in Minecraft.');
+  const entry = matches[0];
   if (entry) {
     const rename = Boolean(world.oldName) && world.oldName !== world.name && decode(entry.get('name')?.value) === world.oldName;
-    if (entry === current && !rename) return null;
+    if (current && !rename) return null;
     entry.set('ip', { type: 8, value: encode(world.address) });
     if (rename) entry.set('name', { type: 8, value: encode(world.name) });
   } else entries.unshift(new Map<string, Tag>([['name', { type: 8, value: encode(world.name) }], ['ip', { type: 8, value: encode(world.address) }]]));
+  // A successful write must not produce a list that the next sync cannot read.
+  if (entries.length > MAX_ITEMS) throw new Error('The server list is too large');
   root.set('servers', { type: 9, value: { of: 10, items: entries } satisfies List });
+  const result = Buffer.concat([Buffer.from([10, 0, 0]), encodeValue(10, root)]);
+  if (result.length > MAX_BYTES) throw new Error('The server list is too large');
+  return result;
+}
+
+/** Drop only the unique entry delivered to this instance. Preserve player edits and all unknown NBT. */
+export function withoutServer(bytes: Buffer, name: string, address: string): Buffer | null {
+  const root = parse(bytes), list = root.get('servers')?.value as List | undefined;
+  if (!list) return null;
+  const matches = (list.items as Compound[]).filter(entry => entry.get('name')?.value === encode(name)
+    && decode(entry.get('ip')?.value).toLowerCase() === address.toLowerCase());
+  if (matches.length !== 1) return null;
+  list.items.splice(list.items.indexOf(matches[0]!), 1);
   return Buffer.concat([Buffer.from([10, 0, 0]), encodeValue(10, root)]);
 }

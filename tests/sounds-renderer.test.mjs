@@ -83,6 +83,8 @@ async function openApp(t, { state = appState(), storage = null, fail = [] } = {}
       if (failing(method)) throw new Error('TEST ' + method + ' failure');
       // The foreground notification hub authorizes one local sound when the window is visible.
       if (method === 'notify') return { level: 'important', duplicate: false, shown: false, sound: true };
+      // A missing settings reply correctly produces an error sound, independent of updates.
+      if (method === 'notifySettings') return { windows: true, sound: true };
       if (method === 'startServer') { f.state.server.state = 'starting'; f.state.servers[0].state = 'starting'; return undefined; }
       if (method === 'stopServer') { f.state.server.state = 'stopping'; f.state.servers[0].state = 'stopping'; return undefined; }
       if (method === 'createSnapshot') return { id: 's2' };
@@ -216,6 +218,7 @@ test('a finished update download plays the transfer cue once; one already staged
   await page.locator('#settings-tab').click();
   await page.locator('#settings-cat-app').click();
   await page.waitForFunction(() => !document.getElementById('update-restart').hidden);
+  assert.equal(await page.locator('#notify-sound').isChecked(), true, 'notification preferences loaded');
   await page.waitForTimeout(300);
   assert.deepEqual(await takeNotes(page), [], 'an update staged by a background check is not announced');
 

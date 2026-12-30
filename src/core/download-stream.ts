@@ -156,13 +156,9 @@ export async function streamDownloadToFile(
         const status = response.status;
         const headers = response.headers;
         await response.body?.cancel().catch(() => undefined);
-        const err = Object.assign(new Error(`HTTP ${status}`), { status });
-        if (attempt < retries && RETRYABLE_HTTP_STATUS.has(status)) {
-          retryWaitMs = retryDelayMs(attempt, headers);
-          lastError = err;
-          continue;
-        }
-        throw err;
+        // Use the common catch/finally path so the stall watch is disposed before the abortable delay.
+        if (attempt < retries && RETRYABLE_HTTP_STATUS.has(status)) retryWaitMs = retryDelayMs(attempt, headers);
+        throw Object.assign(new Error(`HTTP ${status}`), { status });
       }
       const declared = Number(response.headers.get('content-length') ?? '0');
       if (Number.isFinite(declared) && declared > options.maxBytes) {
@@ -179,7 +175,9 @@ export async function streamDownloadToFile(
       reader = response.body.getReader();
       let bytes = 0;
       for (;;) {
+        watch.signal.throwIfAborted();
         const chunk = await reader.read();
+        watch.signal.throwIfAborted();
         if (chunk.done) break;
         watch.progressed();
         const buf = chunk.value;
@@ -201,6 +199,8 @@ export async function streamDownloadToFile(
       }
       if (options.sync) await handle.sync();
       await handle.close();
+      // A buffered response can finish normally even after cancellation during a write or fsync.
+      watch.signal.throwIfAborted();
       handle = undefined;
       const hashes: Record<string, string> = {};
       for (const [alg, h] of hashers) hashes[alg] = h.digest('hex');
@@ -218,7 +218,7 @@ export async function streamDownloadToFile(
         || (typeof status === 'number' ? RETRYABLE_HTTP_STATUS.has(status) : error instanceof TypeError || /ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR|fetch failed|socket/i.test(String(error)));
       if (attempt < retries && retryable) {
         lastError = err;
-        retryWaitMs = retryDelayMs(attempt);
+        retryWaitMs ??= retryDelayMs(attempt);
       } else {
         throw err;
       }

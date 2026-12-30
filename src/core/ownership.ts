@@ -98,6 +98,20 @@ export class OwnershipLedger {
       throw error;
     }
   }
+  /** Only a genuinely empty ledger may be treated as pre-acceptance. A missing state row
+   * alongside durable history is damage, not permission to reset the lineage or roll back an install. */
+  private recoverableState(db: DatabaseSync): OwnershipState | undefined {
+    const state = this.readState(db);
+    if (state) return state;
+    for (const table of ['accepted_offers', 'accepted_offer_details', 'withdrawn_offers']) {
+      // Some older ledgers predate the detail and withdrawal tables.
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
+          db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) {
+        throw new Error('The ownership record is missing but handoff history remains. Keep this copy and restore the original ownership record.');
+      }
+    }
+    return undefined;
+  }
   /** A consistent copy of the whole ledger (for moving a group's authority to another PC). */
   async copyTo(file:string):Promise<void>{
     const db=this.openReadDatabase();
@@ -120,7 +134,7 @@ export class OwnershipLedger {
   async statusOrNull():Promise<OwnershipState|undefined>{
     try{await access(this.file);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}
     const db=this.openReadDatabase();
-    try{return this.readState(db);}
+    try{return this.recoverableState(db);}
     finally{db.close();}
   }
   /**
@@ -197,7 +211,7 @@ export class OwnershipLedger {
     try{
       db.exec('BEGIN IMMEDIATE');
       try{
-        const result=change(this.readState(db),db);
+        const result=change(this.recoverableState(db),db);
         db.prepare('INSERT INTO ownership (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(1,JSON.stringify(result.state));
         db.exec('COMMIT');
         return result.value;
@@ -265,8 +279,13 @@ export class OwnershipLedger {
           s.state==='owned'&&s.owner===this.deviceId&&!s.offer&&typeof s.lineage==='string'&&s.lineage===offer.lineage&&offer.generation>s.generation;
         if(!adopt)throw new Error('Stale or conflicting ownership offer');
       }
-      db.prepare('INSERT OR IGNORE INTO accepted_offers (id) VALUES (?)').run(offer.id);
-      db.prepare('INSERT OR IGNORE INTO accepted_offer_details (id,data) VALUES (?,?)').run(offer.id,JSON.stringify(offer));
+      // An offer id names one immutable receipt. A retry is acknowledged by the caller;
+      // it must never commit a new generation against the old id, even after a round trip.
+      if (s?.acceptedOfferId === offer.id ||
+          !db.prepare('INSERT OR IGNORE INTO accepted_offers (id) VALUES (?)').run(offer.id).changes ||
+          !db.prepare('INSERT OR IGNORE INTO accepted_offer_details (id,data) VALUES (?,?)').run(offer.id, JSON.stringify(offer)).changes) {
+        throw new Error('Stale or conflicting ownership receipt');
+      }
       return {state:{version:1,lineage:offer.lineage,owner:this.deviceId,generation:offer.generation,snapshotId:offer.snapshotId,state:'owned',acceptedOfferId:offer.id},value:undefined};
     });
   }
@@ -277,7 +296,7 @@ export class OwnershipLedger {
   async cancelTransfer(offerId:string,authenticatedTarget:string):Promise<void>{
     await this.transaction(s=>{
       if(!s||s.owner!==this.deviceId||s.state!=='offered'||s.offer?.id!==offerId||s.offer.target!==authenticatedTarget)throw new Error('Ownership cancellation mismatch');
-      const {offer:_withdrawn,...rest}=s;
+      const {offer:_withdrawn,checkoutPhase:_phase,checkoutCompletions:_count,...rest}=s;
       return {state:{...rest,state:'owned'},value:undefined};
     });
   }
@@ -289,7 +308,9 @@ export class OwnershipLedger {
   async abandonUnansweredOffer(offerId:string,authenticatedTarget:string):Promise<void>{
     await this.transaction(s=>{
       if(!s||s.owner!==this.deviceId||s.state!=='offered'||s.offer?.id!==offerId||s.offer.target!==authenticatedTarget)throw new Error('Ownership cancellation mismatch');
-      const {offer:_withdrawn,...rest}=s;
+      // An offline peer may already have accepted the world. Only pre-completion is provably safe.
+      if(s.checkoutPhase!=='streaming'||s.checkoutCompletions!==0)throw new Error('That PC may already have the world. Open SeedHost there, then retry the hand-off to that same PC.');
+      const {offer:_withdrawn,checkoutPhase:_phase,checkoutCompletions:_count,...rest}=s;
       return {state:{...rest,state:'uncertain' as const},value:undefined};
     });
   }
@@ -318,9 +339,14 @@ export class OwnershipLedger {
   async markUncertain():Promise<void>{
     await this.transaction(s=>{if(!s||s.owner!==this.deviceId)throw new Error('Ownership not held');return {state:{...s,state:'uncertain'},value:undefined};});
   }
-  async recoverStopped(confirmedStopped:boolean):Promise<void>{
+  async recoverStopped(confirmedStopped:boolean,snapshotId?:string):Promise<void>{
     if(!confirmedStopped)throw new Error('Confirm the previous process is stopped before recovery');
-    await this.transaction(s=>{if(!s||s.owner!==this.deviceId||s.state!=='uncertain'||s.offer)throw new Error('Ownership cannot be recovered safely from this state');return {state:{...s,state:'owned'},value:undefined};});
+    if(snapshotId!==undefined&&!/^[a-f0-9]{64}$/.test(snapshotId))throw new Error('Invalid recovery snapshot');
+    // A recovered world must never be restartable at the old revision, even after a power cut.
+    await this.transaction(s=>{
+      if(!s||s.owner!==this.deviceId||s.state!=='uncertain'||s.offer)throw new Error('Ownership cannot be recovered safely from this state');
+      return {state:{...s,state:'owned',snapshotId:snapshotId??s.snapshotId},value:undefined};
+    });
   }
   async confirmTransfer(offerId:string,authenticatedTarget:string):Promise<void>{
     await this.transaction(s=>{

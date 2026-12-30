@@ -209,3 +209,143 @@ test('a deleted managed library cannot satisfy a new dependency', async t => {
   assert.match(result.pack.problem,/dependent.*lib/i);
   assert.deepEqual(await mods(game()),[]);
 });
+
+test('deleted world leaves only player entries and preserves the launcher instance',async t=>{
+  const {host,install,game}=await setup(t), pack=await install({'mods/a.jar':'keep'});
+  const {unlinkLauncherServer}=await import('../dist/src/core/launcher-sync.js');
+  const f=path.join(game(),'servers.dat'), original=await readFile(f);
+  await writeFile(f,'broken');await assert.rejects(async()=>unlinkLauncherServer(pack,host));
+  await writeFile(f,withServer(original,{name:'Friend',address:'friend.example'}));
+  assert.equal(await unlinkLauncherServer(pack,host),true);
+  assert.deepEqual(readServerList(await readFile(f)),[{name:'Friend',ip:'friend.example'}]);
+  assert.deepEqual(await mods(game()),['a.jar']);
+});
+test('version change still updates join address without mixing in incompatible mods',async t=>{
+  const {host,install,game,want}=await setup(t), pack=await install({'mods/a.jar':'keep'});
+  const out=await syncLauncherPack(pack,await want({}, {address:'new.example',gameVersion:'26.4'}),'changed',host);
+  assert.match(out.pack.problem,/again/);assert.deepEqual(await mods(game()),['a.jar']);
+  assert.equal(readServerList(await readFile(path.join(game(),'servers.dat')))[0].ip,'new.example');
+});
+
+test('Modrinth generated list stays linked after address change and deletion',async t=>{
+  const {home,host,install,game,want}=await setup(t),pack=await install({});
+  const {link,stat}=await import('node:fs/promises'), f=path.join(game(),'servers.dat');
+  const dir=path.join(home,'ModrinthApp/synced-options/servers/generated/local_'+randomUUID());
+  await mkdir(dir,{recursive:true});const mirror=path.join(dir,'servers.dat');await link(f,mirror);
+  const next=await syncLauncherPack(pack,await want({},{address:'updated.example'}),'sig',host);
+  assert.equal(readServerList(await readFile(mirror))[0].ip,'updated.example');
+  const {unlinkLauncherServer}=await import('../dist/src/core/launcher-sync.js');
+  await unlinkLauncherServer(next.pack,host);assert.equal((await stat(f)).nlink,2);
+  assert.deepEqual(readServerList(await readFile(mirror)),[]);
+});
+
+test('disabled mod stays disabled when its jar name changes',async t=>{
+  const {host,install,game,want}=await setup(t),pack=await install({'mods/old.jar':'placeholder'});
+  const {writeZip}=await import('../dist/src/core/zip.js');
+  const jar=(f,version)=>writeZip(f,[{name:'fabric.mod.json',data:Buffer.from(JSON.stringify({schemaVersion:1,id:'lights',version,environment:'client'}))}]);
+  const old=path.join(game(),'mods/old.jar');await rm(old);await jar(old,'1.0');pack.files['mods/old.jar']=await fileHash(old);
+  await rename(old,old+'.disabled');const src=path.join(game(),'next.jar');await jar(src,'2.0');
+  const next=await want({});next.files.push({name:'mods/lights-2.jar',path:src});
+  await syncLauncherPack(pack,next,'next',host);assert.deepEqual(await mods(game()),['lights-2.jar.disabled']);
+});
+
+test('Iris rewrites its properties: migrate the managed selection, keep player settings and shader toggle',async t=>{
+  const {host,install,game,want}=await setup(t);
+  const iris='config/iris.properties', old='MakeUp-UltraFast-9.6c.zip';
+  const pack=await install({[iris]:`shaderPack=${old}\nenableShaders=true\n`,['shaderpacks/'+old]:'old'});
+  const config=path.join(game(),iris);
+  await writeFile(config,`#Iris\nshaderPack=${old}\nshowUpdateMessage=false\nenableShaders=false\n`);
+  await syncLauncherPack(pack,await want({[iris]:'shaderPack=photon_v1.4.zip\nenableShaders=true\n','shaderpacks/photon_v1.4.zip':'zip'}),'photon',host);
+  assert.equal(await readFile(config,'utf8'),'#Iris\nshaderPack=photon_v1.4.zip\nshowUpdateMessage=false\nenableShaders=false\n');
+});
+test('a regenerated Modrinth list is repaired even when the source signature did not change',async t=>{
+  const {host,install,game,want}=await setup(t),pack=await install({});
+  const f=path.join(game(),'servers.dat'), original=await readFile(f);
+  const {pack:next}=await syncLauncherPack(pack,await want({},{address:'changed.test'}),'v2',host);
+  await writeFile(f,original);
+  const {reconcileLauncherList}=await import('../dist/src/core/launcher-sync.js');
+  await reconcileLauncherList(next,host);
+  assert.deepEqual(readServerList(await readFile(f)),[{name:'Hills',ip:'changed.test'}]);
+});
+
+test('removed mod when its jar name changes',async t=>{
+  const {host,install,game,want}=await setup(t),pack=await install({'mods/old.jar':'placeholder'});
+  const {writeZip}=await import('../dist/src/core/zip.js');
+  const jar=(f,version)=>writeZip(f,[{name:'fabric.mod.json',data:Buffer.from(JSON.stringify({schemaVersion:1,id:'lights',version,environment:'client'}))}]);
+  const old=path.join(game(),'mods/old.jar');await rm(old);await jar(old,'1.0');pack.files['mods/old.jar']=await fileHash(old);
+  await rm(old);const src=path.join(game(),'next.jar');await jar(src,'2.0');
+  const next=await want({});next.files.push({name:'mods/lights-2.jar',path:src});
+  await syncLauncherPack(pack,next,'next',host);assert.deepEqual(await mods(game()),[]);
+});
+
+for (const choice of ['removed', 'disabled', 'unchanged'])
+  test(`launcher: ${choice} preference survives the server dropping and re-adding a renamed mod`, async (t) => {
+    const { host, install, game, want, home } = await setup(t),
+      pack = await install({ 'mods/lights-v1.jar': 'placeholder' });
+    const { writeZip } = await import('../dist/src/core/zip.js');
+    const jar = (f, version) =>
+      writeZip(f, [
+        {
+          name: 'fabric.mod.json',
+          data: Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'lights', version, environment: 'client' })),
+        },
+      ]);
+    const old = path.join(game(), 'mods/lights-v1.jar');
+    await rm(old);
+    await jar(old, '1.0');
+    pack.files['mods/lights-v1.jar'] = await fileHash(old);
+    pack.modIds = { 'mods/lights-v1.jar': 'lights' };
+    if (choice === 'disabled') await rename(old, old + '.disabled');
+    if (choice === 'removed') await rm(old);
+    let step = await syncLauncherPack(pack, await want({}), 'removed-server-side', host);
+    assert.deepEqual(await mods(game()), []);
+    for (const v of [2, 3]) {
+      await writeLauncherPacks(home, [step.pack]);
+      const [reopened] = await readLauncherPacks(home);
+      const src = path.join(home, `lights-${v}.jar`);
+      await jar(src, v + '.0');
+      const next = await want({});
+      next.files.push({ name: `mods/lights-${v}.jar`, path: src });
+      step = await syncLauncherPack(reopened, next, 'v' + v, host);
+      assert.equal(step.pack.problem, null);
+      assert.deepEqual(
+        await mods(game()),
+        choice === 'removed' ? [] : [`lights-${v}.jar${choice === 'disabled' ? '.disabled' : ''}`],
+      );
+    }
+  });
+
+test('legacy removal is remembered across a host-side gap, even when the old pack only knew file hashes', async (t) => {
+  const { host, install, game, want, home } = await setup(t);
+  const pack = await install({ 'mods/lights-v1.jar': 'original', 'mods/unrelated.jar': 'other' });
+  assert.equal(pack.modIds, undefined);
+  await rm(path.join(game(), 'mods/lights-v1.jar'));
+  // Neither the game nor the server has the old file now. Still remove the unrelated managed mod.
+  const gap = await syncLauncherPack(pack, await want({}), 'host-removed', host);
+  assert.deepEqual(await mods(game()), []);
+  assert.equal(gap.pack.problem, null);
+  await writeLauncherPacks(home, [gap.pack]);
+  const [reopened] = await readLauncherPacks(home);
+  const { writeZip } = await import('../dist/src/core/zip.js');
+  const jar = path.join(home, 'lights-v2.jar');
+  await writeZip(jar, [
+    {
+      name: 'fabric.mod.json',
+      data: Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'lights', version: '2.0', environment: 'client' })),
+    },
+  ]);
+  const desired = await want({});
+  desired.files.push({ name: 'mods/lights-v2.jar', path: jar });
+  const retry = await syncLauncherPack(reopened, desired, 'host-returned', host);
+  assert.deepEqual(await mods(game()), []);
+  assert.match(retry.pack.problem, /removed mod|renamed/i);
+  assert.equal(retry.pack.signature, null);
+  // Restoring the original name resolves the ambiguity without overwriting a player's replacement file.
+  await writeFile(path.join(game(), 'mods/lights-v1.jar'), 'personal replacement');
+  const resumed = await syncLauncherPack(retry.pack, await want({}), 'matched-again', host);
+  assert.equal(resumed.pack.problem, null);
+  assert.equal(await readFile(path.join(game(), 'mods/lights-v1.jar'), 'utf8'), 'personal replacement');
+  const again = await syncLauncherPack(resumed.pack, desired, 'user-reviewed', host);
+  assert.equal(again.pack.problem, null);
+  assert.deepEqual(await mods(game()), ['lights-v1.jar', 'lights-v2.jar']);
+});

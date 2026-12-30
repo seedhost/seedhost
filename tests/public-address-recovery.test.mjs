@@ -60,6 +60,21 @@ test('after a port change, Try again moves this world’s own tunnel and frees t
   await f.manager.close(); f.open(); assert.equal((await f.on(moved, {})).address, address, 'and it lasts');
 });
 
+test('a port Start had to change takes the address along with an ordinary start, to that port only', async t => {
+  const f = await playit(t), address = (await f.on(world('a', 25565))).address, moved = world('a', 25570);
+  f.manager.allowPortMove('a', 25570);
+  assert.match((await f.on(world('a', 25571), {})).detail, /port changed.*Try again/i, 'a port someone typed in later still waits for them'); assert.equal(f.port(0), 25565);
+  const status = await f.on(moved, {});
+  assert.deepEqual([status.state, status.address, f.port(0), f.tunnels.length, f.count('/tunnels/update')], ['reachable', address, 25570, 1, 1]);
+  await f.manager.assertCanStart(world('b', 25565));
+});
+
+test('a port Start had to change never takes over a tunnel someone re-routed on playit.gg', async t => {
+  const f = await playit(t); await f.on(world('a', 25565)); f.setPort(0, 30000); f.manager.allowPortMove('a', 25570);
+  const status = await f.on(world('a', 25570), {});
+  assert.deepEqual([status.state, status.address, f.port(0), f.count('/tunnels/update')], ['error', null, 30000, 0]);
+});
+
 test('a tunnel someone re-routed on playit.gg is still never moved', async t => {
   const f = await playit(t); await f.on(world('a', 25565)); f.setPort(0, 30000);
   const status = await f.on(world('a', 25570));

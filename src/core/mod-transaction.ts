@@ -39,6 +39,8 @@ export async function syncModDirectory(directory: string): Promise<void> {
 
 export interface ModInstallIntent { kind: 'server' | 'client'; name: string }
 export interface ModInstallTransaction { file: string; text: string; dev: number; ino: number }
+// Repair can encounter an incomplete UTF-8 sequence. Compare and, if needed, restore those bytes verbatim.
+type InstallReceipt = Omit<ModInstallTransaction, 'text'> & { text: string | Buffer };
 
 /** Failure is an ordinary rollback only if the metadata is provably unchanged, including file identity. */
 export async function modIndexFingerprint(serverDir: string): Promise<string> {
@@ -79,11 +81,13 @@ export async function beginModInstall(serverDir: string, items: ModInstallIntent
   try { await handle.writeFile(text); await handle.sync(); stat = await handle.stat(); }
   finally { await handle.close(); }
   await syncModDirectory(serverDir);
-  return { file, text, dev: stat.dev, ino: stat.ino };
+  const transaction = { file, text, dev: stat.dev, ino: stat.ino };
+  // A torn note must fail before publication, not only at cleanup.
+  await checkModInstallIntent(transaction);
+  return transaction;
 }
 
-/** Only a completed commit or a proven complete ordinary rollback may call this. */
-export async function finishModInstall(serverDir: string, transaction: ModInstallTransaction): Promise<void> {
+async function checkModInstallIntent(transaction: InstallReceipt): Promise<void> {
   const stat = await lstat(transaction.file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.dev !== transaction.dev || stat.ino !== transaction.ino || stat.size !== Buffer.byteLength(transaction.text)) throw new Error(repairMessage);
   const handle = await open(transaction.file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -97,8 +101,13 @@ export async function finishModInstall(serverDir: string, transaction: ModInstal
       if (!bytesRead) break;
       size += bytesRead;
     }
-    if (data.subarray(0, size).toString('utf8') !== transaction.text) throw new Error(repairMessage);
+    if (!data.subarray(0, size).equals(Buffer.from(transaction.text))) throw new Error(repairMessage);
   } finally { await handle.close(); }
+}
+
+/** Only a completed commit or a proven complete ordinary rollback may call this. */
+export async function finishModInstall(serverDir: string, transaction: InstallReceipt): Promise<void> {
+  await checkModInstallIntent(transaction);
   try { await unlink(transaction.file); await syncModDirectory(serverDir); }
   catch (error) {
     let present = false;

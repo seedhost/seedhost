@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { IdentityVault } from './identity-store.js';
 import { AGENT_CHECK_IN_MS, PublicAddress, agentLogRefusal, createOnceAgentCheckedIn, playitAgentMissing, tunnelEndpoints, type PublicAddressDeps, type PublicStatus } from './public-address.js';
-import { ensureBedrockTunnel, removeBedrockTunnels, type BedrockEndpoint } from './bedrock-tunnel.js';
+import { confirmedBedrockEndpoint, ensureBedrockTunnel, removeBedrockTunnels, type BedrockEndpoint } from './bedrock-tunnel.js';
 import { PlayitApiRefusal } from './playit-network.js';
 import { ensureUdpTunnel, removeUdpTunnels, type UdpEndpoint } from './udp-tunnel.js';
 import { VOICE_TUNNEL } from './voice-chat.js';
@@ -122,6 +122,21 @@ export const GROUP_ADDRESS_SLOW = `playit is still preparing the group’s addre
 /** `hosting` marks a copy held only for the current hosting session (any leftover is deleted at the next start). */
 interface Stored { version: 1; record: SharedAddressRecord; encryptedKey: string; hosting: boolean }
 
+/** Only the single local port can move when a different computer takes its turn hosting. */
+function groupJavaPort(tunnel: any, agentId: string): number {
+  const details = tunnel?.origin?.details;
+  const fields = details?.config_data?.fields;
+  const changed = () => new Error('The group’s playit tunnel was changed outside SeedHost. It was not used.');
+  if (tunnel?.tunnel_type !== 'minecraft-java' || (tunnel.port_type != null && tunnel.port_type !== 'tcp') ||
+      details?.agent_id !== agentId || details.config_invalid || !Array.isArray(fields)) throw changed();
+  if (tunnel.user_enabled === false || tunnel.disabled_by_admin === true) throw new Error('The group’s playit tunnel is disabled in the playit account.');
+  const ip = fields.filter((field: any) => field?.name === 'local_ip');
+  const port = fields.filter((field: any) => field?.name === 'local_port');
+  if (ip.length !== 1 || ip[0].value !== '127.0.0.1' || port.length !== 1 ||
+      !/^\d{1,5}$/.test(String(port[0].value)) || !portOK(Number(port[0].value))) throw changed();
+  return Number(port[0].value);
+}
+
 export function validateSharedAddressRecord(value: unknown): SharedAddressRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid group public address');
   const row = value as Record<string, unknown>;
@@ -141,6 +156,19 @@ export function groupAddressDir(root: string, fingerprint: string): string {
 export const GROUP_ADDRESS_DELETED = 'The group’s address stopped working: its playit agent or tunnel was deleted on playit.gg. The group owner can set it up again.';
 /** The same, as a member sees it: only the owner can set the group's address up again. */
 export const GROUP_ADDRESS_DELETED_MEMBER = 'The group address was deleted on playit.gg. The owner needs to set it up again.';
+
+class MissingGroupTunnel extends Error {}
+
+function inspectGroupRoute(list: any, record: SharedAddressRecord, port: number, confirming = false) {
+  if (!Array.isArray(list?.tunnels) || list.tunnels.length > 1000 || list.tunnels.some((entry: any) => !uuid(entry?.id))) throw new Error('Unexpected playit tunnel list');
+  const tunnel = list.tunnels.find((entry: any) => entry?.id === record.tunnelId);
+  if (!tunnel && confirming) throw new Error('playit hasn’t confirmed the group’s tunnel yet. Try again.');
+  if (!tunnel) throw new MissingGroupTunnel('The group’s playit tunnel is gone. Ask the group owner to set the group address up again.');
+  const currentPort = groupJavaPort(tunnel, record.agentId);
+  const { hostname } = tunnelEndpoints(tunnel);
+  if (hostname !== record.address) throw new Error('The group’s public address changed at playit. No different address is advertised; ask the group owner to set it up again.');
+  return { ok: currentPort === port, tunnels: list.tunnels as any[] };
+}
 
 /** Whether starting the group's address failed because playit no longer has the group's agent or its tunnel. */
 export function groupAddressGoneAtPlayit(error: unknown): boolean {
@@ -182,6 +210,9 @@ export async function removeGroupAddress(api: SharedAddressDeps['api'], key: str
 export class GroupSharedAddress {
   private readonly dir: string;
   private credential?: PublicAddress;
+  private cancelHosting?: () => void;
+  private hostingQueue = Promise.resolve();
+  private setupRevision = 0;
   private running = false;
   private bedrock: BedrockEndpoint | null = null;
   /** Why the group's Bedrock address could not be published by this PC (the Java address is unaffected). */
@@ -189,6 +220,20 @@ export class GroupSharedAddress {
 
   constructor(readonly root: string, readonly fingerprint: string, private readonly deps: SharedAddressDeps) {
     this.dir = groupAddressDir(root, fingerprint);
+  }
+
+  // Stop, purge or a replacement start invalidates the old attempt immediately. Drain
+  // already-issued provider/file writes before another attempt can use the same agent.
+  private queueHosting<T>(work: (guard: () => void, cancelled: Promise<void>) => Promise<T>): Promise<T> {
+    ++this.setupRevision;
+    this.cancelHosting?.();
+    this.running = false;
+    let stopped = false;
+    const cancelled = new Promise<void>(resolve => { this.cancelHosting = () => { stopped = true; resolve(); }; });
+    const guard = () => { if (stopped) throw new Error('This PC is no longer starting the group’s address.'); };
+    const task = this.hostingQueue.then(() => work(guard, cancelled));
+    this.hostingQueue = task.then(() => {}, () => {});
+    return task;
   }
 
   private get storedFile(): string { return path.join(this.dir, 'shared.json'); }
@@ -245,6 +290,10 @@ export class GroupSharedAddress {
    * short-lived secret file and its log). The verified playit download in `bin` holds no secret and is kept.
    */
   async forget(): Promise<void> {
+    ++this.setupRevision;
+    await this.clearStored();
+  }
+  private async clearStored(): Promise<void> {
     if (this.credential) throw new Error('The group’s playit agent is still running on this PC');
     await rm(this.storedFile, { force: true });
     const agentDir = path.join(this.dir, 'public-address');
@@ -265,11 +314,45 @@ export class GroupSharedAddress {
    */
   async provision(port: number): Promise<{ record: SharedAddressRecord; key: string }> {
     if (!portOK(port)) throw new Error('Invalid Minecraft port for a group public address');
+    // A late list or create acknowledgement cannot publish an old setup
+    // after leaving, forgetting it, or switching to an active host session.
+    const revision = this.setupRevision;
+    const guard = () => { if (revision !== this.setupRevision) throw new Error('Group address setup was cancelled.'); };
     const existing = await this.pending();
-    if (existing) return existing;
+    guard();
+    if (existing) {
+      // The relay write can fail after the owner's approval succeeded. Check the cached
+      // route without ever repointing it: only the lease holder may move a live tunnel.
+      const { key, record } = existing;
+      try {
+        await this.verify(this.deps.api, key, record, record.port, false);
+        guard();
+        return existing;
+      } catch (error) {
+        guard();
+        if (error instanceof MissingGroupTunnel) {
+          const setup = await this.readSetup();
+          if (!setup || setup.agentId !== record.agentId || setup.tunnelId !== record.tunnelId || setup.tunnelName !== record.tunnelName ||
+              setup.port !== record.port || Date.now() - (await stat(this.setupFile)).mtimeMs < ADDRESS_READY_MS) {
+            throw new Error('playit hasn’t confirmed the group address. Wait a few minutes, then try again.');
+          }
+          try {
+            guard();
+            await this.verify(this.deps.api, key, record, record.port, false);
+            guard();
+            return existing;
+          } catch (again) { if (!(again instanceof MissingGroupTunnel)) throw again; }
+        } else if (!playitAgentMissing(error)) throw error;
+        // Confirmed deletion: resume the existing reservation below; setupTunnel
+        // checks again before creating anything and setupAgent reuses approval.
+      }
+    }
+    guard();
     if (this.credential) throw new Error('The group’s playit agent is running on this PC; stop hosting first');
     if (this.setupCredential) throw new Error('The group’s address is already being set up on this PC.');
-    await this.forget();
+    await this.clearStored();
+    guard();
+    let setup: PublicAddress | undefined;
     const trace = (line: string) => { try { this.deps.trace?.('group address: ' + line); } catch { /* tracing never breaks the setup */ } };
     try {
       trace('setup started');
@@ -278,12 +361,18 @@ export class GroupSharedAddress {
       // check for a while and only fail when the tunnel is made. Wherever that shows, the dead approval is thrown away
       // and the approval window opens again in the same press: at most once, so a press never loops.
       for (let attempt = 0; ; attempt++) {
-        const reused = await this.setupCredentialFor(port).hasSaved();
+        guard();
+        setup = this.setupCredentialFor(port);
+        const reused = await setup.hasSaved();
+        guard();
         try {
           ({ key, agentId } = await this.setupAgent(port, trace));
-          ({ tunnel, reservation } = await this.setupTunnel(key, agentId, port, trace));
+          guard();
+          ({ tunnel, reservation } = await this.setupTunnel(key, agentId, port, trace, guard));
+          guard();
           break;
         } catch (error) {
+          guard();
           if (!reused || attempt > 0 || !playitAgentMissing(error)) throw error;
           trace('playit no longer knows the agent approved earlier; approving a new one');
           await this.clearSetup();
@@ -292,15 +381,19 @@ export class GroupSharedAddress {
       const { hostname } = tunnelEndpoints(tunnel);
       const record = validateSharedAddressRecord({ version: 1, agentId, tunnelId: tunnel.id, tunnelName: reservation.tunnelName, address: hostname, port: reservation.port });
       await this.stopSetupAgent();
+      guard();
       await this.write(record, key, false);
+      guard();
       trace('tunnel ready: ' + hostname);
       return { record, key };
     } catch (error) {
       trace('failed: ' + String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300));
       throw error;
     } finally {
-      this.setupProgress = null;
-      await this.stopSetupAgent();
+      if (!this.setupCredential || this.setupCredential === setup) {
+        this.setupProgress = null;
+        await this.stopSetupAgent();
+      }
     }
   }
 
@@ -359,33 +452,52 @@ export class GroupSharedAddress {
    * The group's one tunnel: the one an earlier attempt created (found by its saved id or unique name), else a new
    * one. Waits for playit to see the agent online before creating it, and for playit to assign its address.
    */
-  private async setupTunnel(key: string, agentId: string, port: number, trace: (line: string) => void): Promise<{ tunnel: any; reservation: SetupReservation }> {
+  private async setupTunnel(key: string, agentId: string, port: number, trace: (line: string) => void, guard: () => void): Promise<{ tunnel: any; reservation: SetupReservation }> {
     const fastSteps = [300, 500, 750, 1000, 1500, 2000];
     const stepDelay = (attempt: number) => this.deps.pollMs !== undefined ? Math.max(1, this.deps.pollMs) : fastSteps[Math.min(attempt, fastSteps.length - 1)]!;
     const list = async (): Promise<any[]> => {
+      guard();
       const answer = await this.deps.api(key, '/v1/tunnels/list');
-      if (!Array.isArray(answer?.tunnels) || answer.tunnels.length > 1000) throw new Error('Unexpected playit tunnel list');
+      guard();
+      if (!Array.isArray(answer?.tunnels) || answer.tunnels.length > 1000 || answer.tunnels.some((entry: any) => !uuid(entry?.id))) throw new Error('Unexpected playit tunnel list');
       return answer.tunnels;
     };
     const ours = (tunnels: any[], reservation: SetupReservation) => {
-      const mine = tunnels.filter((entry: any) => uuid(entry?.id) && entry?.origin?.details?.agent_id === agentId && entry?.tunnel_type === 'minecraft-java');
-      return mine.find((entry: any) => reservation.tunnelId && entry.id === reservation.tunnelId) ?? mine.find((entry: any) => entry.name === reservation.tunnelName);
+      // A delayed list can omit the acknowledged ID. Never substitute another
+      // tunnel with its old name (or create a duplicate on a single empty list).
+      if (reservation.tunnelId) {
+        const saved = tunnels.find(entry => entry?.id === reservation.tunnelId);
+        if (!saved && tunnels.some(entry => entry?.name === reservation.tunnelName)) throw new Error('The group tunnel changed on playit.gg. Check its saved address.');
+        return saved;
+      }
+      const named = tunnels.filter(entry => entry?.name === reservation.tunnelName);
+      if (named.length > 1) throw new Error('More than one playit tunnel matches the group reservation. Check your playit account.');
+      return named[0];
     };
     let reservation = await this.readSetup();
     if (reservation && reservation.agentId !== agentId) reservation = null;
     let tunnel = reservation ? ours(await list(), reservation) : undefined;
+    if (reservation && !tunnel) {
+      // Match the personal-address settling window. After that a persistently
+      // deleted tunnel can be replaced, but only after a second lookup.
+      const age = Date.now() - (await stat(this.setupFile)).mtimeMs;
+      if (age < ADDRESS_READY_MS) return this.waitForSetupTunnel(list, ours, reservation, stepDelay, trace);
+      tunnel = ours(await list(), reservation);
+    }
     if (reservation && tunnel) trace('found the tunnel created earlier');
     if (!tunnel) {
       // Saved before the request: if the answer is lost, the next attempt finds the tunnel by this unique name.
       reservation = { version: 1, agentId, tunnelName: reservation?.tunnelName ?? `Seed Hosting ${randomUUID()}`, tunnelId: null, port };
+      guard();
       await this.writeSetup(reservation);
+      guard();
       this.step('Creating the group’s address…');
       let waiting = false;
       const request = { name: reservation.tunnelName, tunnel_type: 'minecraft-java', port_type: 'tcp', port_count: 1,
         origin: { type: 'agent', data: { agent_id: agentId, local_ip: '127.0.0.1', local_port: port } }, enabled: true,
         alloc: { type: 'region', details: { region: 'global' } }, firewall_id: null, proxy_protocol: null };
       const created = await createOnceAgentCheckedIn(() => this.deps.api(key, '/tunnels/create', request), {
-        waitMs: this.deps.agentReadyMs ?? AGENT_CHECK_IN_MS, pollMs: this.deps.pollMs,
+        waitMs: this.deps.agentReadyMs ?? AGENT_CHECK_IN_MS, pollMs: this.deps.pollMs, guard,
         waiting: () => {
           if (waiting) return;
           waiting = true;
@@ -394,18 +506,31 @@ export class GroupSharedAddress {
         },
         message: GROUP_AGENT_OFFLINE,
         refusal: () => agentLogRefusal(path.join(this.setupDir, 'public-address', 'agent.log'), GROUP_AGENT_OVER_LIMIT),
+      }).catch(async error => {
+        // A definitive refusal created nothing. Keep the approved agent but
+        // don't make its next attempt wait for a non-existent reservation.
+        guard();
+        if (error instanceof PlayitApiRefusal) await rm(this.setupFile, { force: true });
+        throw error;
       });
+      guard();
       if (uuid(created?.id)) { reservation = { ...reservation, tunnelId: created.id }; await this.writeSetup(reservation); }
       trace('tunnel created');
     }
+    return this.waitForSetupTunnel(list, ours, reservation!, stepDelay, trace);
+  }
+
+  private async waitForSetupTunnel(list: () => Promise<any[]>, ours: (tunnels: any[], reservation: SetupReservation) => any,
+    reservation: SetupReservation, stepDelay: (attempt: number) => number, trace: (line: string) => void) {
     this.step('playit is assigning the group’s address (usually under a minute)…');
     const deadline = Date.now() + (this.deps.addressReadyMs ?? ADDRESS_READY_MS);
     let announced = false;
     for (let attempt = 0; ; attempt++) {
-      tunnel = ours(await list(), reservation!);
+      const tunnel = ours(await list(), reservation);
       if (tunnel && tunnelEndpoints(tunnel).hostname) {
-        if (tunnel.id !== reservation!.tunnelId) { reservation = { ...reservation!, tunnelId: tunnel.id }; await this.writeSetup(reservation); }
-        return { tunnel, reservation: reservation! };
+        if (!uuid(tunnel.id) || groupJavaPort(tunnel, reservation.agentId) !== reservation.port) throw new Error('The group tunnel route changed during setup. Check your playit account.');
+        if (tunnel.id !== reservation.tunnelId) { reservation = { ...reservation, tunnelId: tunnel.id }; await this.writeSetup(reservation); }
+        return { tunnel, reservation };
       }
       if (tunnel && !announced) { announced = true; trace('playit is assigning the group’s address'); }
       if (Date.now() >= deadline) throw new Error(GROUP_ADDRESS_SLOW);
@@ -417,9 +542,12 @@ export class GroupSharedAddress {
     try {
       const row = JSON.parse(await readFile(this.setupFile, 'utf8'));
       if (row?.version !== 1 || !uuid(row.agentId) || typeof row.tunnelName !== 'string' || !/^Seed Hosting [a-f0-9-]{36}$/.test(row.tunnelName) ||
-        (row.tunnelId !== null && !uuid(row.tunnelId)) || !portOK(row.port)) return null;
+        (row.tunnelId !== null && !uuid(row.tunnelId)) || !portOK(row.port)) throw new Error('Invalid group setup record');
       return { version: 1, agentId: row.agentId, tunnelName: row.tunnelName, tunnelId: row.tunnelId, port: row.port };
-    } catch { return null; }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error('The group’s saved setup cannot be read or is damaged. No new tunnel was created.');
+    }
   }
 
   private async writeSetup(reservation: SetupReservation): Promise<void> {
@@ -444,29 +572,19 @@ export class GroupSharedAddress {
   }
 
   /** The group's tunnel as playit lists it, checked against the record; re-pointed to `port` on this PC if needed. */
-  private async verify(key: string, record: SharedAddressRecord, port: number): Promise<any[]> {
+  private async verify(api: SharedAddressDeps['api'], key: string, record: SharedAddressRecord, port: number, move = true): Promise<any[]> {
     const [data, initialList] = await Promise.all([
-      this.deps.api(key, '/v1/agents/rundata'),
-      this.deps.api(key, '/v1/tunnels/list'),
+      api(key, '/v1/agents/rundata'),
+      api(key, '/v1/tunnels/list'),
     ]);
     if (data?.agent_id !== record.agentId) throw new Error('The group’s playit key belongs to a different agent. It was not used; ask the group owner to set the address up again.');
-    const inspect = (list: any) => {
-      if (!Array.isArray(list?.tunnels) || list.tunnels.length > 1000) throw new Error('Unexpected playit tunnel list');
-      const tunnel = list.tunnels.find((entry: any) => entry?.id === record.tunnelId);
-      if (!tunnel) throw new Error('The group’s playit tunnel is gone. Ask the group owner to set the group address up again.');
-      const fields = tunnel?.origin?.details?.config_data?.fields;
-      if (tunnel?.tunnel_type !== 'minecraft-java' || tunnel?.origin?.details?.agent_id !== record.agentId || !Array.isArray(fields)) throw new Error('The group’s playit tunnel was changed outside SeedHost. It was not used.');
-      if (tunnel.user_enabled === false || tunnel.disabled_by_admin === true) throw new Error('The group’s playit tunnel is disabled in the playit account.');
-      const { hostname } = tunnelEndpoints(tunnel);
-      if (hostname !== record.address) throw new Error('The group’s public address changed at playit. No different address is advertised; ask the group owner to set it up again.');
-      const localIp = fields.filter((field: any) => field?.name === 'local_ip'), localPort = fields.filter((field: any) => field?.name === 'local_port');
-      return { ok: localIp.length === 1 && localPort.length === 1 && localIp[0].value === '127.0.0.1' && localPort[0].value === String(port), tunnels: list.tunnels as any[] };
-    };
+    const inspect = (list: any) => inspectGroupRoute(list, record, port);
     const first = inspect(initialList);
     if (first.ok) return first.tunnels;
+    if (!move) throw new Error('The group’s playit tunnel points to a different port. Check its settings before trying again.');
     // Same tunnel, same address: only where it forwards changes, to this PC's own Minecraft port.
-    await this.deps.api(key, '/tunnels/update', { tunnel_id: record.tunnelId, local_ip: '127.0.0.1', local_port: port, agent_id: record.agentId, enabled: true });
-    const second = inspect(await this.deps.api(key, '/v1/tunnels/list'));
+    await api(key, '/tunnels/update', { tunnel_id: record.tunnelId, local_ip: '127.0.0.1', local_port: port, agent_id: record.agentId, enabled: true });
+    const second = inspect(await api(key, '/v1/tunnels/list'));
     if (!second.ok) throw new Error('playit did not re-point the group’s tunnel to this PC’s Minecraft port. The address was not started here.');
     return second.tunnels;
   }
@@ -478,41 +596,81 @@ export class GroupSharedAddress {
   async startHosting(record: SharedAddressRecord, key: string, port: number, bedrockPort: number | null = null): Promise<SharedAddressRecord> {
     if (!portOK(port) || bedrockPort !== null && !portOK(bedrockPort)) throw new Error('Invalid Minecraft port for a group public address');
     const valid = validateSharedAddressRecord(record);
-    await this.stopHosting();
-    await this.write(valid, key, true);
-    try {
-      const tunnels = await this.verify(key, valid, port);
-      const startAgent = async () => {
+    return this.queueHosting(async (guard, cancelled) => {
+      guard();
+      await this.clearHosting();
+      guard();
+      let agentFailed = false, changedRoute = port !== valid.port;
+      let bedrock: Promise<string | null> | undefined;
+      const api: SharedAddressDeps['api'] = async (...args) => {
+        guard();
+        if (agentFailed) throw new Error('The group agent could not start.');
+        const request = this.deps.api(...args);
+        if (args[1] !== '/v1/tunnels/list' && args[1] !== '/v1/agents/rundata') {
+          changedRoute = true;
+          return request;
+        }
+        const result = await Promise.race([request, cancelled]);
+        guard();
+        return result;
+      };
+      try {
+        await this.write(valid, key, true);
+        const tunnels = await this.verify(api, key, valid, port);
+        guard();
         const credential = this.credentialFor(port, key, valid.agentId);
+        bedrock = this.syncBedrock(api, key, valid, bedrockPort, tunnels);
         await credential.enable();
-        await credential.settled();
+        await Promise.race([credential.settled(), cancelled]);
+        guard();
         const status = credential.status();
         if (status.state === 'error') throw new Error(status.detail);
-      };
-      await Promise.all([this.syncBedrock(key, valid, bedrockPort, tunnels), startAgent()]);
-      this.running = true;
-      return valid;
-    } catch (error) {
-      await this.stopHosting().catch(() => undefined);
-      throw error;
-    }
+        // Close an already-started agent promptly, even while a Bedrock update drains.
+        const bedrockId = await Promise.race([bedrock, cancelled]);
+        guard();
+        // Recheck a move or a Bedrock route after launch, without adding
+        // another provider call to an unchanged Java-only start.
+        if (changedRoute || bedrockId) {
+          const latest = await api(key, '/v1/tunnels/list');
+          guard();
+          const confirmed = inspectGroupRoute(latest, valid, port, true);
+          if (!confirmed.ok) throw new Error('The group’s playit tunnel changed during startup. Try again.');
+          if (bedrockId && bedrockPort !== null) {
+            try { this.bedrock = confirmedBedrockEndpoint(confirmed.tunnels, valid.agentId, GROUP_BEDROCK_TUNNEL, bedrockPort, bedrockId); }
+            catch (error) { this.bedrockError = (error as Error).message; }
+          }
+        }
+        const final = credential.status();
+        if (final.state === 'error') throw new Error(final.detail);
+        this.running = true;
+        return valid;
+      } catch (error) {
+        agentFailed = true;
+        await this.clearHosting(bedrock).catch(() => undefined);
+        throw error;
+      }
+    });
   }
 
   /**
    * Bedrock on: the group's agent also carries one UDP tunnel to this PC's Geyser port (created once, re-pointed to
    * whichever PC hosts). Bedrock off: that tunnel is deleted. A Bedrock failure never stops the Java address.
    */
-  private async syncBedrock(key: string, record: SharedAddressRecord, bedrockPort: number | null, existingTunnels?: any[]): Promise<void> {
+  private async syncBedrock(api: SharedAddressDeps['api'], key: string, record: SharedAddressRecord, bedrockPort: number | null, existingTunnels?: any[]): Promise<string | null> {
     this.bedrock = null; this.bedrockError = null;
     try {
       if (bedrockPort === null) {
         const hasBedrock = !existingTunnels || existingTunnels.some((entry: any) =>
           entry?.tunnel_type === 'minecraft-bedrock' && entry?.name === GROUP_BEDROCK_TUNNEL && entry?.origin?.details?.agent_id === record.agentId);
-        if (hasBedrock) await removeBedrockTunnels(this.deps.api, key, { agentId: record.agentId, name: GROUP_BEDROCK_TUNNEL, pollMs: this.deps.pollMs });
+        if (hasBedrock) await removeBedrockTunnels(api, key, { agentId: record.agentId, name: GROUP_BEDROCK_TUNNEL, pollMs: this.deps.pollMs });
       } else {
-        this.bedrock = (await ensureBedrockTunnel(this.deps.api, key, { agentId: record.agentId, name: GROUP_BEDROCK_TUNNEL, localPort: bedrockPort, pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs })).endpoint;
+        return (await ensureBedrockTunnel(api, key, {
+          agentId: record.agentId, name: GROUP_BEDROCK_TUNNEL, localPort: bedrockPort,
+          pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs, settleMs: Math.min(3000, this.deps.createVisibleMs ?? 3000),
+        })).tunnelId;
       }
     } catch (error) { this.bedrockError = String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300); }
+    return null;
   }
 
   /**
@@ -535,9 +693,16 @@ export class GroupSharedAddress {
 
   /** Hosting stopped or is moving: stop the agent here first (errors propagate: fail closed), then delete the key. */
   async stopHosting(): Promise<void> {
-    this.running = false;
-    this.bedrock = null;
-    await this.stopAgent();
+    return this.queueHosting(() => this.clearHosting());
+  }
+
+  private async clearHosting(bedrock?: Promise<unknown>): Promise<void> {
+    try { await this.stopAgent(); }
+    finally {
+      await bedrock;
+      this.bedrock = null;
+      this.bedrockError = null;
+    }
     await this.forget();
   }
 
@@ -545,11 +710,12 @@ export class GroupSharedAddress {
 
   /** Leaving or being removed from the group deletes everything this PC kept for the group's address. */
   async purge(): Promise<void> {
-    this.running = false;
-    await this.stopAgent().catch(() => undefined);
-    await this.stopSetupAgent().catch(() => undefined);
-    this.credential = undefined;
-    await rm(this.dir, { recursive: true, force: true });
+    return this.queueHosting(async () => {
+      await this.stopAgent().catch(() => undefined);
+      await this.stopSetupAgent().catch(() => undefined);
+      this.credential = undefined;
+      await rm(this.dir, { recursive: true, force: true });
+    });
   }
 }
 

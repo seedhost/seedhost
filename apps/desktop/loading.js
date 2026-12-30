@@ -86,10 +86,18 @@
   }
   // `action` ({ label, run }) adds one button, e.g. "Undo": such a toast stays longer, pauses while the pointer or
   // keyboard focus is on it, and closes when its button is used.
+  let lastSuccess = null;
   function showToast(message, kind = 'info', durationMs = 3000, sound, action = null) {
     const text = typeof message === 'string' ? message.trim() : '';
     const stack = document.getElementById('toast-stack');
     if (!text || !stack) return;
+    // Repeated success feedback (e.g. copying the same address) needn't push a failure or Undo off screen.
+    // Keep independent actions, warnings and failures, even if their visible text happens to match.
+    const plainSuccess = kind === 'success' && !action;
+    if (plainSuccess && lastSuccess?.text === text && lastSuccess.node.isConnected && !lastSuccess.node.inert) {
+      lastSuccess.resume();
+      return { dismiss: lastSuccess.leave };
+    }
     // A shown result is also heard, through the central table in sounds.js: success and error toasts by default;
     // a caller may name another action or pass null when it already played the cue for the same event.
     const cueAction = sound === undefined ? (kind === 'error' ? 'errorShown' : kind === 'success' ? 'successShown' : null) : sound;
@@ -115,7 +123,10 @@
       toast.classList.add('toast-has-action');
       const button = document.createElement('button'); button.type = 'button'; button.className = 'toast-action'; button.textContent = action.label;
       if (action.title) button.title = action.title;
-      button.addEventListener('click', () => { leave(); action.run(); }, { once: true });
+      button.addEventListener('click', () => {
+        if (!toast.isConnected || toast.inert) return;
+        leave(); action.run();
+      }, { once: true });
       toast.append(button);
     }
     const close = document.createElement('button');
@@ -132,8 +143,23 @@
     toast.addEventListener('mouseenter', pause); toast.addEventListener('focusin', pause);
     toast.addEventListener('mouseleave', resume); toast.addEventListener('focusout', () => queueMicrotask(resume));
     stack.append(toast);
-    while (stack.children.length > 3) stack.firstElementChild?.remove();
+    while (stack.children.length > 3) {
+      const available = [...stack.children].filter(row => row !== toast && !row.matches(':hover, :focus-within'));
+      (available.find(row => !row.classList.contains('toast-has-action')) || available[0] || stack.firstElementChild).remove();
+    }
     timer = setTimeout(leave, wait);
+    if (plainSuccess) lastSuccess = { text, node: toast, leave, resume };
+    return { dismiss: leave };
   }
+  // Both actionable results (mod and schedule Undo) belong to the selected world. In particular,
+  // clicking the shared mod Undo button after a switch would undo a change on the new world.
+  let toastWorld = null;
+  window.addEventListener('seedhost-state-read', event => {
+    const id = event.detail?.server?.id ?? null;
+    if (toastWorld === id) return;
+    toastWorld = id;
+    lastSuccess = null;
+    for (const toast of document.querySelectorAll('#toast-stack .toast-has-action')) toast.remove();
+  });
   window.seedToast = showToast;
 })();

@@ -13,20 +13,23 @@
     sync_50gb: { shortName: '50 GB', badge: 'Big packs', desc: 'Great for large modpacks & long wipe history' },
   };
 
-  let appState = null;
+  // The first state event may have arrived before this deferred script loaded.
+  let appState = window.seedDashboard?.currentState?.() ?? null, agentWorldEpoch = 0;
   let refreshId = 0;
   let premiumData = null; // { signedIn, baseUrl, autoSyncOnStop, catalog, subscription, error }
   let draftSelection = { agent: 'none', cloudSync: 'none' };
+  let lastPaidSelection = null;
   let accountDrawerOpen = false;
   let cloudSnapshots = [];
   let cloudUsage = null; // The last answer about this account's cloud storage.
   let deletingSnapshot = null; // The cloud backup whose Delete was pressed once.
-  let agentState = { autoApproveSafeFixes: false, quota: null, messages: [], pendingProposals: [] };
+  const emptyAgentState = () => ({ autoApproveSafeFixes: false, quota: null, messages: [], pendingProposals: [] });
+  let agentState = emptyAgentState();
   let agentPendingPrompt = null; // Optimistic user bubble while waiting for DeepSeek
   let pendingCheckoutSessionId = null;
   let stripePollTimer = null;
-  let stripePollDeadline = 0;
-  let busy = false;
+  let stripePollDeadline = 0, stripeGeneration = 0;
+  let busy = false, premiumGeneration = 0, agentRead = 0;
 
   function fmtBytes(n) {
     const val = Number(n) || 0;
@@ -41,9 +44,67 @@
   }
 
   const cloudBackupsOpen = () => Boolean($('cloud-backups-dialog')?.open);
+  let cloudRequest = 0, cloudAccountEpoch = 0, checkingCloudAccount = false;
+  let renderedCloudRows = '';
+  let cloudActionFeedback = '', cloudListError = '';
+  function showCloudFeedback() {
+    const fb = $('cloud-sync-feedback');
+    if (fb) fb.textContent = [cloudActionFeedback, cloudListError].filter(Boolean).join(' ');
+  }
+  // A toast behind a modal is neither readable nor reachable. Keep the outcome beside the actions.
+  function runCloudAction(epoch, progress, action) {
+    return runPremiumAction(async current => {
+      if (epoch !== cloudAccountEpoch || !cloudBackupsOpen()) return;
+      const show = (msg, kind) => {
+        if (!current() || epoch !== cloudAccountEpoch) return;
+        cloudActionFeedback = msg;
+        showCloudFeedback();
+        if (!cloudBackupsOpen()) toast(msg, kind);
+      };
+      cloudActionFeedback = progress;
+      showCloudFeedback();
+      renderCloudSync(cloudUsage);
+      try { await action(show); }
+      catch (error) { show(errorText(error), 'error'); }
+    });
+  }
+  let cloudLabelRevision = 0;
+  function clearCloudDraft() {
+    ++cloudLabelRevision;
+    deletingSnapshot = null;
+    for (const id of ['cloud-sync-passphrase', 'cloud-sync-note']) if ($(id)) $(id).value = '';
+
+  }
+  function forgetCloudAccount() {
+    ++cloudRequest;
+    ++cloudAccountEpoch;
+    checkingCloudAccount = true;
+    cloudSnapshots = []; cloudUsage = null;
+    cloudActionFeedback = cloudListError = '';
+    showCloudFeedback();
+    clearCloudDraft();
+    renderCloudSync(null);
+  }
+  function forgetPremiumAccount() {
+    ++premiumGeneration;
+    busy = false;
+    stopStripeSyncPoll();
+    premiumData = { signedIn: false, subscription: null, catalog: premiumData?.catalog };
+    draftSelection = { agent: 'none', cloudSync: 'none' };
+    lastPaidSelection = null;
+    setAccountDrawerOpen(false);
+    for (const id of ['premium-signed-in-user', 'premium-signed-in-detail']) if ($(id)) $(id).textContent = '';
+    if ($('cloud-sync-auto-toggle')) $('cloud-sync-auto-toggle').checked = false;
+    forgetCloudAccount();
+    agentState = emptyAgentState();
+    agentPendingPrompt = null;
+    engineerOwned = false;
+    if ($('agent-prompt-input')) $('agent-prompt-input').value = '';
+    renderAgentDrawer();
+  }
   function openCloudBackups() {
     const dialog = $('cloud-backups-dialog');
-    if (dialog && !dialog.open) dialog.showModal();
+    if (dialog && !dialog.open) { deletingSnapshot = null; dialog.showModal(); }
     renderCloudSync(cloudUsage);
     void refreshCloudSync();
   }
@@ -68,6 +129,7 @@
   }
 
   function stopStripeSyncPoll() {
+    ++stripeGeneration;
     if (stripePollTimer) {
       clearInterval(stripePollTimer);
       stripePollTimer = null;
@@ -79,37 +141,44 @@
 
   async function checkPendingStripeSync(explicitSessionId = null) {
     const sid = explicitSessionId || pendingCheckoutSessionId;
-    if (!premiumData?.signedIn) return false;
+    if (!explicitSessionId && stripePollTimer && Date.now() > stripePollDeadline) {
+      stopStripeSyncPoll();
+      return false;
+    }
+    if (!premiumData?.signedIn || checkingCloudAccount) return false;
+    const generation = stripeGeneration, account = cloudAccountEpoch;
+    const current = () => generation === stripeGeneration && account === cloudAccountEpoch;
+    const user = premiumData.account?.username ?? premiumData.subscription?.username;
     try {
       const prevSub = premiumData?.subscription;
       if (sid) {
         const res = await api().call('premiumVerifyCheckout', { sessionId: sid });
-        if (res?.synced) {
+        if (!current()) return false;
+        if (res?.synced && res.subscription?.username === user) {
           stopStripeSyncPoll();
           await refreshPremium();
+          if (account !== cloudAccountEpoch || !premiumData?.subscription?.entitlements?.active) return false;
           toast('Your SeedHost Premium plan is active!', 'success');
           return true;
         }
       }
+      const request = refreshId;
       const next = await api().call('premiumStatus');
+      if (!current() || request !== refreshId || !next?.signedIn || !next.subscription || next.subscription.username !== user) return false;
       const changed = JSON.stringify(next?.subscription?.selection) !== JSON.stringify(prevSub?.selection)
         || next?.subscription?.status !== prevSub?.status
         || next?.subscription?.cancelAtPeriodEnd !== prevSub?.cancelAtPeriodEnd;
       if (changed) {
         stopStripeSyncPoll();
+        ++refreshId; // An older status read must not revert this confirmed change.
         premiumData = next;
-        if (next?.subscription?.selection) {
-          draftSelection = {
-            agent: next.subscription.selection.agent || 'none',
-            cloudSync: next.subscription.selection.cloudSync || 'none',
-          };
-        }
+        acceptSubscriptionSelection(next.subscription);
         renderPremium();
         toast('SeedHost Premium subscription synced!', 'success');
         return true;
       }
     } catch { /* keep polling until deadline */ }
-    if (Date.now() > stripePollDeadline) {
+    if (current() && Date.now() > stripePollDeadline) {
       stopStripeSyncPoll();
     }
     return false;
@@ -126,6 +195,18 @@
     }, 2500);
   }
 
+  // Usage refreshes and a reconnect to the same plan are not edits to the user's draft.
+  function acceptSubscriptionSelection(subscription) {
+    const selection = subscription?.selection;
+    if (!selection) return;
+    const paid = subscription.hasActiveSubscription || subscription.entitlements?.active;
+    const next = { agent: selection.agent || 'none', cloudSync: selection.cloudSync || 'none' };
+    if ((paid || lastPaidSelection) && (next.agent !== lastPaidSelection?.agent || next.cloudSync !== lastPaidSelection?.cloudSync)) {
+      draftSelection = { ...next };
+    }
+    lastPaidSelection = paid ? next : null;
+  }
+
   async function refreshPremium() {
     if (typeof api()?.call !== 'function') return;
     try {
@@ -135,22 +216,14 @@
       const previousUser = premiumData?.account?.username ?? premiumData?.subscription?.username;
       const currentUser = next.account?.username ?? next.subscription?.username;
       const switched = previousUser && previousUser !== currentUser;
-      if (switched) {
-        stopStripeSyncPoll();
-        draftSelection = { agent: 'none', cloudSync: 'none' };
-        cloudSnapshots = []; cloudUsage = null; deletingSnapshot = null;
-        renderCloudSync(null);
-      }
-      // Do not drop a free user's pick when their account connects or a slow refresh lands.
-      const hadPlan = premiumData?.subscription?.hasActiveSubscription;
+      if (switched) forgetPremiumAccount();
+      const wasChecking = checkingCloudAccount;
       premiumData = next;
-      if (next.subscription?.selection && (switched || hadPlan || next.subscription.hasActiveSubscription || next.subscription.entitlements?.active)) {
-        draftSelection = {
-          agent: premiumData.subscription.selection.agent || 'none',
-          cloudSync: premiumData.subscription.selection.cloudSync || 'none',
-        };
-      }
+      checkingCloudAccount = false;
+      acceptSubscriptionSelection(next.subscription);
       renderPremium();
+      if (wasChecking) renderAgentDrawer();
+      renderCloudSync(cloudUsage);
       if (premiumData?.signedIn && cloudBackupsOpen()) {
         await refreshCloudSync();
       }
@@ -160,14 +233,21 @@
   }
 
   async function refreshCloudSync() {
-    if (!premiumData?.signedIn) return;
+    if (checkingCloudAccount || !premiumData?.signedIn) return;
+    const request = ++cloudRequest;
     try {
       const res = await api().call('cloudSyncList', {});
-      cloudSnapshots = res?.snapshots || []; cloudUsage = res;
+      if (request !== cloudRequest) return;
+      const next = res?.snapshots || [];
+      if (deletingSnapshot && JSON.stringify(next) !== JSON.stringify(cloudSnapshots)) deletingSnapshot = null;
+      cloudSnapshots = next; cloudUsage = res;
+      cloudListError = '';
+      showCloudFeedback();
       renderCloudSync(res);
     } catch (err) {
-      const fb = $('cloud-sync-feedback');
-      if (fb) fb.textContent = errorText(err);
+      if (request !== cloudRequest) return;
+      cloudListError = errorText(err);
+      showCloudFeedback();
     }
   }
 
@@ -435,7 +515,10 @@
     const hasLiveStripeSub = Boolean(signedIn && sub?.hasActiveSubscription);
     const checkoutBtn = $('premium-checkout-btn');
     if (checkoutBtn) {
-      if (disputePaused) {
+      if (checkingCloudAccount) {
+        checkoutBtn.disabled = true;
+        checkoutBtn.textContent = 'Checking your account…';
+      } else if (disputePaused) {
         checkoutBtn.disabled = true;
         checkoutBtn.textContent = 'Paused during a payment dispute';
       } else if (signedIn && sub?.status === 'past_due') {
@@ -467,43 +550,57 @@
     }
 
     const portalBtn = $('premium-portal-btn');
-    if (portalBtn) portalBtn.disabled = busy || !signedIn || !sub?.hasStripeCustomer;
+    if (portalBtn) portalBtn.disabled = busy || checkingCloudAccount || !signedIn || !sub?.hasStripeCustomer;
+    if (alertBtn && checkingCloudAccount) alertBtn.disabled = true;
+    const autoSync = $('cloud-sync-auto-toggle');
+    if (autoSync) autoSync.disabled = busy || checkingCloudAccount || !signedIn;
   }
 
   function renderCloudSync(res) {
     const used = Number(res?.usedBytes ?? premiumData?.subscription?.cloudSync?.usedBytes ?? 0);
     const quota = Number(res?.quotaBytes ?? premiumData?.subscription?.cloudSync?.quotaBytes ?? 0);
-    const entitled = Boolean(res?.entitled ?? (quota > 0));
+    const entitled = !checkingCloudAccount && premiumData?.signedIn && Boolean(res?.entitled ?? (quota > 0));
 
     const label = $('cloud-sync-quota-label');
     if (label) {
-      label.textContent = entitled
+      label.textContent = checkingCloudAccount ? 'Checking your account…' : entitled
         ? `${fmtBytes(used)} of ${fmtBytes(quota)} used (${quota ? Math.min(100, Math.round((used / quota) * 100)) : 0}%)`
         : 'Cloud Sync is not in your plan yet. Add 15 GB ($2.50/mo) or 50 GB ($5.00/mo) on the Premium page.';
     }
     const meter = $('cloud-sync-meter-bar');
-    if (meter) meter.value = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
+    if (meter) meter.value = entitled && quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
 
     const uploadBtn = $('cloud-sync-upload-btn');
     if (uploadBtn) {
       const srv = appState?.server;
-      uploadBtn.disabled = busy || !entitled || !srv;
-      uploadBtn.textContent = srv ? `Back up "${srv.name}" to cloud now` : 'Select a local server to back up';
+      const running = ['starting', 'running', 'stopping'].includes(srv?.state);
+      uploadBtn.disabled = busy || !entitled || !srv || running || Boolean(srv?.cloudBackupPending);
+      uploadBtn.textContent = srv?.cloudBackupPending ? 'Backing up to cloud…' : running ? `Stop ${srv.name} to back up to cloud` : srv ? `Back up "${srv.name}" to cloud now` : 'Select a local server to back up';
     }
 
     const list = $('cloud-sync-list');
     if (!list) return;
+    // State polls must not replace a keyboard user's focused Restore/Delete button.
+    const rows = JSON.stringify([checkingCloudAccount, entitled, cloudSnapshots, deletingSnapshot, busy]);
+    if (rows === renderedCloudRows) return;
+    renderedCloudRows = rows;
+    const focused = document.activeElement;
+    const previousRow = focused?.closest?.('.cloud-row');
+    const index = previousRow ? Array.from(list.children).indexOf(previousRow) : -1;
+    const epoch = cloudAccountEpoch;
     list.replaceChildren();
     if (!cloudSnapshots.length) {
       const li = document.createElement('li');
       li.className = 'field-help';
-      li.textContent = entitled ? 'No cloud backups uploaded yet.' : 'Add Cloud Sync to keep encrypted off-site backups of your worlds.';
+      li.textContent = checkingCloudAccount ? 'Checking cloud backups…' : entitled ? 'No cloud backups uploaded yet.' : 'Add Cloud Sync to keep encrypted off-site backups of your worlds.';
       list.append(li);
+      if (index >= 0 && cloudBackupsOpen()) $('cloud-backups-close')?.focus();
       return;
     }
     for (const snap of cloudSnapshots) {
       const li = document.createElement('li');
       li.className = 'cloud-row';
+      li.dataset.backupId = snap.id;
       const left = document.createElement('div');
       const title = document.createElement('strong');
       title.textContent = `${snap.serverName} `;
@@ -519,31 +616,51 @@
       right.className = 'rust-plugin-actions';
       const restoreBtn = document.createElement('button');
       restoreBtn.type = 'button';
+      restoreBtn.dataset.action = 'restore';
       restoreBtn.className = 'button button-small button-primary';
       restoreBtn.textContent = 'Restore to Library';
       restoreBtn.disabled = busy;
-      restoreBtn.addEventListener('click', () => runPremiumAction(async () => {
+      restoreBtn.addEventListener('click', () => runCloudAction(epoch, 'Restoring to the library…', async show => {
         const passphrase = $('cloud-sync-passphrase')?.value || undefined;
         const out = await api().call('cloudSyncRestore', { cloudSnapshotId: snap.id, ...(passphrase ? { passphrase } : {}) });
-        toast(out?.detail || 'Restored world from Cloud Sync!', 'success');
+        if (epoch !== cloudAccountEpoch) return;
+        if (!out?.restored) throw new Error('The restore could not be confirmed. Check Home before trying again.');
+        show(out.detail || 'Restored world from Cloud Sync.', 'success');
         window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
       }));
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
+      delBtn.dataset.action = 'delete';
       delBtn.className = 'button button-small button-stop';
       const asked = deletingSnapshot === snap.id;
       delBtn.textContent = asked ? 'Delete for good?' : 'Delete';
       delBtn.disabled = busy;
-      delBtn.addEventListener('click', () => !asked ? (deletingSnapshot = snap.id, renderCloudSync(cloudUsage)) : runPremiumAction(async () => {
-        deletingSnapshot = null;
-        await api().call('cloudSyncDelete', { cloudSnapshotId: snap.id });
-        toast('Deleted cloud backup.', 'info');
-        await refreshCloudSync();
-      }));
+      delBtn.addEventListener('click', () => {
+        if (busy || epoch !== cloudAccountEpoch || !cloudBackupsOpen() || !delBtn.isConnected) return;
+        if (!asked || deletingSnapshot !== snap.id) {
+          deletingSnapshot = snap.id;
+          renderCloudSync(cloudUsage);
+          return;
+        }
+        void runCloudAction(epoch, 'Deleting cloud backup…', async show => {
+          deletingSnapshot = null;
+          await api().call('cloudSyncDelete', { cloudSnapshotId: snap.id });
+          if (epoch !== cloudAccountEpoch) return;
+          show('Deleted cloud backup.', 'info');
+          await refreshCloudSync();
+        });
+      });
       right.append(restoreBtn, delBtn);
       li.append(left, right);
       list.append(li);
+    }
+    if (index >= 0 && cloudBackupsOpen()) {
+      const same = Array.from(list.children).find(row => row.dataset.backupId === previousRow.dataset.backupId);
+      const row = same || list.children[Math.min(index, list.children.length - 1)];
+      const action = focused.dataset.action === 'delete' ? 'delete' : 'restore';
+      const button = row?.querySelector(`button[data-action="${action}"]`);
+      (button && !button.disabled ? button : $('cloud-backups-close'))?.focus();
     }
   }
 
@@ -694,8 +811,12 @@
   }
 
   async function refreshAgentState() {
+    if (!premiumData?.signedIn || checkingCloudAccount) return;
+    const epoch = cloudAccountEpoch, read = ++agentRead;
     try {
-      agentState = await api().call('agentHelperState');
+      const next = await api().call('agentHelperState');
+      if (epoch !== cloudAccountEpoch || read !== agentRead || !next) return;
+      agentState = next;
       renderAgentDrawer();
     } catch { /* ignore */ }
   }
@@ -710,8 +831,13 @@
     if (paywall) paywall.hidden = entitled;
     if (body) body.hidden = !entitled;
 
+    const blocked = busy || checkingCloudAccount;
     const autoCheck = $('agent-auto-approve-toggle');
-    if (autoCheck) autoCheck.checked = Boolean(agentState.autoApproveSafeFixes);
+    if (autoCheck) {
+      autoCheck.checked = Boolean(agentState.autoApproveSafeFixes);
+      autoCheck.disabled = blocked;
+    }
+    if ($('agent-reset-btn')) $('agent-reset-btn').disabled = blocked;
 
     const quota = agentState.quota || premiumData?.subscription?.aiUsage;
     const quotaEl = $('agent-quota-text');
@@ -727,8 +853,8 @@
 
     const sendBtn = $('agent-send-btn');
     const promptInput = $('agent-prompt-input');
-    if (sendBtn) sendBtn.disabled = busy;
-    if (promptInput) promptInput.disabled = busy;
+    if (sendBtn) sendBtn.disabled = blocked;
+    if (promptInput) promptInput.disabled = blocked;
 
     // Bulk approve safe fixes bar when 2+ safe pending proposals exist
     const safePending = (agentState.pendingProposals || []).filter((p) => p.status === 'pending' && p.risk === 'safe');
@@ -737,7 +863,7 @@
     const bulkBtn = $('agent-approve-all-safe-btn');
     if (bulkBar) bulkBar.hidden = safePending.length < 2;
     if (bulkLbl && safePending.length >= 2) bulkLbl.textContent = `${safePending.length} safe backed-up fixes ready to apply`;
-    if (bulkBtn) bulkBtn.disabled = busy;
+    if (bulkBtn) bulkBtn.disabled = blocked;
 
     const list = $('agent-messages');
     if (!list) return;
@@ -793,7 +919,7 @@
           const head = document.createElement('div');
           head.className = 'agent-proposal-head';
           const title = document.createElement('strong');
-          title.textContent = prop.title;
+          title.textContent = prop.serverName ? `${prop.serverName}: ${prop.title}` : prop.title;
           const badge = document.createElement('span');
           badge.className = `badge ${prop.risk === 'destructive' ? 'is-warn' : prop.status === 'applied' ? 'is-ok' : ''}`;
           const riskLabel = prop.risk === 'destructive' ? 'Confirmation needed' : prop.risk === 'safe' ? 'Safe fix' : 'Server action';
@@ -827,12 +953,13 @@
               : needsStopRestart
                 ? 'Stop, Apply & Restart'
                 : 'Approve & Apply';
-            approveBtn.disabled = busy;
-            approveBtn.addEventListener('click', () => runPremiumAction(async () => {
+            approveBtn.disabled = blocked;
+            approveBtn.addEventListener('click', () => runPremiumAction(async current => {
               const out = await api().call('agentHelperApprove', {
                 proposalId: prop.id,
                 ...(needsStopRestart ? { stopAndRestartIfRunning: true } : {}),
               });
+              if (!current()) return;
               toast(out?.resultMessage || 'Fix applied!', out?.status === 'applied' ? 'success' : 'error');
               await refreshAgentState();
               window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
@@ -842,10 +969,10 @@
             rejectBtn.type = 'button';
             rejectBtn.className = 'button button-small';
             rejectBtn.textContent = 'Dismiss';
-            rejectBtn.disabled = busy;
-            rejectBtn.addEventListener('click', () => runPremiumAction(async () => {
+            rejectBtn.disabled = blocked;
+            rejectBtn.addEventListener('click', () => runPremiumAction(async current => {
               await api().call('agentHelperReject', { proposalId: prop.id });
-              await refreshAgentState();
+              if (current()) await refreshAgentState();
             }));
             actions.append(approveBtn, rejectBtn);
             card.append(actions);
@@ -882,25 +1009,32 @@
 
   async function submitAgentPrompt(promptText) {
     const prompt = String(promptText ?? '').trim();
-    if (!prompt || busy) return;
+    if (!prompt || busy || checkingCloudAccount) return;
     agentPendingPrompt = prompt;
-    await runPremiumAction(async () => {
+    await runPremiumAction(async current => {
       try {
         await api().call('agentHelperSend', { prompt });
       } finally {
-        agentPendingPrompt = null;
+        if (current()) agentPendingPrompt = null;
       }
+      if (!current()) return;
       await refreshAgentState();
-      await refreshPremium();
+      if (current()) await refreshPremium();
     });
   }
 
   async function openAgentDrawer(prefillAndSend = null) {
+    const world = agentWorldEpoch, account = cloudAccountEpoch;
     if (!appState && typeof api()?.call === 'function') {
-      appState = await api().call('getState').catch(() => null);
+      const initial = await api().call('getState').catch(() => null);
+      if (!appState) appState = initial;
     }
     await refreshPremium();
     await refreshAgentState();
+    if (prefillAndSend && (world !== agentWorldEpoch || account !== cloudAccountEpoch || checkingCloudAccount)) {
+      toast('The account or world changed. Ask again on the intended world.', 'error');
+      return;
+    }
     const entitled = agentEntitled();
     const dlg = $('agent-helper-drawer');
     if (entitled) window.seedNav?.select?.('engineer');
@@ -913,24 +1047,43 @@
   }
 
   async function runPremiumAction(fn) {
-    if (busy) return;
+    if (busy || checkingCloudAccount) return;
+    const generation = premiumGeneration;
+    const current = () => generation === premiumGeneration;
     busy = true;
     renderModularBuilder();
     renderAgentDrawer();
     try {
-      await fn();
+      await fn(current);
     } catch (err) {
-      toast(errorText(err), 'error');
+      if (current()) toast(errorText(err), 'error');
     } finally {
-      busy = false;
-      renderModularBuilder();
-      renderAgentDrawer();
-      if (premiumData) renderCloudSync(cloudUsage);
+      // An older account's completion cannot unlock controls during the next user's operation.
+      if (current()) {
+        busy = false;
+        renderModularBuilder();
+        renderAgentDrawer();
+        if (premiumData) renderCloudSync(cloudUsage);
+      }
     }
+  }
+
+  function openBillingPortal() {
+    if (checkingCloudAccount || !premiumData?.signedIn) return;
+    const epoch = cloudAccountEpoch;
+    void runPremiumAction(async () => {
+      const res = await api().call('premiumPortal');
+      if (epoch !== cloudAccountEpoch) return;
+      if (res?.detail) return toast(res.detail, 'info');
+      if (!res?.portalUrl?.startsWith('https://')) throw new Error('Could not open the billing portal. Try again.');
+      toast('Opened Stripe Billing Portal in your browser.', 'info');
+      startStripeSyncPoll(null);
+    });
   }
 
   function wireEvents() {
     $('premium-cloud-backups-btn')?.addEventListener('click', openCloudBackups);
+    $('cloud-backups-dialog')?.addEventListener('close', () => { deletingSnapshot = null; });
     $('cloud-backups-close')?.addEventListener('click', () => $('cloud-backups-dialog')?.close());
 
     $('premium-account-toggle-btn')?.addEventListener('click', () => {
@@ -939,8 +1092,18 @@
     });
     $('premium-account-signin-btn')?.addEventListener('click', () => openSeedHostSignIn());
     // Signing in, creating an account or signing out anywhere in the app links or unlinks Premium.
-    window.addEventListener('seedhost-account-changed', () => void refreshPremium());
-    window.addEventListener('seedhost-premium-account', () => void refreshPremium());
+    window.addEventListener('seedhost-account-changed', () => {
+      forgetCloudAccount();
+      renderModularBuilder();
+      renderAgentDrawer();
+      void refreshPremium();
+    });
+    // Logout uses a dedicated signal so it doesn't reopen the account dialog. Don't wait for the network.
+    window.addEventListener('seedhost-premium-account', () => {
+      forgetPremiumAccount();
+      renderPremium();
+      void refreshPremium();
+    });
     $('premium-account-close-btn')?.addEventListener('click', () => setAccountDrawerOpen(false));
 
     for (const pill of document.querySelectorAll('.premium-preset-pill')) {
@@ -954,12 +1117,15 @@
     }
 
     $('premium-checkout-btn')?.addEventListener('click', () => {
+      if (checkingCloudAccount) return;
       if (!premiumData?.signedIn) {
         openSeedHostSignIn();
         return;
       }
       void runPremiumAction(async () => {
+        const epoch = cloudAccountEpoch;
         const res = await api().call('premiumCheckout', { selection: draftSelection });
+        if (epoch !== cloudAccountEpoch) return;
         if (res?.mode === 'instant') {
           toast('Your SeedHost Premium plan is active!', 'success');
           await refreshPremium();
@@ -972,6 +1138,7 @@
           );
           await refreshPremium();
         } else {
+          if (res?.mode !== 'stripe' || !res.checkoutUrl?.startsWith('https://')) throw new Error('Could not open checkout. Try again.');
           toast('Opened Stripe Checkout in your browser — SeedHost will unlock automatically once payment finishes.', 'info');
           startStripeSyncPoll(res?.sessionId || null);
         }
@@ -979,51 +1146,46 @@
     });
 
     $('premium-billing-alert-btn')?.addEventListener('click', (ev) => {
-      const action = ev.currentTarget?.dataset?.action;
-      if (action === 'resume') {
-        void runPremiumAction(async () => {
-          await api().call('premiumResume');
-          toast('Resumed your SeedHost Premium subscription!', 'success');
-          await refreshPremium();
-        });
-      } else {
-        void runPremiumAction(async () => {
-          const res = await api().call('premiumPortal');
-          if (res?.detail) toast(res.detail, 'info');
-          else {
-            toast('Opened Stripe Billing Portal in your browser.', 'info');
-            startStripeSyncPoll(null);
-          }
-        });
-      }
+      if (checkingCloudAccount || !premiumData?.signedIn) return;
+      if (ev.currentTarget?.dataset?.action !== 'resume') return openBillingPortal();
+      const epoch = cloudAccountEpoch;
+      void runPremiumAction(async () => {
+        await api().call('premiumResume');
+        if (epoch !== cloudAccountEpoch) return;
+        toast('Resumed your SeedHost Premium subscription!', 'success');
+        await refreshPremium();
+      });
     });
 
-    $('premium-portal-btn')?.addEventListener('click', () => void runPremiumAction(async () => {
-      const res = await api().call('premiumPortal');
-      if (res?.detail) toast(res.detail, 'info');
-      else {
-        toast('Opened Stripe Billing Portal in your browser.', 'info');
-        startStripeSyncPoll(null);
-      }
-    }));
+    $('premium-portal-btn')?.addEventListener('click', openBillingPortal);
 
     $('premium-refresh-btn')?.addEventListener('click', () => void refreshPremium());
 
-    $('cloud-sync-auto-toggle')?.addEventListener('change', (ev) => void runPremiumAction(async () => {
-      await api().call('premiumSetAutoSync', { enabled: Boolean(ev.target.checked) });
-      toast(`Auto-sync on server stop ${ev.target.checked ? 'enabled' : 'disabled'}.`, 'success');
+    $('cloud-sync-auto-toggle')?.addEventListener('change', (ev) => void runPremiumAction(async current => {
+      const enabled = Boolean(ev.target.checked);
+      await api().call('premiumSetAutoSync', { enabled });
+      if (!current()) return;
+      toast(`Auto-sync on server stop ${enabled ? 'enabled' : 'disabled'}.`, 'success');
       await refreshPremium();
     }));
 
-    $('cloud-sync-upload-btn')?.addEventListener('click', () => {
+    $('cloud-sync-note')?.addEventListener('input', () => { ++cloudLabelRevision; });
+  $('cloud-sync-upload-btn')?.addEventListener('click', () => {
       const srv = appState?.server;
-      if (!srv) return;
-      const note = $('cloud-sync-note')?.value?.trim() || undefined;
+      if (!srv || checkingCloudAccount || !premiumData?.signedIn) return;
+      const epoch = cloudAccountEpoch;
+      const username = premiumData.account?.username ?? premiumData.subscription?.username;
+      const labelRevision = cloudLabelRevision;
+    const note = $('cloud-sync-note')?.value?.trim() || undefined;
       const passphrase = $('cloud-sync-passphrase')?.value || undefined;
-      void runPremiumAction(async () => {
-        const res = await api().call('cloudSyncUpload', { serverId: srv.id, ...(note ? { note } : {}), ...(passphrase ? { passphrase } : {}) });
-        toast(`Uploaded encrypted Cloud Backup (${fmtBytes(res.snapshot.sizeBytes)})!`, 'success');
-        if ($('cloud-sync-note')) $('cloud-sync-note').value = '';
+      void runCloudAction(epoch, 'Backing up to cloud…', async show => {
+        if (await window.seedDashboard?.flushProperties?.() === false) throw new Error('Check the selected world and its settings before backing up.');
+        if (epoch !== cloudAccountEpoch || appState?.server?.id !== srv.id) throw new Error('The account or world changed. Start the backup again.');
+        const res = await api().call('cloudSyncUpload', { serverId: srv.id, ...(username ? { username } : {}), ...(note ? { note } : {}), ...(passphrase ? { passphrase } : {}) });
+        if (epoch !== cloudAccountEpoch) return;
+        show(`Uploaded encrypted backup of ${srv.name} (${fmtBytes(res.snapshot.sizeBytes)}).`, 'success');
+        if (appState?.server?.id !== srv.id) return;
+        if (labelRevision === cloudLabelRevision && $('cloud-sync-note')) $('cloud-sync-note').value = '';
         await refreshCloudSync();
       });
     });
@@ -1043,17 +1205,18 @@
       renderModularBuilder();
     });
 
-    $('agent-auto-approve-toggle')?.addEventListener('change', (ev) => void runPremiumAction(async () => {
+    $('agent-auto-approve-toggle')?.addEventListener('change', (ev) => void runPremiumAction(async current => {
       await api().call('agentHelperSetAutoApprove', { enabled: Boolean(ev.target.checked) });
-      await refreshAgentState();
+      if (current()) await refreshAgentState();
     }));
 
-    $('agent-reset-btn')?.addEventListener('click', () => void runPremiumAction(async () => {
+    $('agent-reset-btn')?.addEventListener('click', () => void runPremiumAction(async current => {
       await api().call('agentHelperReset');
-      await refreshAgentState();
+      if (current()) await refreshAgentState();
     }));
 
-    $('agent-approve-all-safe-btn')?.addEventListener('click', () => void runPremiumAction(async () => {
+    $('agent-approve-all-safe-btn')?.addEventListener('click', () => void runPremiumAction(async current => {
+      const epoch = cloudAccountEpoch;
       const pending = (agentState.pendingProposals || []).filter((p) => p.status === 'pending' && p.risk === 'safe');
       const srvRunning = appState?.server?.state === 'running';
       let applied = 0;
@@ -1062,6 +1225,7 @@
           proposalId: prop.id,
           ...(prop.requiresStoppedServer && srvRunning ? { stopAndRestartIfRunning: true } : {}),
         });
+        if (!current() || epoch !== cloudAccountEpoch) return;
         if (res?.status === 'applied') applied++;
       }
       toast(`Applied ${applied} safe fix(es) with automatic backups!`, applied ? 'success' : 'info');
@@ -1080,7 +1244,7 @@
       ev.preventDefault();
       const input = $('agent-prompt-input');
       const prompt = input?.value?.trim();
-      if (!prompt || busy) return;
+      if (!prompt || busy || checkingCloudAccount) return;
       if (input) input.value = '';
       void submitAgentPrompt(prompt);
     });
@@ -1093,6 +1257,9 @@
   });
 
   window.addEventListener('seedhost-state-read', (ev) => {
+    const old = appState?.server, next = ev.detail?.server;
+    if (old?.id !== next?.id) clearCloudDraft();
+    if (old?.id !== next?.id || old?.snapshotId !== next?.snapshotId || old?.serverDir !== next?.serverDir) ++agentWorldEpoch;
     appState = ev.detail || null;
     if (premiumData) { renderPremium(); renderCloudSync(cloudUsage); }
     renderAgentContextBar();
@@ -1112,6 +1279,10 @@
     api().onEvent((ev) => {
       if (ev?.type === 'cloud-sync-updated') void refreshCloudSync();
       if (ev?.type === 'premium-return') {
+        // Browser returns can outlive an account; older cancel links carry no identity at all.
+        if (checkingCloudAccount || (ev.sessionId && pendingCheckoutSessionId && ev.sessionId !== pendingCheckoutSessionId)) return;
+        if (ev.status === 'canceled' && (!ev.sessionId || ev.sessionId !== pendingCheckoutSessionId)) return;
+        if (ev.sessionId && !pendingCheckoutSessionId && premiumGeneration > 0) return;
         window.seedNav?.select?.('premium');
         if (ev.status === 'canceled') {
           stopStripeSyncPoll();

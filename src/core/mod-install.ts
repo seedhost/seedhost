@@ -1,16 +1,65 @@
-import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, rm, unlink } from 'node:fs/promises';
+import { NO_HARD_LINK_CODES } from './atomic-fs.js';
 import path from 'node:path';
 import { ModrinthClient, assertModTarget, isPluginLoader, isProjectKey, versionCompatible, type ModProject, type ModSide, type ModVersion } from './modrinth.js';
 import { addModBatch, isModKind, isModName, modsDirectory, ordinaryDirectory } from './mods.js';
 import { adoptInstalledMods, modTarget, readModIndex, sourceMatches, writeModIndex, type IndexedMod, type ModSource } from './mod-index.js';
 import { readModJar, readServerMods, type ModPlatform, type PlatformModMeta } from './mod-preflight.js';
-import { MOD_INSTALL_FENCE_FILE, assertModInstallComplete, syncModDirectory } from './mod-transaction.js';
+import { MOD_INSTALL_FENCE_FILE, assertModInstallComplete, finishModInstall, syncModDirectory, syncOpenFlags } from './mod-transaction.js';
 export { assertModInstallComplete } from './mod-transaction.js';
 
 export interface InstallModInput { projectId: string; targets?: ModSide[]; /** Install exactly this version of the project (an update the person was offered). */ versionId?: string;
   /** `targets` are the sides that already have this mod (an update), so Modrinth's side labels don't matter. */ keepSides?: boolean }
 export interface InstalledMod { projectId: string; title: string; versionId: string; versionNumber: string; filename: string; targets: ModSide[] }
+
+/** Move a jar out of play without replacing an older disabled build with the same name. */
+export async function parkModFile(serverDir: string, kind: ModSide, file: string): Promise<string> {
+  const parent = path.join(serverDir, 'mods-turned-off');
+  const aside = kind === 'client' ? path.join(parent, 'client') : parent;
+  await ordinaryDirectory(parent, true);
+  if (aside !== parent) await ordinaryDirectory(aside, true);
+  const name = path.basename(file);
+  const original = await lstat(file, { bigint: true });
+  if (!original.isFile()) throw new Error(`${name} is not an ordinary file`);
+  let copied = false;
+  const park = async (target: string) => {
+    try { await link(file, target); }
+    catch (error) {
+      if (!NO_HARD_LINK_CODES.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await copyFile(file, target, constants.COPYFILE_EXCL);
+      copied = true;
+      const handle = await open(target, syncOpenFlags('file'));
+      try { await handle.sync(); } finally { await handle.close(); }
+    }
+  };
+  let saved = name;
+  try { await park(path.join(aside, saved)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    saved = `${Buffer.byteLength(name) < 220 ? path.parse(name).name : 'mod'}-${randomUUID().slice(0, 8)}.jar`;
+    await park(path.join(aside, saved));
+  }
+  await syncModDirectory(aside);
+  // Never unlink a replacement or the only good copy. A non-linking drive needs a byte check.
+  const parked = path.join(aside, saved);
+  const destination = await lstat(parked, { bigint: true });
+  const changed = new Error(`${name} changed while being turned off. Check the files and try again.`);
+  if (!destination.isFile() || destination.size !== original.size) throw changed;
+  if (copied) {
+    const digest = async (name: string) => {
+      const hash = createHash('sha512');
+      for await (const part of createReadStream(name)) hash.update(part);
+      return hash.digest('hex');
+    };
+    if (await digest(file) !== await digest(parked)) throw changed;
+  } else if (destination.dev !== original.dev || destination.ino !== original.ino) throw changed;
+  const active = await lstat(file, { bigint: true });
+  if (active.dev !== original.dev || active.ino !== original.ino || active.mtimeNs !== original.mtimeNs || active.size !== original.size) throw changed;
+  await unlink(file);
+  return saved;
+}
 
 /**
  * The explicit repair for an install that a crash or power cut interrupted (only on the person's own request). Jars the
@@ -23,35 +72,42 @@ export async function repairModInstall(serverDir: string): Promise<string[] | nu
   if (!stat) return null;
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error(`${MOD_INSTALL_FENCE_FILE} in this server’s folder isn’t an ordinary file, so it was left alone.`);
   const handle = await open(fence, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let text: Buffer;
+  try {
+    const opened = await handle.stat();
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== stat.size) throw new Error('The interrupted install changed. Open Mods and try again.');
+    text = await handle.readFile();
+  } finally { await handle.close(); }
   let items: unknown[] = [];
-  // An unreadable note was cut off while being written, which is before any jar is added.
-  try { const saved = JSON.parse(await handle.readFile('utf8')) as { items?: unknown }; if (Array.isArray(saved?.items)) items = saved.items; }
+  // A torn note predates publication. Keep even a partial UTF-8 character intact for the final check.
+  try { const saved = JSON.parse(text.toString('utf8')) as { items?: unknown }; if (Array.isArray(saved?.items)) items = saved.items; }
   catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-  finally { await handle.close(); }
   const index = await readModIndex(serverDir), target = await modTarget(serverDir, index), moved: string[] = [];
   for (const item of items as Array<{ kind?: unknown; name?: unknown } | null>) {
     if (!item || !isModKind(item.kind) || !isModName(item.name)) continue;
     const record = index.mods.find((mod) => mod.kind === item.kind && mod.name === item.name);
     if (record && await sourceMatches(serverDir, record, undefined, target.loader)) continue;
-    const file = path.join(modsDirectory(serverDir, item.kind, target.loader), item.name);
-    if (!(await lstat(file).catch(() => null))?.isFile()) continue;
-    const aside = path.join(serverDir, 'mods-turned-off', ...(item.kind === 'client' ? ['client'] : []));
-    await mkdir(aside, { recursive: true });
-    await rename(file, path.join(aside, item.name));
-    moved.push(item.name);
+    const directory = modsDirectory(serverDir, item.kind, target.loader);
+    if (!await ordinaryDirectory(directory, false)) continue;
+    const file = path.join(directory, item.name);
+    const info = await lstat(file).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+    if (!info?.isFile()) continue;
+    moved.push(await parkModFile(serverDir, item.kind, file));
   }
   for (const kind of ['server', 'client'] as const) {
     const directory = modsDirectory(serverDir, kind, target.loader);
     if (!await ordinaryDirectory(directory, false)) continue;
     for (const name of await readdir(directory)) if (/^\.seedhost-adding-[\w-]+\.tmp$/.test(name)) await rm(path.join(directory, name), { force: true });
   }
-  await unlink(fence);
-  await syncModDirectory(serverDir);
+  await finishModInstall(serverDir, { file: fence, text, dev: stat.dev, ino: stat.ino });
   return moved;
 }
 
 // Branch only on unpinned choices. Never retry transport, integrity or filesystem errors.
 export class ModConflict extends Error {}
+export function isModConflict(error: unknown): boolean {
+  return error instanceof ModConflict || (error as { retryModChoice?: boolean })?.retryModChoice === true;
+}
 export class ModChoices {
   readonly chosen = new Map<string,string>();
   constructor(readonly excluded: ReadonlySet<string>) {}
@@ -67,7 +123,7 @@ export async function withModAlternatives<T>(apply: (choices: ModChoices) => Pro
     const choices = new ModChoices(queue.shift()!);
     try { return await apply(choices); }
     catch (error) {
-      if (!(error instanceof ModConflict) && (error as {retryModChoice?: boolean})?.retryModChoice !== true) throw error;
+      if (!isModConflict(error)) throw error;
       first ??= error;
       for (const id of choices.chosen.values()) {
         const next = new Set([...choices.excluded,id]);
@@ -80,7 +136,7 @@ export async function withModAlternatives<T>(apply: (choices: ModChoices) => Pro
 }
 
 /** Resolve first, verify all downloads second, publish both folders and metadata last; never silently upgrade. */
-export async function installMod(serverDir: string, stagingRoot: string, client: ModrinthClient, input: InstallModInput, choices?: ModChoices): Promise<{ installed: InstalledMod[] }> {
+export async function installMod(serverDir: string, stagingRoot: string, client: ModrinthClient, input: InstallModInput, choices?: ModChoices, beforePublish?: () => void, approvedHash?: string): Promise<{ installed: InstalledMod[] }> {
   await assertModInstallComplete(serverDir);
   if (!input || !isProjectKey(input.projectId)) throw new Error('Invalid Modrinth project id');
   if (input.targets !== undefined && (!Array.isArray(input.targets) || !input.targets.length || input.targets.length > 2 || input.targets.some((side) => !isModKind(side)) || new Set(input.targets).size !== input.targets.length)) throw new Error('Invalid mod targets');
@@ -146,6 +202,9 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       if (repinNeeded) return;
       if (++visits > 1000 || depth > 32 || selected.size > 100) throw new Error('Mod dependency graph exceeds the safety limit');
       const pinnedVersion = pinned ? await getVersion(pinned) : undefined;
+      if (depth === 0 && approvedHash && pinnedVersion?.file.sha512 !== approvedHash) {
+        throw new Error('The update file changed. Review Mods and try again.');
+      }
       if (pinnedVersion && key && pinnedVersion.projectId !== key) throw new Error('Required dependency version belongs to another project');
       const project = await getProject(key ?? pinnedVersion!.projectId);
       const previous = selected.get(project.id);
@@ -214,6 +273,7 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
   const pending: Array<{ project: ModProject; version: ModVersion; targets: ModSide[] }> = [];
   /** A verified copy that is already installed, per project. */
   const present = new Map<string, string>();
+  const reused: IndexedMod[] = [];
   for (const mod of selected.values()) {
     const records = index.mods.filter((record) => record.source.projectId === mod.project.id);
     for (const record of records) {
@@ -228,7 +288,7 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
     const targets: ModSide[] = [];
     for (const side of mod.targets) {
       const installed = records.find((record) => record.kind === side && record.name === mod.version.file.filename && record.source.versionId === mod.version.id && record.source.sha512 === mod.version.file.sha512);
-      if (installed && await sourceMatches(serverDir, installed)) continue;
+      if (installed && await sourceMatches(serverDir, installed)) { reused.push(installed); continue; }
       const key = mod.version.file.filename.toLowerCase();
       if (existing.get(side)!.has(key)) throw new Error(`${mod.version.file.filename} is already installed without matching provenance; remove it first`);
       existing.get(side)!.add(key);
@@ -271,7 +331,23 @@ export async function installMod(serverDir: string, stagingRoot: string, client:
       }
     }
     const replaced = new Set(records.map((record) => `${record.kind}:${record.name.toLowerCase()}`));
-    await addModBatch(serverDir, items, () => writeModIndex(serverDir, { ...index, mods: [...index.mods.filter((record) => !replaced.has(`${record.kind}:${record.name.toLowerCase()}`)), ...records] }), target.loader);
+    // The account that approved a proposed change can sign out during a slow download.
+    beforePublish?.();
+    const next = { ...index, mods: [...index.mods.filter((record) => !replaced.has(`${record.kind}:${record.name.toLowerCase()}`)), ...records] };
+    const verify = async () => {
+      // Verify the final copies (including dependencies reused in place), not just the download.
+      // Refuse inside the batch so its existing rollback can undo only the jars it published.
+      for (const record of [...records, ...reused]) {
+        if (!await sourceMatches(serverDir, record, undefined, target.loader)) throw new Error(`${record.name} changed or failed verification during installation.`);
+      }
+      const current = await readModIndex(serverDir);
+      const now = await modTarget(serverDir, current);
+      if (JSON.stringify(current) !== JSON.stringify(index) || now.loader !== target.loader || now.gameVersion !== target.gameVersion) {
+        throw new Error('The mod list or server version changed. Check Mods and try again.');
+      }
+      beforePublish?.();
+    };
+    await addModBatch(serverDir, items, () => writeModIndex(serverDir, next, verify), target.loader);
     return { installed: pending.map((mod) => ({ projectId: mod.project.id, title: mod.project.title, versionId: mod.version.id, versionNumber: mod.version.versionNumber, filename: mod.version.file.filename, targets: mod.targets })) };
   } finally { await rm(stage, { recursive: true, force: true }); }
 }

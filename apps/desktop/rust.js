@@ -35,7 +35,8 @@
   let formServerId = null;
   let formSaved = new Map();
   let busy = false;
-  let editingPluginName = null;
+  let editingPlugin = null, runtimeError = '', downloadError = null;
+  const progressTimers = new Map();
 
   function activeRustServer() {
     const srv = currentState?.server;
@@ -84,11 +85,13 @@
     }
   }
 
-  function showProgress(progress) {
+  function showProgress(progress, serverId) {
     const barWrap = $('rust-install-progress');
     const setupWrap = $('setup-rust-progress');
     const apply = (wrap, labelId, pctId, progId) => {
       if (!wrap) return;
+      clearTimeout(progressTimers.get(wrap));
+      progressTimers.delete(wrap);
       if (!progress) { wrap.hidden = true; return; }
       wrap.hidden = false;
       const lbl = $(labelId);
@@ -101,11 +104,11 @@
         else bar.removeAttribute('value');
       }
       if (progress.phase === 'done') {
-        setTimeout(() => { wrap.hidden = true; }, 2200);
+        progressTimers.set(wrap, setTimeout(() => { wrap.hidden = true; progressTimers.delete(wrap); }, 2200));
       }
     };
-    apply(barWrap, 'rust-progress-label', 'rust-progress-pct', 'rust-progress-bar');
-    apply(setupWrap, 'setup-rust-progress-label', 'setup-rust-progress-pct', 'setup-rust-progress-bar');
+    if (!serverId) apply(setupWrap, 'setup-rust-progress-label', 'setup-rust-progress-pct', 'setup-rust-progress-bar');
+    else if (serverId === activeRustServer()?.id) apply(barWrap, 'rust-progress-label', 'rust-progress-pct', 'rust-progress-bar');
   }
 
   function paintRustBadgesInLibrary() {
@@ -130,6 +133,7 @@
   async function refreshRustDetails() {
     const srv = activeRustServer();
     const workspace = $('rust-workspace');
+    const loading = $('rust-workspace-status');
     const heading = $('server-heading');
     const mcPublicCard = $('public-card');
     const mcMods = $('mods-details');
@@ -143,6 +147,7 @@
     if (srv && window.seedNav?.current?.() === 'mods') window.seedNav.select('operate');
 
     if (!srv) {
+      if (loading) loading.hidden = true;
       if (workspace) workspace.hidden = true;
       if (mcPublicCard) mcPublicCard.hidden = false;
       if (mcMods) mcMods.hidden = false;
@@ -151,7 +156,9 @@
     }
 
     if (heading) heading.textContent = srv.rust?.config?.modFramework === 'oxide' ? 'Rust server · Oxide / uMod' : 'Rust server · Vanilla';
-    if (workspace) workspace.hidden = false;
+    // Do not leave the previous world's controls on screen while the next one's data is pending.
+    if (workspace) workspace.hidden = !currentRustInfo;
+    if (!currentRustInfo && loading) { loading.hidden = false; loading.textContent = 'Loading Rust settings…'; }
     if (mcPublicCard) mcPublicCard.hidden = true;
     if (mcMods) mcMods.hidden = true;
     if (mcProfile) mcProfile.hidden = true;
@@ -162,11 +169,14 @@
         api().call('rustPublicAddressStatus', { id: srv.id }).catch(() => null),
       ]);
       if (request !== detailsRequest) return; // Another server was selected, or a newer answer is on its way.
+      if (!info || (info.serverId && info.serverId !== srv.id)) throw new Error('Rust settings are unavailable.');
       currentRustInfo = info;
+      if (workspace) workspace.hidden = false;
+      if (loading) loading.hidden = true;
       currentRustPublic = pub;
       renderRustWorkspace();
     } catch (err) {
-      if (request === detailsRequest) setRustStatusText('rust-runtime-status', errorText(err), true);
+      if (request === detailsRequest) setRustStatusText(!currentRustInfo && loading ? 'rust-workspace-status' : 'rust-runtime-status', errorText(err), true);
     }
   }
 
@@ -178,9 +188,10 @@
     const stopped = isServerStopped();
 
     // Runtime & Oxide status
+    const repair = !info.runtimeInstalled && Boolean(info.runtimeIssue?.includes('Repair Rust files'));
     const runtimePill = $('rust-runtime-pill');
     if (runtimePill) {
-      runtimePill.textContent = info.runtimeInstalled ? 'Ready to start' : 'Download needed';
+      runtimePill.textContent = info.runtimeInstalled ? 'Ready to start' : repair ? 'Repair needed' : 'Download needed';
       runtimePill.className = `badge ${info.runtimeInstalled ? 'is-ok' : 'is-warn'}`;
     }
     setRustStatusText(
@@ -190,11 +201,12 @@
         : 'Your server settings are saved. Download the official Rust files (~10 GB, one-time) before pressing Start.',
       !info.runtimeInstalled,
     );
+    if (repair || runtimeError) setRustStatusText('rust-runtime-status', runtimeError || info.runtimeIssue, true);
 
     const btnUpdate = $('rust-update-btn');
     if (btnUpdate) {
       btnUpdate.disabled = busy || !stopped;
-      btnUpdate.textContent = info.runtimeInstalled ? 'Check for Rust update' : 'Download Rust files (~10 GB)';
+      btnUpdate.textContent = info.runtimeInstalled ? 'Check for Rust update' : repair ? 'Repair Rust files' : 'Download Rust files (~10 GB)';
       btnUpdate.classList.toggle('button-primary', !info.runtimeInstalled);
     }
 
@@ -344,7 +356,7 @@
           removeBtn.textContent = 'Remove';
           removeBtn.disabled = busy;
           removeBtn.addEventListener('click', () => runRustAction(async () => {
-            await api().call('removeRustPlugin', { id: srv.id, pluginName: plugin.name });
+            await api().call('removeRustPlugin', { id: srv.id, pluginName: plugin.name, ...(info.revision ? { revision: info.revision } : {}) });
             toast(`Removed ${plugin.name}.`, 'info');
           }));
 
@@ -429,17 +441,24 @@
     }
   }
 
-  async function runRustAction(fn) {
+  async function runRustAction(fn, updating = false) {
     if (busy) return;
     busy = true;
+    const target = activeRustServer()?.id;
+    if (updating) { downloadError?.dismiss?.(); downloadError = null; }
+    runtimeError = '';
     renderRustWorkspace();
     try {
       await fn();
       await refreshRustDetails();
       window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
     } catch (err) {
-      toast(errorText(err), 'error');
-      setRustStatusText('rust-runtime-status', errorText(err), true);
+      if (target === activeRustServer()?.id) {
+        runtimeError = errorText(err);
+        const feedback = toast(runtimeError, 'error');
+        if (updating) downloadError = feedback;
+        showProgress(null, target);
+      }
     } finally {
       busy = false;
       renderRustWorkspace();
@@ -447,7 +466,8 @@
   }
 
   async function openPluginConfigEditor(serverId, pluginName) {
-    editingPluginName = pluginName;
+    if (activeRustServer()?.id !== serverId) return;
+    const request = editingPlugin = { serverId, pluginName };
     const dlg = $('rust-plugin-config-dialog');
     const title = $('rust-plugin-config-title');
     const area = $('rust-plugin-config-text');
@@ -456,10 +476,15 @@
     if (err) err.textContent = '';
     try {
       const res = await api().call('readRustPluginConfig', { id: serverId, pluginName });
+      if (editingPlugin !== request) return;
+      if (res?.snapshotId && res.snapshotId !== activeRustServer()?.snapshotId) throw new Error('The world changed. Reopen the plugin.');
+      request.baseline = res?.snapshotId ? { snapshotId: res.snapshotId, expectedHash: res.expectedHash } : {};
+      $('rust-plugin-config-save').disabled = false;
+      if (area) area.readOnly = false;
       if (area) area.value = res?.content ?? '{\n  \n}\n';
       dlg?.showModal();
     } catch (e) {
-      toast(errorText(e), 'error');
+      if (editingPlugin === request) toast(errorText(e), 'error');
     }
   }
 
@@ -551,6 +576,7 @@
         window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
         window.seedNav?.select?.('operate');
       } catch (err) {
+        showProgress(null);
         setRustStatusText('setup-rust-feedback', errorText(err), true);
       } finally {
         busy = false;
@@ -565,7 +591,7 @@
       void runRustAction(async () => {
         await api().call('updateRustServer', { id: srv.id });
         toast('Rust server files are up to date!', 'success');
-      });
+      }, true);
     });
 
     $('rust-fw-vanilla')?.addEventListener('click', () => {
@@ -619,6 +645,8 @@
       ev.preventDefault();
       const srv = activeRustServer();
       if (!srv || srv.id !== formServerId || !formSaved.size) return; // The form does not show this server yet.
+      const shown = currentRustInfo?.revision;
+      if (!shown) return;
       const patch = {
         hostname: $('rust-cfg-hostname')?.value?.trim(),
         level: $('rust-cfg-level')?.value,
@@ -633,7 +661,7 @@
         pve: Boolean($('rust-cfg-pve')?.checked),
       };
       void runRustAction(async () => {
-        await api().call('updateRustConfig', { id: srv.id, patch });
+        await api().call('updateRustConfig', { id: srv.id, patch, ...(shown ? { revision: shown } : {}) });
         if (srv.id === formServerId) { formSaved = new Map(); currentRustInfo = null; }
         toast('Saved Rust settings and created a backup.', 'success');
       });
@@ -642,14 +670,26 @@
     const runWipe = (mode) => {
       const srv = activeRustServer();
       if (!srv) return;
-      const seedRaw = $('rust-wipe-seed')?.value?.trim();
-      const seed = seedRaw && /^\d+$/.test(seedRaw) ? Number(seedRaw) : 'random';
-      const sizeRaw = $('rust-wipe-worldsize')?.value?.trim();
-      const worldSize = sizeRaw && /^\d+$/.test(sizeRaw) ? Number(sizeRaw) : undefined;
-      void runRustAction(async () => {
-        const res = await api().call('wipeRustServer', { id: srv.id, mode, seed, ...(worldSize ? { worldSize } : {}) });
-        toast(`Completed ${mode === 'full' ? 'full wipe' : 'map wipe (blueprints kept)'}! New map seed: ${res.config.seed}.`, 'success');
-      });
+      const seedInput = $('rust-wipe-seed'), sizeInput = $('rust-wipe-worldsize');
+      if (!seedInput.reportValidity() || !sizeInput.reportValidity()) return;
+      const seed = seedInput.value === '' ? 'random' : seedInput.valueAsNumber;
+      const worldSize = sizeInput.value === '' ? undefined : sizeInput.valueAsNumber;
+      const dialog = $('rust-wipe-confirm');
+      if (dialog.open) return;
+      const target = srv.id, shown = currentRustInfo?.revision;
+      if (!shown) return; // The settings this confirmation is about have not loaded yet.
+      $('rust-wipe-description').textContent = `Reset ${srv.name}? ` + (mode === 'full'
+        ? 'The map, saves and player blueprints will be removed.'
+        : 'The map and saves will be removed. Blueprints stay.');
+      dialog.returnValue = '';
+      dialog.addEventListener('close', () => {
+        if (dialog.returnValue !== 'wipe' || activeRustServer()?.id !== target) return;
+        void runRustAction(async () => {
+          const res = await api().call('wipeRustServer', { id: target, mode, seed, ...(worldSize !== undefined ? { worldSize } : {}), ...(shown ? { revision: shown } : {}) });
+          toast(`Completed ${mode === 'full' ? 'full wipe' : 'map wipe (blueprints kept)'}! New map seed: ${res.config.seed}.`, 'success');
+        });
+      }, { once: true });
+      dialog.showModal();
     };
 
     $('rust-wipe-map-btn')?.addEventListener('click', () => runWipe('map'));
@@ -664,20 +704,29 @@
       });
     });
 
+    $('rust-plugin-config-dialog')?.addEventListener('close', () => { editingPlugin = null; });
     $('rust-plugin-config-close')?.addEventListener('click', () => $('rust-plugin-config-dialog')?.close());
     $('rust-plugin-config-cancel')?.addEventListener('click', () => $('rust-plugin-config-dialog')?.close());
     $('rust-plugin-config-save')?.addEventListener('click', async () => {
-      const srv = activeRustServer();
-      if (!srv || !editingPluginName) return;
-      const text = $('rust-plugin-config-text')?.value ?? '';
+      const target = editingPlugin;
+      if (!target || target.saving || activeRustServer()?.id !== target.serverId || !$('rust-plugin-config-dialog')?.open) return;
+      const area = $('rust-plugin-config-text'), save = $('rust-plugin-config-save');
+      const text = area?.value ?? '';
+      target.saving = true;
+      if (area) area.readOnly = true;
+      save.disabled = true;
       try {
         JSON.parse(text);
-        await api().call('writeRustPluginConfig', { id: srv.id, pluginName: editingPluginName, content: text });
+        await api().call('writeRustPluginConfig', { id: target.serverId, pluginName: target.pluginName, content: text, ...target.baseline });
+        if (target !== editingPlugin) return;
         $('rust-plugin-config-dialog')?.close();
-        toast(`Saved settings for ${editingPluginName}.`, 'success');
+        toast(`Saved settings for ${target.pluginName}.`, 'success');
         await refreshRustDetails();
       } catch (err) {
-        setRustStatusText('rust-plugin-config-error', errorText(err), true);
+        if (target === editingPlugin) setRustStatusText('rust-plugin-config-error', errorText(err), true);
+      } finally {
+        target.saving = false;
+        if (target === editingPlugin) { save.disabled = false; if (area) area.readOnly = false; }
       }
     });
 
@@ -707,13 +756,26 @@
   }
 
   window.addEventListener('seedhost-state-read', (ev) => {
+    const prev = activeRustServer(), next = ev.detail?.server;
+    if (prev?.id !== next?.id) {
+      runtimeError = '';
+      downloadError = null;
+      if (prev) showProgress(null, prev.id);
+    }
+    if (prev?.id !== next?.id || prev?.serverDir !== next?.serverDir || (!editingPlugin?.saving && prev?.snapshotId !== next?.snapshotId)) {
+      if (editingPlugin && $('rust-plugin-config-dialog')?.open) {
+        $('rust-plugin-config-save').disabled = true;
+        setRustStatusText('rust-plugin-config-error', 'The world changed. Copy your edits and reopen the plugin.', true);
+      }
+      editingPlugin = null;
+    }
     currentState = ev.detail || null;
     void refreshRustDetails();
   });
 
   if (api()?.onEvent) {
     api().onEvent((ev) => {
-      if (ev?.type === 'rust-progress') showProgress(ev.progress);
+      if (ev?.type === 'rust-progress') showProgress(ev.progress, ev.serverId);
     });
   }
 

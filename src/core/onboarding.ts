@@ -143,9 +143,9 @@ export async function saveOnboarding(root: string, input: unknown, serverId?: st
   await mkdir(root, { recursive: true });
   const temporary = path.join(root, `onboarding-${randomUUID()}.tmp`);
   const handle = await open(temporary, 'wx', 0o600);
-  try { await handle.writeFile(JSON.stringify(progress)); await handle.sync(); }
-  finally { await handle.close(); }
   try {
+    try { await handle.writeFile(JSON.stringify(progress)); await handle.sync(); }
+    finally { await handle.close(); }
     // Windows ordinary readers can deny delete-sharing. Keep atomic replacement and
     // the staged bytes; retry only transient sharing denials, never unlink the target.
     const delays = process.platform === 'win32' ? [10, 20, 40, 80, 160, 250, 350, 500, 600] : [];

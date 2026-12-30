@@ -42,8 +42,33 @@ function localPortOf(tunnel: any): number | null {
 }
 async function list(api: PlayitApi, key: string): Promise<any[]> {
   const data = await api(key, '/v1/tunnels/list');
-  if (!Array.isArray(data?.tunnels) || data.tunnels.length > 1000) throw new Error('Unexpected playit tunnel list');
+  if (!Array.isArray(data?.tunnels) || data.tunnels.length > 1000 || data.tunnels.some((row: any) => !uuid(row?.id))) throw new Error('Unexpected playit tunnel list');
   return data.tunnels;
+}
+
+function requireEnabled(entry: any): void {
+  if (entry.origin?.details?.config_invalid || (entry.port_type != null && entry.port_type !== 'udp')) {
+    throw new Error('The Bedrock tunnel configuration is invalid. Check the UDP route on playit.gg.');
+  }
+  if (entry.user_enabled === false || entry.disabled_by_admin === true) {
+    throw new Error('The Bedrock tunnel is disabled on playit.gg. Check it in your playit account.');
+  }
+}
+
+function offline(tunnel: any): boolean {
+  const reasons = tunnel.offline_reasons;
+  return reasons != null && (!Array.isArray(reasons) || reasons.length > 0);
+}
+
+/** Check an earlier Bedrock reservation against the same snapshot as Java, without moving or creating it. */
+export function confirmedBedrockEndpoint(tunnels: any[], agentId: string, name: string, localPort: number, tunnelId: string): BedrockEndpoint | null {
+  const routes = tunnels.filter(row => isBedrock(row, agentId, name));
+  if (routes.length !== 1 || routes[0].id !== tunnelId || localPortOf(routes[0]) !== localPort) {
+    throw new Error('The Bedrock tunnel is missing or its route changed on playit.gg. Check it in your playit account.');
+  }
+  requireEnabled(routes[0]);
+  if (offline(routes[0])) throw new Error('The Bedrock tunnel is offline. Check that the playit agent is connected.');
+  return bedrockEndpoint(routes[0]);
 }
 
 export interface BedrockTunnelOptions {
@@ -54,15 +79,25 @@ export interface BedrockTunnelOptions {
   createVisibleMs?: number;
   agentReadyMs?: number;
   agentLogPath?: string;
+  /** Poll only this prior reservation: health checks must not re-create or move it. */
+  expectedTunnelId?: string;
+  /** A group starts the agent and checks its tunnel in parallel. */
+  settleMs?: number;
 }
 
 /** Exactly one Bedrock tunnel with this name on this agent, forwarding to 127.0.0.1:localPort. Never a second one. */
 export async function ensureBedrockTunnel(api: PlayitApi, key: string, options: BedrockTunnelOptions): Promise<{ tunnelId: string; endpoint: BedrockEndpoint | null }> {
   const { agentId, name, localPort } = options;
   if (!uuid(agentId) || typeof name !== 'string' || !/^Seed Hosting Bedrock [\w -]{1,80}$/.test(name) || !portOK(localPort)) throw new Error('Invalid Bedrock tunnel request');
-  let tunnels = (await list(api, key)).filter((t) => isBedrock(t, agentId, name));
-  if (tunnels.length > 1) throw new Error('playit lists more than one Bedrock tunnel for this world. Remove the extra one in your playit account.');
-  let tunnel = tunnels[0];
+  const lookup = async () => {
+    const tunnels = (await list(api, key)).filter(t => isBedrock(t, agentId, name));
+    if (tunnels.length > 1) throw new Error('playit lists more than one Bedrock tunnel for this world. Remove the extra one in your playit account.');
+    return tunnels[0];
+  };
+  let tunnel = await lookup();
+  if (options.expectedTunnelId && (!tunnel || tunnel.id !== options.expectedTunnelId || localPortOf(tunnel) !== localPort)) {
+    throw new Error('The Bedrock tunnel is missing or its route changed on playit.gg. Check it in your playit account.');
+  }
   if (!tunnel) {
     const request = {
       name, tunnel_type: 'minecraft-bedrock', port_type: 'udp', port_count: 1,
@@ -81,19 +116,41 @@ export async function ensureBedrockTunnel(api: PlayitApi, key: string, options: 
     // playit lists a new tunnel a few seconds after acknowledging it.
     const deadline = Date.now() + (options.createVisibleMs ?? 60_000);
     for (;;) {
-      tunnels = (await list(api, key)).filter((t) => isBedrock(t, agentId, name) && (!uuid(created?.id) || t.id === created.id));
-      if (tunnels.length) { tunnel = tunnels[0]; break; }
+      tunnel = await lookup();
+      if (tunnel && (!uuid(created?.id) || tunnel.id === created.id)) break;
       if (Date.now() >= deadline) throw new Error('playit accepted the Bedrock address but has not listed it yet. It is checked again on the next start.');
       await sleep(Math.max(1, options.pollMs ?? 2000));
     }
   }
-  if (localPortOf(tunnel) !== localPort) {
+  requireEnabled(tunnel);
+  const previousPort = localPortOf(tunnel);
+  if (!portOK(previousPort)) throw new Error('The Bedrock tunnel was changed outside SeedHost. It was not moved.');
+  if (previousPort !== localPort) {
     // Same tunnel, same public address and port: only where it forwards to on this PC changes.
     await api(key, '/tunnels/update', { tunnel_id: tunnel.id, local_ip: '127.0.0.1', local_port: localPort, agent_id: agentId, enabled: true });
-    tunnel = (await list(api, key)).find((t) => t?.id === tunnel.id);
-    if (!tunnel || localPortOf(tunnel) !== localPort) throw new Error('playit did not point the Bedrock tunnel at this PC’s Bedrock port.');
+    const id = tunnel.id;
+    tunnel = await lookup();
+    if (tunnel?.id !== id || localPortOf(tunnel) !== localPort) throw new Error('playit did not point the Bedrock tunnel at this PC’s Bedrock port.');
+    requireEnabled(tunnel);
   }
-  return { tunnelId: tunnel.id, endpoint: bedrockEndpoint(tunnel) };
+  // An assigned endpoint may predate the new host's agent. During the short
+  // group startup window only observe the same tunnel, never issue another move.
+  const until = Date.now() + (options.settleMs ?? 0);
+  for (;;) {
+    const unavailable = offline(tunnel);
+    const endpoint = bedrockEndpoint(tunnel);
+    if ((!unavailable && endpoint) || Date.now() >= until) {
+      if (unavailable) throw new Error('The Bedrock tunnel is offline. Check that the playit agent is connected.');
+      return { tunnelId: tunnel.id, endpoint };
+    }
+    await sleep(Math.max(1, Math.min(options.pollMs ?? 500, until - Date.now())));
+    const matches = (await list(api, key)).filter(entry => isBedrock(entry, agentId, name));
+    if (matches.length !== 1 || matches[0].id !== tunnel.id || localPortOf(matches[0]) !== localPort) {
+      throw new Error('The Bedrock tunnel changed during setup. Check it on playit.gg.');
+    }
+    tunnel = matches[0];
+    requireEnabled(tunnel);
+  }
 }
 
 /** Delete this agent's Bedrock tunnels (only the named one when a name is given); confirmed gone before returning. */

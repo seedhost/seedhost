@@ -1,8 +1,8 @@
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { durableWriteFile, durableWriteJson } from './atomic-fs.js';
+import { durableWriteFile, renameRetryingWindowsLock } from './atomic-fs.js';
 
 export type RustModFramework = 'vanilla' | 'oxide';
 export type RustMapLevel = 'Procedural Map' | 'Barren' | 'HapisIsland' | 'SavasIsland';
@@ -130,6 +130,7 @@ export function validateRustConfig(raw: unknown): RustServerConfig {
   if (!hostname || hostname.length > 128 || CONTROL_CHARS_RE.test(hostname)) {
     throw new Error('Rust hostname must be 1–128 printable characters');
   }
+  if (input.description !== undefined && typeof input.description !== 'string') throw new Error('Rust description must be text');
   const description = typeof input.description === 'string' ? input.description.replace(/\r/g, '').trim() : '';
   if (description.length > 512 || /[\x00-\x08\x0b-\x1f\x7f]/.test(description)) {
     throw new Error('Rust description must be at most 512 printable characters');
@@ -176,8 +177,10 @@ export function validateRustConfig(raw: unknown): RustServerConfig {
   if (modFramework !== 'vanilla' && modFramework !== 'oxide') {
     throw new Error('Rust mod framework must be vanilla or oxide');
   }
-  const pve = Boolean(input.pve);
-  const tags = typeof input.tags === 'string' ? input.tags.trim() : '';
+  if (input.pve !== undefined && typeof input.pve !== 'boolean') throw new Error('Choose on or off for Rust PvE');
+  if (input.tags !== undefined && typeof input.tags !== 'string') throw new Error('Rust tags must be text');
+  const pve = input.pve ?? false;
+  const tags = input.tags?.trim() ?? '';
   if (tags.length > 128 || CONTROL_CHARS_RE.test(tags) || /["\\]/.test(tags)) {
     throw new Error('Rust tags must be at most 128 safe characters');
   }
@@ -275,6 +278,24 @@ export function formatRustServerCfg(config: RustServerConfig): string {
   return lines.join('\n') + '\n';
 }
 
+/** Do not follow a junction into another instance. A missing suffix can be created by the caller. */
+export async function assertRustDirectory(serverDir: string, directory: string): Promise<void> {
+  const relative = path.relative(serverDir, directory);
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('Rust directory must be inside the server folder');
+  }
+  let current = serverDir;
+  for (const part of ['', ...relative.split(path.sep).filter(Boolean)]) {
+    if (part) current = path.join(current, part);
+    const info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!info) return;
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Rust folder must be an ordinary directory, not a link');
+  }
+}
+
 export function rustIdentityDir(serverDir: string, identity: string): string {
   if (!IDENTITY_RE.test(identity)) throw new Error('Invalid Rust server identity');
   return path.join(serverDir, 'server', identity);
@@ -304,26 +325,118 @@ export async function readRustConfig(serverDir: string): Promise<RustServerConfi
   }
 }
 
-export async function writeRustConfig(serverDir: string, config: RustServerConfig): Promise<RustServerConfig> {
+export class RustConfigChangedError extends Error {}
+
+async function existingConfig(file: string): Promise<Buffer | null> {
+  const stat = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!stat) return null;
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Rust configuration must be an ordinary file');
+  return readFile(file);
+}
+
+function mergeServerCfg(config: RustServerConfig, previous: Buffer | null): string {
+  const generated = formatRustServerCfg(config);
+  if (!previous?.length) return generated;
+  // Keep custom rules and comments. Neither stale GUI fields nor conflicting launch/RCON
+  // directives should override the new settings. Do not silently transcode binary input.
+  const text = previous.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(previous)) throw new Error('Rust server.cfg must be UTF-8. Check the file before saving.');
+  const header = generated.split('\n', 1)[0];
+  const managed = /^\s*\+?(?:server\.(?:hostname|description|maxplayers|worldsize|seed|saveinterval|tickrate|pve|headerimage|url|tags|level|ip|port|queryport|identity)|rcon\.(?:ip|port|password|web))(?:\s|$)/i;
+  const extra = text.replace(/^\uFEFF/, '').split(/(?<=\n)/).filter(line => line.trim() !== header && !managed.test(line));
+  return generated + extra.join('');
+}
+
+interface RustConfigPublication {
+  /** A wipe stages saves before publishing its config. Don't overwrite intervening edits. */
+  expected?: RustServerConfig;
+  checkSession?: () => void;
+  commit?: (config: RustServerConfig) => Promise<void>;
+}
+
+export async function writeRustConfig(serverDir: string, config: RustServerConfig, publication: RustConfigPublication = {}): Promise<RustServerConfig> {
   const valid = validateRustConfig(config);
-  const st = await lstat(serverDir).catch(() => null);
-  if (st && (!st.isDirectory() || st.isSymbolicLink())) {
-    throw new Error('Rust server folder must be an ordinary directory');
-  }
-  await mkdir(serverDir, { recursive: true });
-  await durableWriteJson(path.join(serverDir, RUST_CONFIG_FILE), { version: 1, config: valid }, { ensureDir: true, mode: 0o600 });
   const cfgDir = path.join(rustIdentityDir(serverDir, valid.identity), 'cfg');
+  await assertRustDirectory(serverDir, cfgDir);
   await mkdir(cfgDir, { recursive: true });
-  await durableWriteFile(path.join(cfgDir, 'server.cfg'), formatRustServerCfg(valid), { ensureDir: true });
+  const json = path.join(serverDir, RUST_CONFIG_FILE);
+  const cfg = path.join(cfgDir, 'server.cfg');
+  const prior = await existingConfig(json);
+  if (publication.expected && JSON.stringify(await readRustConfig(serverDir)) !== JSON.stringify(publication.expected)) {
+    throw new RustConfigChangedError('Rust settings changed. Review them and try again.');
+  }
+  const before = await existingConfig(cfg);
+  await publishRustFiles(serverDir, [
+    { file: json, old: prior, checkSession: publication.checkSession, next: Buffer.from(JSON.stringify({ version: 1, config: valid })) },
+    { file: cfg, old: before, checkSession: publication.checkSession, next: Buffer.from(mergeServerCfg(valid, before)) },
+  ], () => { publication.checkSession?.(); return publication.commit?.(valid); });
   return valid;
 }
 
-export async function readRustServerCfgRaw(serverDir: string, identity: string): Promise<string> {
-  const cfgPath = path.join(rustIdentityDir(serverDir, identity), 'cfg', 'server.cfg');
+const publishing = new Set<string>();
+interface RustEdit { file: string; old: Buffer | null; next: Buffer; checkTarget?: () => Promise<void>; checkSession?: () => void }
+
+/** Reserve rollback bytes and repeat the stale-file check at each replace, including Windows retries. */
+export async function publishRustFiles(serverDir: string, edits: RustEdit[], commit?: () => Promise<void> | undefined): Promise<void> {
+  const keys = edits.map(({ file }) => process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file));
+  if (new Set(keys).size !== keys.length) throw new Error('Choose one file per Rust plugin name.');
+  if (keys.some(key => publishing.has(key))) throw new RustConfigChangedError('A Rust settings save is in progress. Review the settings and try again.');
+  const pending = edits.map(item => ({ ...item, backup: path.join(serverDir, `.seedhost-rust-config-${path.basename(item.file)}-${randomUUID()}.old`), attempted: false }));
+  const changed = (file: string) => new RustConfigChangedError(`Rust ${path.basename(file)} changed. Review it and save again.`);
+  const check = async (file: string, expected: Buffer | null) => {
+    await assertRustDirectory(serverDir, path.dirname(file));
+    const current = await existingConfig(file);
+    if (expected ? !current?.equals(expected) : current) throw changed(file);
+  };
+  const keep: string[] = [];
+  for (const key of keys) publishing.add(key);
   try {
-    return await readFile(cfgPath, 'utf8');
+    // Reserve rollback space before changing any file. A directory sync can fail AFTER a rename.
+    for (const item of pending) if (item.old && !item.old.equals(item.next)) await durableWriteFile(item.backup, item.old, { verify: true });
+    for (const item of pending) {
+      if (item.old?.equals(item.next)) { item.checkSession?.(); continue; }
+      await durableWriteFile(item.file, item.next, { verify: true, beforeRename: async () => {
+        await item.checkTarget?.();
+        await check(item.file, item.old);
+        item.checkSession?.();
+        item.attempted = true;
+      } });
+    }
+    for (const { file, next } of pending) await check(file, next);
+    await commit?.();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    const failures: unknown[] = [];
+    for (const item of pending.reverse()) {
+      if (!item.attempted) continue;
+      try {
+        // Only roll back our own replacement, never an intervening manual save.
+        await assertRustDirectory(serverDir, path.dirname(item.file));
+        const current = await existingConfig(item.file);
+        if (!current && item.old) throw changed(item.file); // retain the only known copy
+        if (!current?.equals(item.next)) continue;
+        if (item.old) await renameRetryingWindowsLock(item.backup, item.file, () => check(item.file, item.next));
+        else await rm(item.file, { force: true });
+      } catch (rollback) {
+        if (item.old) keep.push(item.backup);
+        failures.push(rollback);
+      }
+    }
+    if (failures.length) {
+      const recovery = keep.length ? ` Original settings kept in ${keep.join(', ')}.` : '';
+      throw new Error(`Rust settings could not be restored. Check the files before starting.${recovery}`, { cause: new AggregateError([error, ...failures]) });
+    }
     throw error;
+  } finally {
+    for (const key of keys) publishing.delete(key);
+    for (const { backup } of pending) if (!keep.includes(backup)) await rm(backup, { force: true }).catch(() => undefined);
   }
+}
+
+export async function readRustServerCfgRaw(serverDir: string, identity: string): Promise<string> {
+  const cfgDir = path.join(rustIdentityDir(serverDir, identity), 'cfg');
+  await assertRustDirectory(serverDir, cfgDir);
+  return (await existingConfig(path.join(cfgDir, 'server.cfg')))?.toString('utf8') ?? '';
 }
