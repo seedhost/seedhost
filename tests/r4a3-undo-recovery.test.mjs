@@ -7,6 +7,7 @@ import { SeedHostApplication } from '../dist/src/core/application.js';
 import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { createSnapshot } from '../dist/src/core/snapshots.js';
 import { readPcRecord, writePcRecord, readWorldUndo, writeWorldUndo, undoWorld, UNDO_DIR, OPTIMIZE_LEVEL } from '../dist/src/core/optimize-service.js';
+import { versionJar } from './zip-fixture.mjs';
 import { patchOptimizationProperties } from '../dist/src/core/server-properties.js';
 
 const target = { loader: 'fabric', gameVersion: '1.21.1' };
@@ -202,3 +203,40 @@ for (const fault of ['short record', 'stage rename failed', 'stage rename acknow
     assert.deepEqual((await fs.readdir(dir)).sort(), paths);
   });
 }
+
+for (const vanilla of [null, { loader: 'paper', gameVersion: '1.21.1' }]) test(`an Undo of the switch to Fabric that was cut short can be finished (${vanilla ? 'recorded' : 'Vanilla, no'} earlier loader)`, async t => {
+  const home = await fs.mkdtemp(path.join(process.env.TMPDIR, 'undo-resume-'));
+  const profile = path.join(home, 'profile'), source = path.join(home, 'source');
+  const app = new SeedHostApplication(profile, await createIdentity(), { groupHandbackCheckMs: 0 });
+  t.after(async () => { await app.close(); await fs.rm(home, { recursive: true, force: true, maxRetries: 5 }); });
+  await fs.mkdir(source);
+  await fs.writeFile(path.join(source, 'marker'), 'original');
+  await fs.writeFile(path.join(source, 'server.jar'), versionJar('1.21.1'));
+  await app.open(); await app.importExisting(source, true);
+  const { readModIndex, MOD_INDEX_FILE } = await import('../dist/src/core/mod-index.js');
+  const { serverDir, storeDir, id } = app.activeServer();
+  const index = value => fs.writeFile(path.join(serverDir, MOD_INDEX_FILE), JSON.stringify({ version: 1, target: value, mods: [] }));
+  await index(vanilla);
+  await app.createSnapshot();
+  const { snapshotId } = app.activeServer();
+  const previousProfile = { executable: process.execPath, args: ['-Xmx2G', '-jar', 'server.jar', 'nogui'], startTimeoutSeconds: 90, stopTimeoutSeconds: 90 };
+  const appliedArgs = ['-Xmx4G', '-jar', 'server.jar', 'nogui'];
+  await app.saveProfile({ ...previousProfile, args: appliedArgs });
+  await fs.writeFile(path.join(serverDir, 'marker'), 'optimized');
+  await index(target);
+  await writeWorldUndo(serverDir, storeDir, snapshotId, ['marker', MOD_INDEX_FILE], { ...meta, previousTarget: vanilla, switchedToFabric: true });
+  await writePcRecord(profile, { version: 1, level: OPTIMIZE_LEVEL, at: 1, serverId: id, previousProfile, appliedArgs, ...target, summary: null, before: null, after: null });
+  const undoFolder = path.join(serverDir, UNDO_DIR);
+  let cut = false;
+  const first = await inject('rm', (rm, file, ...args) => { if (!cut && file === undoFolder) { cut = true; fail(); } return rm(file, ...args); },
+    () => app.undoOptimize(id).catch(error => error));
+  assert.ok(cut); assert.ok(first instanceof Error);
+  assert.deepEqual((await readModIndex(serverDir)).target, vanilla);
+  assert.deepEqual(app.activeServer().profile.args, appliedArgs);
+  const done = await app.undoOptimize(id);
+  assert.deepEqual(done.kept, []);
+  assert.deepEqual(app.activeServer().profile.args, previousProfile.args);
+  assert.equal(await fs.readFile(path.join(serverDir, 'marker'), 'utf8'), 'original');
+  assert.equal(await readWorldUndo(serverDir), null);
+  assert.equal(await readPcRecord(profile, id), null);
+});

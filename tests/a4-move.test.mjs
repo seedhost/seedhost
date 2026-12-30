@@ -118,3 +118,25 @@ test('Move disconnect before switch preserves source + backup; interrupted after
   assert.equal(await marker(path.join(root, 'fresh')), 'map A');
   await assert.rejects(fs.access(journal), { code: 'ENOENT' });
 });
+
+test('a group world whose move is unverified stays blocked when another world is selected', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(process.env.TMPDIR, 'pending-group-')));
+  const app = new SeedHostApplication(path.join(root, 'app'), await createIdentity(), { groupHandbackCheckMs: 0, groupDisbandCheckMs: 0 });
+  t.after(async () => { app.pendingMove = null; await app.close(); await fs.rm(root, { recursive: true, force: true, maxRetries: 5 }); });
+  await app.open();
+  for (const name of ['A', 'B']) {
+    await fs.mkdir(path.join(root, name)); await fs.writeFile(path.join(root, name, 'note.txt'), name);
+    await app.importExisting(path.join(root, name), true);
+  }
+  const [a, b] = app.saved.servers, group = 'a'.repeat(64);
+  a.group = { fingerprint: group, parkOnStop: true };
+  await app.selectServer(b.id);
+  let reached = 0;
+  app.repairBindingInside = async () => { reached++; throw new Error('went on to the group'); };
+  app.pendingMove = { serverId: a.id };
+  await assert.rejects(app.startGroup(group, true), /couldn’t be verified/);
+  assert.equal(reached, 0);
+  assert.equal(app.saved.activeServerId, b.id);
+  app.pendingMove = null;
+  await assert.rejects(app.startGroup(group, true), /went on to the group/);
+});

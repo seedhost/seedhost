@@ -104,7 +104,7 @@ import { announcement, welcome, idleSince, countdown, computeNextScheduleRun, cr
 import { worldPreset, applyGenerator, newServerProperties, importedServerProperties, propertiesForVersion, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
 import { CLIENT_MODS, COMFORTABLE_MSPT, DISTANCE_KEYS, SHADER_PACK, shaderSettingsFiles, zgcHeap, LIBRARY_MOD_IDS, PERFORMANCE_MODS, applyJvmPlan, applyPaperChanges, describeHardware, hardwareTier, javaOptionsCollector, optimizedJvmFlags, planMemory, planPaperConfig, planPerformanceMods, planProperties, summarizeBenchmark, PAPER_CONFIG_FILES, type BenchmarkReading, type JavaCollector, type MemoryPlan, type OptimizeHardware, type PaperChange, type PlannedMod, type PropertyChange } from './server-optimize.js';
 import { LAUNCHER_NAMES, addPackToLauncher, launcherEnvironment, listLaunchers, type LauncherEnvironment, type LauncherId } from './launchers.js';
-import { legacyShader, replaceLegacyShader, addShaderFiles, clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, saveUndoSummary, writeOptimizedSetting } from './optimize-service.js';
+import { legacyShader, replaceLegacyShader, addShaderFiles, clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoRestoredTarget, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, saveUndoSummary, writeOptimizedSetting } from './optimize-service.js';
 import { readServerMods } from './mod-preflight.js';
 import {
   CRASH_RESTART_WINDOW_MS, DEFAULT_BACKUP_RETENTION, MAX_AUTOMATIC_PINS, MAX_BACKUP_RETENTION, MAX_CRASH_RESTARTS_WINDOW, MAX_PINNED_BACKUPS, defaultHostingPrefs, defaultServerHostingPrefs, readHostingPrefs, validateServerHostingPrefsPatch, writeHostingPrefs,
@@ -5905,8 +5905,9 @@ export class SeedHostApplication {
       if (!world && !pc) throw new Error('Nothing to undo: this world isn’t optimized.');
       const target = await modTarget(server.serverDir, await readModIndex(server.serverDir));
       const status = await this.optimizeStatusView(server, target);
-      if (status?.versionChanged || (world?.loader && target.loader && world.loader !== target.loader) ||
-          (world?.gameVersion && target.gameVersion && world.gameVersion !== target.gameVersion)) {
+      const resuming = world !== null && undoRestoredTarget(world, (await readModIndex(server.serverDir)).target);
+      if (!resuming && (status?.versionChanged || (world?.loader && target.loader && world.loader !== target.loader) ||
+          (world?.gameVersion && target.gameVersion && world.gameVersion !== target.gameVersion))) {
         throw new Error('The version or loader changed after Optimize. Nothing was changed. Optimize the current version instead.');
       }
       const reviewedProfile = structuredClone(server.profile);
@@ -6200,6 +6201,8 @@ export class SeedHostApplication {
       const endSync = this.stepTimer?.begin('group sync');
       // A world stranded in a group that doesn't store it goes back to the group that does, before anything else.
       const strandedWorld = this.saved.servers.find(server => server.group?.fingerprint === fingerprint);
+      // The check before every operation looks at the selected world; a group can be started while another one is selected.
+      if (strandedWorld && this.pendingMove?.serverId === strandedWorld.id) throw new Error(MOVE_PENDING);
       if (strandedWorld) fingerprint = (await this.repairBindingInside(strandedWorld))?.fingerprint ?? fingerprint;
       const pending = this.saved.pendingGroups.find(group => group.fingerprint === fingerprint);
       const bound = this.saved.servers.filter(server => server.group?.fingerprint === fingerprint);

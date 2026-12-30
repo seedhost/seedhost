@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { windowsServerWrite } from './windows-server-writer.js';
 import { posixServerWrite } from './posix-server-writer.js';
 import { recoverManagedServerFiles, assertServerFileTransactionsComplete } from './server-file-recovery.js';
+import { isOrdinaryFolder } from './atomic-fs.js';
 import { validateRelativePath } from './paths.js';
 import { SERVER_LOCATION_FOLDER, chosenFolderOf } from './server-location.js';
 
@@ -45,13 +46,14 @@ export async function resolveServerPath(profileRoot: string, serverDir: string, 
   }
   const base = await lstat(start);
   if (start !== root && base.isSymbolicLink()) throw new Error('Server file links and junctions are not allowed');
-  if (!base.isDirectory() || base.isSymbolicLink() || !samePath(await realpath(start), start)) throw new Error(start === root ? 'Profile must be an ordinary directory' : 'Server folder must not pass through links or junctions');
-  let current = start;
+  if (!await isOrdinaryFolder(start)) throw new Error(start === root ? 'Profile must be an ordinary directory' : 'Server folder must not pass through links or junctions');
+  let current = start, real = await realpath(start);
   const components = [...layout, ...clean.split('/').filter(Boolean)];
   for (let i = 0; i < components.length; i++) {
     current = path.join(current, components[i]!);
+    real = path.join(real, components[i]!);
     const stat = await lstat(current);
-    if (stat.isSymbolicLink() || !samePath(await realpath(current), current)) throw new Error('Server file links and junctions are not allowed');
+    if (stat.isSymbolicLink() || !samePath(await realpath(current), real)) throw new Error('Server file links and junctions are not allowed');
     if (i < components.length - 1 || directory) {
       if (!stat.isDirectory()) throw new Error('Server file path is not an ordinary directory');
     } else if (!stat.isFile()) throw new Error('Server file path is not an ordinary file');

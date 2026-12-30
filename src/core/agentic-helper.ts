@@ -1257,7 +1257,9 @@ export class AgenticHelper {
         case 'edit_rust_config': {
           const patch = { ...((args.patch as Record<string, unknown>) ?? {}) };
           delete patch.rconPassword;
-          await this.app.updateRustConfig(server.id, patch, { ...approval, settings: target.rustSettings });
+          const saved = await this.app.updateRustConfig(server.id, patch, { ...approval, settings: target.rustSettings });
+          // The next edit from the same answer builds on this one.
+          target.rustSettings = JSON.stringify(saved.config);
           proposal.resultMessage = 'Updated Rust configuration and saved a snapshot.';
           break;
         }

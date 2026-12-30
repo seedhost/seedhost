@@ -83,6 +83,8 @@ export interface BedrockTunnelOptions {
   expectedTunnelId?: string;
   /** A group starts the agent and checks its tunnel in parallel. */
   settleMs?: number;
+  /** Resolves once the agent has started (or failed to); the settling time counts from there. */
+  agentReady?: Promise<void>;
 }
 
 /** Exactly one Bedrock tunnel with this name on this agent, forwarding to 127.0.0.1:localPort. Never a second one. */
@@ -135,6 +137,8 @@ export async function ensureBedrockTunnel(api: PlayitApi, key: string, options: 
   }
   // An assigned endpoint may predate the new host's agent. During the short
   // group startup window only observe the same tunnel, never issue another move.
+  // That window starts once the agent is up: starting it can include downloading playit.
+  if (offline(tunnel) || !bedrockEndpoint(tunnel)) await options.agentReady;
   const until = Date.now() + (options.settleMs ?? 0);
   for (;;) {
     const unavailable = offline(tunnel);

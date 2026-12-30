@@ -4189,7 +4189,9 @@
         window.seedToast?.('Checking installed files. Try Remove again in a moment.', 'info');
         return;
       }
-      return runAction('removeMod', { kind: button.dataset.kind, name: button.dataset.name, ...modBinding() });
+      // Refused because the list moved on: read it again, or every retry would send the same outdated list.
+      return runAction('removeMod', { kind: button.dataset.kind, name: button.dataset.name, ...modBinding() },
+        undefined, () => { modDetailsKey = null; renderMods(); });
     });
   }
   $('update-all-mods').addEventListener('click', () => {

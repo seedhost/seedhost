@@ -40,3 +40,25 @@ for (const patch of [{ pve: 'false' }, { tags: ['weekly'] }, { description: { te
     } else assert.match(await readFile(cfg, 'utf8'), /server.pve false/);
   });
 }
+
+test('two Rust edits from one Engineer answer both apply; an edit made by hand in between is still protected', async t => {
+  const dir = await mkdtemp(path.join(process.env.TMPDIR, 'r5a2-two-'));
+  const app = new SeedHostApplication(dir, await createIdentity(), { groupHandbackCheckMs: 0 });
+  t.after(async () => { try { await app.close(); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5 }); } });
+  await app.open();
+  await app.createRustServer({ name: 'Seed', description: 'Keep this', tags: 'monthly', seed: 7, installNow: false });
+  const { server } = await app.getState();
+  const edit = (id, patch) => ({ id, type: 'function', function: { name: 'edit_rust_config', arguments: JSON.stringify({ patch, reason: 'fixture' }) } });
+  const helper = new AgenticHelper(app, { async chatAgent() {
+    return { content: '', model: 'fixture', quota: null, toolCalls: [edit('one', { seed: 8 }), edit('two', { maxPlayers: 44 }), edit('three', { seed: 9 })] };
+  } });
+  const [one, two, three] = (await helper.sendUserMessage('Adjust a Rust server')).reply.proposals;
+  assert.equal((await helper.approveProposal(one.id)).status, 'applied');
+  const second = await helper.approveProposal(two.id);
+  assert.equal(second.status, 'applied', second.resultMessage);
+  const saved = await readRustConfig(server.serverDir);
+  assert.deepEqual([saved.seed, saved.maxPlayers], [8, 44]);
+  await app.updateRustConfig(server.id, { seed: 100 });
+  assert.equal((await helper.approveProposal(three.id)).status, 'failed');
+  assert.equal((await readRustConfig(server.serverDir)).seed, 100);
+});

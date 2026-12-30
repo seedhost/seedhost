@@ -602,6 +602,8 @@ export class GroupSharedAddress {
       guard();
       let agentFailed = false, changedRoute = port !== valid.port;
       let bedrock: Promise<string | null> | undefined;
+      let agentIsReady = () => {};
+      const agentReady = new Promise<void>(resolve => { agentIsReady = resolve; });
       const api: SharedAddressDeps['api'] = async (...args) => {
         guard();
         if (agentFailed) throw new Error('The group agent could not start.');
@@ -619,9 +621,10 @@ export class GroupSharedAddress {
         const tunnels = await this.verify(api, key, valid, port);
         guard();
         const credential = this.credentialFor(port, key, valid.agentId);
-        bedrock = this.syncBedrock(api, key, valid, bedrockPort, tunnels);
+        bedrock = this.syncBedrock(api, key, valid, bedrockPort, tunnels, agentReady);
         await credential.enable();
         await Promise.race([credential.settled(), cancelled]);
+        agentIsReady();
         guard();
         const status = credential.status();
         if (status.state === 'error') throw new Error(status.detail);
@@ -646,6 +649,7 @@ export class GroupSharedAddress {
         return valid;
       } catch (error) {
         agentFailed = true;
+        agentIsReady();
         await this.clearHosting(bedrock).catch(() => undefined);
         throw error;
       }
@@ -656,7 +660,7 @@ export class GroupSharedAddress {
    * Bedrock on: the group's agent also carries one UDP tunnel to this PC's Geyser port (created once, re-pointed to
    * whichever PC hosts). Bedrock off: that tunnel is deleted. A Bedrock failure never stops the Java address.
    */
-  private async syncBedrock(api: SharedAddressDeps['api'], key: string, record: SharedAddressRecord, bedrockPort: number | null, existingTunnels?: any[]): Promise<string | null> {
+  private async syncBedrock(api: SharedAddressDeps['api'], key: string, record: SharedAddressRecord, bedrockPort: number | null, existingTunnels?: any[], agentReady?: Promise<void>): Promise<string | null> {
     this.bedrock = null; this.bedrockError = null;
     try {
       if (bedrockPort === null) {
@@ -666,7 +670,7 @@ export class GroupSharedAddress {
       } else {
         return (await ensureBedrockTunnel(api, key, {
           agentId: record.agentId, name: GROUP_BEDROCK_TUNNEL, localPort: bedrockPort,
-          pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs, settleMs: Math.min(3000, this.deps.createVisibleMs ?? 3000),
+          pollMs: this.deps.pollMs, createVisibleMs: this.deps.createVisibleMs, settleMs: Math.min(3000, this.deps.createVisibleMs ?? 3000), agentReady,
         })).tunnelId;
       }
     } catch (error) { this.bedrockError = String((error as Error)?.message ?? error).replace(/[a-fA-F0-9]{32,}/g, '[redacted]').slice(0, 300); }

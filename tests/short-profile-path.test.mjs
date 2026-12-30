@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { checkInstallFolder } from '../dist/src/core/install-folder-guard.js';
+import { entriesOf } from '../dist/src/core/storage-cleanup.js';
 import { SeedHostApplication } from '../dist/src/core/application.js';
 import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { readHostingPrefs, writeHostingPrefs, defaultHostingPrefs } from '../dist/src/core/hosting-prefs.js';
@@ -31,16 +33,23 @@ test('a profile reached by its short Windows name keeps backups, preferences and
       await fs.mkdir(source);
       await fs.writeFile(path.join(source, 'server.properties'), 'server-port=45871\nmotd=x\n');
       await fs.writeFile(path.join(source, 'note.txt'), 'one');
+      await fs.writeFile(path.join(source, 'eula.txt'), 'eula=true\n');
       await app.importExisting(source, true);
       const world = app.activeServer();
       await app.saveServerHostingPrefs(world.id, { autoRestartOnCrash: false });
+      await app.saveProfile({ executable: process.execPath, args: [path.resolve('tools/fake-java-server.mjs'), '--lifetime-ms=30000'] });
+      await app.startServer(async () => true);
+      await app.stopServer();
       await fs.writeFile(path.join(world.serverDir, 'note.txt'), 'two');
       await app.createSnapshot();
-      assert.equal((await app.listSnapshots()).length, 2);
+      assert.ok((await app.listSnapshots()).length >= 2);
       await app.cleanUp();
       assert.equal((await readHostingPrefs(path.join(root, 'app'))).servers[world.id].autoRestartOnCrash, false);
       assert.deepEqual(await readSchedules(path.join(root, 'app')), []);
+      assert.ok((await entriesOf(path.join(root, 'app'))).length > 0, 'Free up space can look inside');
     } finally { await app.close(); }
+    await fs.mkdir(path.join(long, 'install')); await fs.mkdir(path.join(long, 'payload'));
+    assert.deepEqual(await checkInstallFolder(path.join(root, 'install'), path.join(long, 'payload')), { ok: true });
   });
 
 test('a profile inside a linked folder is still refused', async t => {

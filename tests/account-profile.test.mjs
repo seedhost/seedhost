@@ -319,3 +319,14 @@ test('sign-out still removes the saved session when the account directory is unr
   assert.match(result.detail,/could not be reached/i);
   await assert.rejects(readFile(path.join(root,'account.enc')),{code:'ENOENT'});
 });
+
+test('sign-out removes a session the account directory has already refused',async t=>{
+  const f=await fixture(t),{app,root}=await integration(f);
+  assert.equal((await app.status()).signedIn,true);
+  f.db.prepare('DELETE FROM sessions').run();
+  assert.equal((await app.status()).signedIn,false);
+  await readFile(path.join(root,'account.enc'));
+  assert.equal((await app.logout()).signedIn,false);
+  await assert.rejects(readFile(path.join(root,'account.enc')),{code:'ENOENT'});
+  await assert.rejects(app.logout(),/Sign in first/,'nothing is saved any more');
+});

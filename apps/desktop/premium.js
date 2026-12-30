@@ -636,7 +636,10 @@
       const asked = deletingSnapshot === snap.id;
       delBtn.textContent = asked ? 'Delete for good?' : 'Delete';
       delBtn.disabled = busy;
-      delBtn.addEventListener('click', () => {
+      // Asking keeps focus on this button, so a held key or a double-click must not answer the question it just raised.
+      delBtn.addEventListener('keydown', event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); });
+      delBtn.addEventListener('click', event => {
+        if (asked && event.detail > 1) return;
         if (busy || epoch !== cloudAccountEpoch || !cloudBackupsOpen() || !delBtn.isConnected) return;
         if (!asked || deletingSnapshot !== snap.id) {
           deletingSnapshot = snap.id;

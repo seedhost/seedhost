@@ -496,7 +496,8 @@ export class AccountIntegration {
     try{await this.call('logout');}
     catch(e){
       if(e instanceof AccountOperationError){if(e.message!=='Sign in again')throw e;}
-      else if(/^Sign in first$/.test((e as Error)?.message))throw e;
+      // Nothing saved here. A session the directory already refused is still saved, and is removed below.
+      else if(/^Sign in first$/.test((e as Error)?.message)){if(this.sessionCache?.session!==null)throw e;}
       else unreachable=true;
     }
     await rm(this.file,{force:true});

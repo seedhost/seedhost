@@ -1342,7 +1342,7 @@ export class Updater {
       this.state.busy = null;
       throw new Error('Automatic updates are not available for this platform');
     }
-    let temporary: string | undefined, revision: string | null = null;
+    let temporary: string | undefined, revision: string | null = null, kept: { archive: string; revision: string } | undefined;
     try {
       const directory = await this.reserveStage(candidate.tag);
       const archive = path.join(directory, candidate.asset.name);
@@ -1363,6 +1363,7 @@ export class Updater {
       // A rename can change ctime. Pin the published archive through extraction and the stage scan.
       const published = await archiveRevision(archive);
       if (!published) throw new Error('The update archive changed. Download the update again.');
+      kept = { archive, revision: published };
       const stagedDir = path.join(directory, 'staged');
       // A retry must not leave Restart enabled for the previous package if extraction fails.
       await this.clearStaged();
@@ -1381,6 +1382,8 @@ export class Updater {
       this.state.downloading = null;
       this.state.error = String((error as Error).message ?? error);
       if (temporary && revision && await archiveRevision(temporary) === revision) await rm(temporary, { force: true }).catch(() => undefined);
+      // Every retry downloads into a new folder, so an unpacked failure must not leave its archive behind.
+      if (kept && await archiveRevision(kept.archive) === kept.revision) await rm(kept.archive, { force: true }).catch(() => undefined);
       throw error;
     } finally { this.state.busy = null; }
     return this.status();

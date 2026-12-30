@@ -74,11 +74,13 @@ export class GroupStorage implements RelayStorageTier {
     const bytes = uniqueBytes([snapshot]);
     const quota = this.options.quota();
     if (bytes <= quota) return null;
-    this.state.problem = quota <= 0
+    // Kept apart from the saved state: another upload can finish, or fail to save, while this answer is on its way.
+    const refusal = quota <= 0
       ? 'Cloud Sync is not active for the group owner, so the world stays on the host\'s PC. The owner can renew Cloud Sync or move the group back to their PC.'
       : `This world (${gib(bytes)}) is larger than the owner's Cloud Sync plan (${gib(quota)}), so it stays on the host's PC. Upgrade the plan or make the world smaller.`;
+    this.state.problem = refusal;
     await this.save();
-    return this.state.problem;
+    return refusal;
   }
 
   committed(_storeDir: string, snapshotId: string): void {
@@ -226,7 +228,7 @@ export class GroupStorage implements RelayStorageTier {
         // Do not acknowledge this upload or skip its retry on a failed state write.
         this.state.pending.unshift(id);
         this.state.revisions = revisions;
-        this.state.problem = problem;
+        if (this.state.problem === null) this.state.problem = problem;
         throw error;
       }
     }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 /**
  * Optimize's I/O: reading this PC's hardware, measuring a server on a throwaway copy, and the Undo record that lets
  * Optimize be taken back byte for byte. Electron-free; the application decides when each runs.
@@ -400,6 +401,12 @@ async function removeEmptyParents(serverDir: string, rel: string): Promise<void>
   }
 }
 
+/** Undo puts the mod list back before it deletes its own record. Stopped in between, the world already has its old loader. */
+export function undoRestoredTarget(record: WorldUndoRecord, target: unknown): boolean {
+  // Vanilla has no mod target, so the earlier one is usually null; while optimized the list always names Fabric.
+  return record.switchedToFabric && isDeepStrictEqual(target ?? null, record.previousTarget ?? null);
+}
+
 /**
  * Put back every file Optimize changed. A file still exactly as Optimize left it gets its previous bytes back (or is
  * removed when Optimize added it). One changed since: server.properties gets back only the values Optimize set and
@@ -431,7 +438,7 @@ export async function undoWorld(serverDir: string, record: WorldUndoRecord, patc
   };
   await checkUndoPoint(serverDir, record);
   const { target } = await readModIndex(serverDir);
-  if (target && ((record.loader && target.loader !== record.loader) || (record.gameVersion && target.gameVersion !== record.gameVersion))) {
+  if (target && !undoRestoredTarget(record, target) && ((record.loader && target.loader !== record.loader) || (record.gameVersion && target.gameVersion !== record.gameVersion))) {
     throw new Error('The version or loader changed during Undo. Nothing was changed.');
   }
   // Resolve jars first. An updated build or an extra client/server copy has the same project ID
@@ -458,6 +465,8 @@ export async function undoWorld(serverDir: string, record: WorldUndoRecord, patc
       restored++;
       continue;
     }
+    // Already put back by an Undo that was interrupted before it could finish.
+    if (now !== null && file.existed && now === file.beforeHash && file.path !== MOD_INDEX_FILE) { restored++; continue; }
     if (now === null) {
       if (!file.existed) { removed.add(file.path); restored++; }
       else kept.push(file.path);

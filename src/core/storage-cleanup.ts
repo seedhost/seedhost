@@ -2,8 +2,9 @@
 // Deciding WHAT is safe to delete (worlds, backups, ownership) lives in application.ts.
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
+import { lstat, readdir, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { hasNoLinks } from './atomic-fs.js';
 import { assertSafeStore, loadManifest } from './snapshots.js';
 
 export const STORAGE_CATEGORIES = [
@@ -55,7 +56,7 @@ export async function assertCleanupBackups(storeDir: string, heads: readonly str
 // A category directory can be a junction even when each child looks ordinary.
 // Never plan a recursive removal through an alias to a different location.
 async function directPath(target: string): Promise<boolean> {
-  try { return path.relative(path.resolve(target), await realpath(target)) === ''; }
+  try { return await hasNoLinks(target); }
   catch { return false; }
 }
 

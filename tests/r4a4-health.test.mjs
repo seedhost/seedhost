@@ -82,3 +82,18 @@ test('Malformed provider entries are not proof a saved tunnel was deleted', asyn
   }
   assert.deepEqual(await checkPlayitAddress(async () => ({ tunnels: [] }), 'key', target), { state: 'missing', what: 'tunnel' });
 });
+
+test('A deletion confirmed just before a wake is still announced', async () => {
+  let changes = 0;
+  const gone = { state: 'missing', what: 'tunnel' }, waiting = Promise.withResolvers(), resume = Promise.withResolvers();
+  let round = 0;
+  const monitor = new AddressHealthMonitor({ timers: false, onChange: () => { changes++; }, targets: async () => [
+    { id: 'first', binding: 'a', check: async () => gone },
+    { id: 'second', binding: 'b', check: async () => { if (round === 1) { waiting.resolve(); await resume.promise; } return { state: 'ok' }; } },
+  ] });
+  await monitor.tick(); round = 1; monitor.wake();
+  const confirming = monitor.tick(); await waiting.promise;
+  assert.equal(monitor.isDeleted('first'), true);
+  monitor.wake(); resume.resolve(); await confirming;
+  assert.equal(changes, 1);
+});

@@ -334,11 +334,12 @@ export class CloudHome {
   private async release(group: string): Promise<void> {
     const record = this.records.find(r => r.group === group && !r.releasedAt);
     if (!record) return;
+    // First, so a start that is still finishing sees it and doesn't publish a host that is being closed.
+    record.releasedAt = Date.now();
     const served = this.served.get(group);
     this.served.delete(group);
     await served?.host.close().catch(() => undefined);
     await served?.storage?.close().catch(() => undefined);
-    record.releasedAt = Date.now();
     await this.saveRecords();
     this.log(`${record.label} moved back to a member's PC; SeedHost Cloud no longer keeps it online.`);
     await this.purgeDue();

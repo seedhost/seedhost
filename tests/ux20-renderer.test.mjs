@@ -493,3 +493,25 @@ test('Reset names the configured map and binds confirmation to the folders shown
   const payload = await p.evaluate(() => fixture.calls.find((c) => c.method === 'resetWorld').payload);
   assert.equal(payload.expectedLevelName, 'saves/Adventure');
 });
+
+for (const how of ['a held Enter key', 'a double-click']) {
+  test(`${how} cannot both ask for and confirm deleting a cloud backup`, async (t) => {
+    const p = await cloudPage(t);
+    const del = p.locator('#cloud-sync-list li button').last();
+    const deleted = () => p.evaluate(() => fixture.calls.filter((c) => c.method === 'cloudSyncDelete').length);
+    if (how === 'a double-click') await del.dblclick();
+    else {
+      await del.focus();
+      // Playwright sends every further down() as a key repeat.
+      for (let i = 0; i < 4; i++) await p.keyboard.down('Enter');
+      await p.keyboard.up('Enter');
+    }
+    assert.equal(await del.textContent(), 'Delete for good?');
+    assert.equal(await deleted(), 0);
+    await p.waitForTimeout(600); // a new click, not the third of a series
+    if (how === 'a double-click') await del.click();
+    else await p.keyboard.press('Enter');
+    await p.waitForFunction(() => fixture.calls.some((c) => c.method === 'cloudSyncDelete'));
+    assert.equal(await deleted(), 1);
+  });
+}

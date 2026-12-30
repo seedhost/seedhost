@@ -10,6 +10,7 @@
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isOrdinaryFolder } from './atomic-fs.js';
 
 /** Names an older SeedHost/Electron build can leave at the top of its folder, plus harmless OS metadata files. */
 const APP_ARTIFACT = new RegExp(
@@ -84,7 +85,7 @@ export async function checkInstallFolder(
   const [realTarget, realSource] = await Promise.all([realpath(target), realpath(payloadRoot)]);
   const inside = (dir: string, parent: string) => key(dir + path.sep).startsWith(key(parent + path.sep));
   if (!targetInfo.isDirectory() || !sourceInfo.isDirectory() || inside(realTarget, realSource) || inside(realSource, realTarget)
-    || !sameFolder(target, realTarget, platform) || sharedFolders(home, platform).some(folder => sameFolder(folder, realTarget, platform))) {
+    || !await isOrdinaryFolder(target) || sharedFolders(home, platform).some(folder => sameFolder(folder, realTarget, platform))) {
     return { ok: false, reason: 'shared-folder', unexpected: [], message: `The installation and update need separate, unlinked folders. ${move}` };
   }
 

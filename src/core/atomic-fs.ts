@@ -27,15 +27,18 @@ export async function placeNewFile(temporary: string, target: string): Promise<b
 }
 
 /**
- * True for a real folder with no link or junction anywhere in its path. Looks at each part rather than comparing with
+ * True when no part of an existing path is a link or junction. Looks at each part rather than comparing with
  * realpath: Windows also spells long names short (C:\Users\RUNNER~1), and that is the same folder, not a link.
  */
-export async function isOrdinaryFolder(folder: string): Promise<boolean> {
-  if (!(await lstat(folder)).isDirectory()) return false;
-  for (let part = path.resolve(folder); ; part = path.dirname(part)) {
-    if (part === path.dirname(part)) return true;
+export async function hasNoLinks(target: string): Promise<boolean> {
+  for (let part = path.resolve(target); ; part = path.dirname(part)) {
     if ((await lstat(part)).isSymbolicLink()) return false;
+    if (part === path.dirname(part)) return true;
   }
+}
+
+export async function isOrdinaryFolder(folder: string): Promise<boolean> {
+  return (await lstat(folder)).isDirectory() && hasNoLinks(folder);
 }
 
 /** Flush directory metadata on POSIX so renames and newly linked entries survive power loss. */

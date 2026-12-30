@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, readdir, mkdir } from 'node:fs/promises';
 import { selectUpdate, Updater } from '../dist/src/core/updater.js';
 
 for (const platform of ['linux', 'win32']) {
@@ -95,4 +95,15 @@ test('a metadata request sent before the restart cannot remove its files on a la
   await updater.check();
   assert.deepEqual(updater.status().staged, first.staged);
   assert.deepEqual(await readFile(path.join(first.staged.payloadRoot, 'marker')), release.bytes);
+});
+
+test('failed unpacking does not leave a downloaded archive behind on every retry', async t => {
+  const { release, updater } = await fixture(t);
+  const archives = async () => (await readdir(updater.options.root, { recursive: true })).filter(name => name.endsWith('.zip')).length;
+  const kept = await archives();
+  release.fail = true;
+  for (let i = 0; i < 3; i++) await assert.rejects(updater.download(), /Interrupted extraction/);
+  assert.ok(await archives() <= kept, `${await archives()} archives after three failures`);
+  release.fail = false;
+  assert.ok((await updater.download()).staged);
 });

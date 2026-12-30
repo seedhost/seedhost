@@ -872,3 +872,17 @@ for (const quick of [false, true]) test(`Storage review: ${quick ? 'Clear cache'
     await p.locator('#settings-free-space-confirm').waitFor();
   }
 });
+
+test('Installed mods: a refused Remove reads the list again, so the next try can work', async t => {
+  const p = await installedMods(t);
+  const before = await p.evaluate(() => {
+    const call = window.seedhost.call;
+    window.seedhost.call = async (method, payload) => {
+      if (method === 'removeMod') { await call(method, payload); throw new Error('The world or installed mods changed. Check Mods and try again.'); }
+      return call(method, payload);
+    };
+    return fixture.details.length;
+  });
+  await p.locator('#server-mods .mod-remove').first().click();
+  await p.waitForFunction(n => fixture.details.length > n, before, { timeout: 5000 });
+});

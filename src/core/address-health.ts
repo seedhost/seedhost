@@ -182,7 +182,7 @@ export class AddressHealthMonitor {
       }
       entry.target = target;
       if (!wakeAll && entry.nextAt > now) continue;
-      if (cycle !== this.cycle) return;
+      if (cycle !== this.cycle) { if (changed) this.notify(); return; }
       if (this.options.busy?.()) { entry.nextAt = this.now() + this.confirmMs; break; }
       let verdict: HealthVerdict;
       try { verdict = await target.check(roundContext); }
@@ -192,7 +192,7 @@ export class AddressHealthMonitor {
         entry.nextAt = this.now() + Math.min(this.maxBackoffMs, this.intervalMs * 2 ** (entry.failures - 1));
         continue;
       }
-      if (cycle !== this.cycle) return;
+      if (cycle !== this.cycle) { if (changed) this.notify(); return; }
       if (this.entries.get(target.id) !== entry) continue; // forget() during the check
       if (this.options.busy?.()) { entry.nextAt = this.now() + this.confirmMs; break; }
       entry.failures = 0;

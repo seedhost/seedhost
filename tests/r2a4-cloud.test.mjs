@@ -370,3 +370,22 @@ test('A queue retry firing during a second failure cannot strand both pending cl
   assert.equal(await fs.readFile(a.cloud, 'utf8'), a.text);
   assert.equal(await fs.readFile(b.cloud, 'utf8'), b.text);
 });
+
+test('A refusal for an oversized world survives another upload failing to save its progress', async t => {
+  const f = await fixture(t), rev = await f.save('map-A');
+  const tier = f.tier, save = tier.save.bind(tier);
+  const big = { id: 'b'.repeat(64), files: [{ path: 'big', hash: 'c'.repeat(64), size: 4096 }] };
+  let answer, asked = false;
+  t.mock.method(tier, 'save', async (...args) => {
+    if (!asked && tier.state.revisions.some(r => r.id === rev.id)) {
+      asked = true;
+      answer = tier.admit(f.local, big);
+      throw Object.assign(new Error('fixture disk interrupted'), { code: 'EIO' });
+    }
+    return save(...args);
+  });
+  await tier.ensure(rev.id);
+  await tier.flush(5000).catch(() => undefined);
+  assert.ok(answer, 'the second group asked during the failed save');
+  assert.match(await answer, /larger than the owner/);
+});
