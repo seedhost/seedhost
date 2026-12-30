@@ -1,7 +1,8 @@
 import { constants } from 'node:fs';
-import { lstat, open, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { isOrdinaryFolder } from './atomic-fs.js';
 import { isServerId, newServerId } from './saved-state.js';
 import { syncDirectory } from './snapshots.js';
 
@@ -114,8 +115,7 @@ function validateJobs(input: unknown[]): ServerSchedule[] {
 }
 
 async function ordinaryMetadata(root: string, file: string) {
-  const base = await lstat(root);
-  if (!base.isDirectory() || base.isSymbolicLink() || path.resolve(await realpath(root)).toLowerCase() !== path.resolve(root).toLowerCase()) throw new Error('Schedule profile directory is not ordinary');
+  if (!await isOrdinaryFolder(root)) throw new Error('Schedule profile directory is not ordinary');
   try { const stat = await lstat(file); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SCHEDULE_BYTES) throw new Error('Schedule metadata must be a bounded ordinary file'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }

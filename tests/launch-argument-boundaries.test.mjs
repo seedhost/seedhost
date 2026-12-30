@@ -12,6 +12,9 @@ const { SeedHostApplication } = await from('dist/src/core/application.js');
 const { detectServer } = await from('dist/src/core/server-zip.js');
 const { versionJar } = await from('tests/zip-fixture.mjs');
 const app = SeedHostApplication.prototype;
+// Windows stamps files once per clock tick (about 15 ms) and copying keeps the source's time, so two jars of one size
+// made in the same tick can't be told apart afterwards. Real ones are never made together.
+const nextTick = () => new Promise(done => setTimeout(done, 50));
 async function profile(t){
   const root = await fs.mkdtemp(path.join(tmpdir(),'r6a2-shared-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5}));
@@ -56,6 +59,7 @@ test('return to Overview after same-size server.jar replacement with restored ti
   await fs.utimes(file,1_700_000_000,1_700_000_000);
   const state={},view=()=>app.serverKind.call(state,{serverDir},{loader:null,gameVersion:null});
   assert.equal((await view()).gameVersion,'1.21.4');
+  await nextTick();
   await fs.writeFile(file,versionJar('1.21.5'));
   await fs.utimes(file,1_700_000_000,1_700_000_000);
   assert.equal((await detectServer(serverDir,'folder')).gameVersion,'1.21.5');
@@ -92,6 +96,7 @@ for(const mode of ['unchanged','switch serverJar','replace nested game']) {
     await fs.writeFile(path.join(serverDir,'fabric-server-launch.jar'),'split');
     await fs.writeFile(properties,'serverJar=bin/one.jar');
     await fs.writeFile(path.join(serverDir,'bin/one.jar'),versionJar('1.21.4'));
+    await nextTick();
     await fs.writeFile(path.join(serverDir,'bin/two.jar'),versionJar('1.21.5'));
     const state={}, overview = receiver=>app.serverKind.call(receiver,{serverDir},{loader:null,gameVersion:null});
     assert.equal((await overview(state)).gameVersion,'1.21.4');

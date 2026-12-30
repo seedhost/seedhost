@@ -10,11 +10,19 @@ import { dismissInitialSetup, openSelectedServer } from '../tools/desktop-test-s
 // Real Electron app with an isolated profile. Exercises window chrome, splash, page tabs and appearance only;
 // no server process is started.
 const electronPath = createRequire(import.meta.url)('electron');
+// The app asks for the official version list as soon as it opens, so this has to be in place before its own code runs.
+const VERSION_LIST_FIXTURE = `const real = globalThis.fetch;
+globalThis.fetch = async (input, options) => {
+  if (String(input) !== 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json') return real(input, options);
+  const id = '1.21.1';
+  return Response.json({ latest: { release: id }, versions: [{ id, type: 'release', sha1: '0'.repeat(40), url: 'https://piston-meta.mojang.com/fixture.json' }] });
+};`;
 async function launch(name) {
   assert.ok(process.env.TMPDIR, 'Window checks require isolated scratch TMPDIR');
   const root = await mkdtemp(path.join(process.env.TMPDIR, 'seedhost-window-' + name + '-'));
   const env = { ...process.env, SEEDHOST_TEST_LOOPBACK: '1' }; delete env.ELECTRON_RUN_AS_NODE; delete env.SEEDHOST_ACCOUNT_SERVICE;
-  const args = [...(process.platform === 'linux' ? ['--password-store=gnome-libsecret'] : []), path.resolve('dist/apps/desktop/main.js'), '--profile-root=' + path.join(root, 'profile')];
+  const versions = path.join(root, 'version-list.cjs'); await writeFile(versions, VERSION_LIST_FIXTURE);
+  const args = ['-r', versions, ...(process.platform === 'linux' ? ['--password-store=gnome-libsecret'] : []), path.resolve('dist/apps/desktop/main.js'), '--profile-root=' + path.join(root, 'profile')];
   const app = await electron.launch({ executablePath: electronPath, args, env });
   const page = await app.firstWindow(); await page.bringToFront();
   console.log('VISIBLE isolated Electron window QA: ' + root);
@@ -74,19 +82,6 @@ test('splash, borderless/fullscreen toggle, page tabs, appearance, minimize, clo
     await page.waitForFunction(() => document.querySelector('#app-version')?.textContent?.match(/^v\d+\.\d+\.\d+/));
     await page.waitForFunction(() => document.querySelector('#splash')?.hasAttribute('hidden'), undefined, { timeout: 10000 });
     await dismissInitialSetup(page);
-    // Layout must be testable offline. Supply just the official-list fixture in
-    // this disposable main process, leaving IPC, parsing and rendering intact.
-    await app.evaluate(() => {
-      const fetchOther = globalThis.fetch;
-      globalThis.fetch = async (input, options) => {
-        if (String(input) !== 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json') return fetchOther(input, options);
-        const id = '1.21.1';
-        return Response.json({ latest: { release: id }, versions: [{
-          id, type: 'release', sha1: '0'.repeat(40), url: 'https://piston-meta.mojang.com/fixture.json'
-        }] });
-      };
-    });
-
     // SeedHost brand: window title, sidebar wordmark, Home heading and the fresh default accent.
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle()), 'SeedHost');
     assert.equal(await page.locator('.brand-name').textContent(), 'SeedHost');

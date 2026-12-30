@@ -26,6 +26,18 @@ export async function placeNewFile(temporary: string, target: string): Promise<b
   }
 }
 
+/**
+ * True for a real folder with no link or junction anywhere in its path. Looks at each part rather than comparing with
+ * realpath: Windows also spells long names short (C:\Users\RUNNER~1), and that is the same folder, not a link.
+ */
+export async function isOrdinaryFolder(folder: string): Promise<boolean> {
+  if (!(await lstat(folder)).isDirectory()) return false;
+  for (let part = path.resolve(folder); ; part = path.dirname(part)) {
+    if (part === path.dirname(part)) return true;
+    if ((await lstat(part)).isSymbolicLink()) return false;
+  }
+}
+
 /** Flush directory metadata on POSIX so renames and newly linked entries survive power loss. */
 export async function syncDirectory(directory: string): Promise<void> {
   if (process.platform === 'win32') return;
