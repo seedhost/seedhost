@@ -379,8 +379,13 @@ async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entr
     if (opened) await journal.record(destination, opened, sent.digest('hex')).catch(() => undefined);
     throw error;
   }
-  await out.close();
-  await journal.record(destination, opened, sent.digest('hex'));
+  const digest = sent.digest('hex');
+  try { await out.close(); }
+  catch (error) {
+    await journal.record(destination, opened, digest).catch(() => undefined);
+    throw error;
+  }
+  await journal.record(destination, opened, digest);
 }
 
 // ------------------------------------------------------------------------------------------- finding the server

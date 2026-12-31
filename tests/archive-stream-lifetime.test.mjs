@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import files from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { extractZip } from '../dist/src/core/server-zip.js';
@@ -82,18 +81,13 @@ for (const method of [0, 8]) {
         { name: 'world/level.dat', data: 'before' },
         { name: 'world/r.0.0.mca', method, data: bytes },
       ]);
-      const make = files.createWriteStream;
+      const make = fs.open;
       let interrupted = 0;
       try {
-        files.createWriteStream = (filename, options) => {
-          if (filename !== path.join(dest, 'world/r.0.0.mca')) return make(filename, options);
+        fs.open = async (filename, ...args) => {
+          if (filename !== path.join(dest, 'world/r.0.0.mca') || args[0] !== 'wx') return make(filename, ...args);
           interrupted++;
-          return make(filename, { ...options, fs: {
-            open(_path, _flags, _mode, callback) {
-              process.nextTick(callback, Object.assign(new Error('simulated destination failure'), { code }));
-            },
-            write: files.write, close: files.close,
-          } });
+          throw Object.assign(new Error('simulated destination failure'), { code });
         };
         syncBuiltinESMExports();
         const error = await extractZip(archive, dest).then(() => null, error => error);
@@ -104,7 +98,7 @@ for (const method of [0, 8]) {
         assert.match(error.message, code === 'ENOSPC' ? /space|drive.*full/i : /permission|write|locked/i);
         assert.equal(error.cause?.code, code);
       } finally {
-        files.createWriteStream = make;
+        fs.open = make;
         syncBuiltinESMExports();
       }
       await extractZip(archive, dest);

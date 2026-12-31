@@ -146,7 +146,7 @@ test('rollback preserves an edit even when file timestamps do not advance', asyn
   } finally { fs.lstat = original; syncBuiltinESMExports(); }
 });
 
-test('a short write followed by disk full leaves the unpack folder ready for retry', async t => {
+for (const fault of ['short write', 'close']) test(`disk full on ${fault} leaves the unpack folder ready for retry`, async t => {
   const { target, archive } = await sample(t);
   const { syncBuiltinESMExports } = await import('node:module');
   const open = fs.open;
@@ -156,6 +156,11 @@ test('a short write followed by disk full leaves the unpack folder ready for ret
     fs.open = async (...args) => {
       const file = await open(...args);
       if (args[1] === 'wx') {
+        if (fault === 'close') {
+          const close = file.close.bind(file);
+          file.close = async () => { await close(); partial = true; throw full(); };
+          return file;
+        }
         const put = file.write.bind(file);
         file.write = async (chunk, offset) => {
           if (partial) throw full();

@@ -299,22 +299,24 @@ for (const mode of ['late primary rollback','lost secondary then primary unavail
 for(const damage of [true,'append',false]) test('unpack readback before library publication: damage='+damage,timeout,async t=>{
   const f=await library(t);
   const {default:io}=await import('node:fs');
-  const create=io.createWriteStream;
+  const create=fs.open;
   let fired=false;
-  io.createWriteStream=(target,...args)=>{
-    const stream=create(target,...args);
-    if (typeof target==='string'&&path.basename(target)==='level.dat'&&path.basename(path.dirname(path.dirname(target))).startsWith('seedhost-cloud-restore-')) {
-      stream.once('close',()=>{
+  fs.open=async (target,...args)=>{
+    const stream=await create(target,...args);
+    if (args[0]==='wx' && typeof target==='string'&&path.basename(target)==='level.dat'&&path.basename(path.dirname(path.dirname(target))).startsWith('seedhost-cloud-restore-')) {
+      const close=stream.close.bind(stream);
+      stream.close=async ()=>{
+        await close();
         fired=true;
         if (damage === 'append') io.appendFileSync(target, 'trailing bytes');
         else if(damage)io.writeFileSync(target,'X wrong');
-      });
+      };
     }
     return stream;
   };
   syncBuiltinESMExports();
   let reply;
-  try {reply=await f.restore().catch(error=>error);} finally {io.createWriteStream=create;syncBuiltinESMExports();}
+  try {reply=await f.restore().catch(error=>error);} finally {fs.open=create;syncBuiltinESMExports();}
   const again=await f.restart();await f.original();
   const got=again.saved.servers.find(s=>s.id===reply.serverId);
   let backed;
