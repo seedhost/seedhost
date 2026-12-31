@@ -282,6 +282,28 @@ test('Vanilla: offers Fabric; switching keeps the world, adds the mods, and Undo
   assert.deepEqual((await app.getState()).server.profile.args, profile.args);
 });
 
+test('Optimize after an Undo that stopped before the launch settings still goes back to the Vanilla command', async t => {
+  const { app, id, profile, serverDir } = await world(t, { kind: 'vanilla' });
+  const optimize = async () => {
+    const plan = await app.previewOptimize(id, { switchToFabric: true });
+    await app.optimizeServer(id, { switchToFabric: true, signature: plan.signature });
+  };
+  await optimize();
+  const fabric = structuredClone(app.activeServer().profile), persist = app.persist.bind(app);
+  let stopped = false;
+  app.persist = async (...args) => {
+    if (!stopped && app.activeServer().profile.args.join() === profile.args.join()) { stopped = true; throw new Error('fixture disk full'); }
+    return persist(...args);
+  };
+  await assert.rejects(app.undoOptimize(id), /fixture disk full/);
+  assert.ok(stopped);
+  app.activeServer().profile = fabric; // what the next start of SeedHost reads back
+  await optimize();
+  await app.undoOptimize(id);
+  assert.deepEqual((await app.getState()).server.profile.args, profile.args);
+  await assert.rejects(access(path.join(await serverDir(), 'fabric-server-launch.jar')));
+});
+
 test('the benchmark runs a copy on a fresh test world, on its own loopback port, and reads the tick sprint', async t => {
   const root = await mkdtemp(path.join(scratch, 'optimize-bench-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -105,7 +105,8 @@ for (const mutation of ['same-size edit', 'missing file', 'unchanged']) {
     const result = await extractZip(archive, target, { onProgress(p) {
       if (done || p.doneFiles !== 2) return;
       done = true;
-      if (mutation === 'same-size edit') writeFileSync(world, 'B-map');
+      // Within one clock tick, a same-size edit has the same timestamps as the unpacked file.
+      if (mutation === 'same-size edit') { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); writeFileSync(world, 'B-map'); }
       if (mutation === 'missing file') renameSync(world, path.join(target, 'personal.dat'));
     } }).catch(e => e);
     assert.ok(done);

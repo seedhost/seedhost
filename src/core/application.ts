@@ -5731,6 +5731,7 @@ export class SeedHostApplication {
       let testStart: { ok: boolean; seconds?: number; skipped?: string } = { ok: false };
       let after: BenchmarkReading | null = null;
       let optimized: Awaited<ReturnType<typeof writeWorldUndo>>;
+      let undoPending = false;
       try {
         // A directory diff alone cannot tell an Optimize write from a player's edit.
         const written = new Map<string, string | null>();
@@ -5854,6 +5855,7 @@ export class SeedHostApplication {
         const previousValues = readPropertyValues(plan.propertiesText, settings.map(change => change.key));
         for (const change of settings) properties[change.key] = [previousValues[change.key] ?? null, change.to];
         const finalLoader = plan.switching ? 'fabric' : plan.loader;
+        undoPending = !!(await readWorldUndo(server.serverDir))?.phase;
         optimized = await writeWorldUndo(server.serverDir, server.storeDir, safety.id, changed, { at: Date.now(), switchedToFabric: plan.switching, modsAdded, properties, previousTarget: plan.previousTarget, summary: null, loader: finalLoader, gameVersion: plan.gameVersion }, written);
         this.setBusy('optimizeServer: test-starting the server');
         const check = await this.testStartServer(server);
@@ -5878,7 +5880,8 @@ export class SeedHostApplication {
       }
       // Optimizing again: Undo still goes back to the launch settings from before the first time.
       const earlier = await readPcRecord(this.root, server.id).catch(() => null);
-      const firstProfile = earlier && earlier.loader === plan.loader && earlier.gameVersion === plan.gameVersion && JSON.stringify(earlier.appliedArgs) === JSON.stringify(previousProfile.args) ? earlier.previousProfile : previousProfile;
+      // An Undo that stopped before its launch settings put the files back only: the record still names Fabric.
+      const firstProfile = earlier && (undoPending || earlier.loader === plan.loader) && earlier.gameVersion === plan.gameVersion && JSON.stringify(earlier.appliedArgs) === JSON.stringify(previousProfile.args) ? earlier.previousProfile : previousProfile;
       await writePcRecord(this.root, { version: 1, level: OPTIMIZE_LEVEL, at: Date.now(), serverId: server.id, previousProfile: firstProfile, appliedArgs: [...server.profile.args], summary, before, after, loader: plan.switching ? 'fabric' : plan.loader, gameVersion: plan.gameVersion });
       const done = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
       await ledger.updateSnapshot(done.id);
