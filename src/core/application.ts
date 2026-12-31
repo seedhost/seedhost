@@ -5906,7 +5906,10 @@ export class SeedHostApplication {
       const target = await modTarget(server.serverDir, await readModIndex(server.serverDir));
       const status = await this.optimizeStatusView(server, target);
       const resuming = world !== null && undoWasInterrupted(world, (await readModIndex(server.serverDir)).target);
-      if (!resuming && (status?.versionChanged || (world?.loader && target.loader && world.loader !== target.loader) ||
+      const recordedVersion = world?.gameVersion ?? pc?.gameVersion;
+      const currentVersion = resuming ? target.gameVersion ?? (await detectServer(server.serverDir).catch(() => null))?.gameVersion : null;
+      const otherVersion = Boolean(recordedVersion && currentVersion && recordedVersion !== currentVersion);
+      if (otherVersion || !resuming && (status?.versionChanged || (world?.loader && target.loader && world.loader !== target.loader) ||
           (world?.gameVersion && target.gameVersion && world.gameVersion !== target.gameVersion))) {
         throw new Error('The version or loader changed after Optimize. Nothing was changed. Optimize the current version instead.');
       }

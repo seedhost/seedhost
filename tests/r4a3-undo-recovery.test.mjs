@@ -238,9 +238,12 @@ for (const vanilla of [null, { loader: 'paper', gameVersion: '1.21.1' }]) for (c
     return persist(...args);
   };
   const first = await inject('rm', async (rm, file, ...args) => {
-    if (!cut && file === undoFolder && cutAt.endsWith('cleanup')) {
+    const originals = path.join(undoFolder, 'before');
+    if (!cut && cutAt === 'before cleanup' && (file === undoFolder || file === originals)) { cut = true; fail(); }
+    if (!cut && cutAt === 'halfway through cleanup' && file === undoFolder) {
       cut = true;
-      if (cutAt.startsWith('halfway')) await rm(path.join(undoFolder, 'before'), { recursive: true });
+      // A recursive delete has no fixed order: while the originals are there too, the record can be the first to go.
+      if (await fs.stat(originals).catch(() => null)) await rm(path.join(undoFolder, 'undo.json'));
       fail();
     }
     if (!cut && file === pcFile && cutAt === 'after the launch settings') { cut = true; fail(); }
@@ -270,4 +273,50 @@ test('Undo still refuses when another version was installed since, even with the
   await writeWorldUndo(serverDir, storeDir, snapshotId, ['marker'], { ...meta, previousTarget: null, switchedToFabric: true });
   await assert.rejects(app.undoOptimize(id), /version or loader changed/);
   assert.equal(await fs.readFile(path.join(serverDir, 'marker'), 'utf8'), 'optimized');
+});
+
+test('finishing an interrupted Undo reports the files the first try kept, and a new Optimize can follow', async t => {
+  const root = await fs.mkdtemp(path.join(process.env.TMPDIR, 'undo-kept-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const source = path.join(root, 'world'), store = path.join(root, 'store');
+  await fs.mkdir(source);
+  for (const name of ['one.cfg', 'two.cfg']) await fs.writeFile(path.join(source, name), 'old:' + name);
+  const { createSnapshot } = await import('../dist/src/core/snapshots.js');
+  const backup = await createSnapshot(source, store, null);
+  for (const name of ['one.cfg', 'two.cfg']) await fs.writeFile(path.join(source, name), 'new:' + name);
+  await writeWorldUndo(source, store, backup.id, ['one.cfg', 'two.cfg'], meta);
+  await fs.writeFile(path.join(source, 'two.cfg'), 'my edit');
+  const undo = async finish => undoWorld(source, await readWorldUndo(source), patchOptimizationProperties, finish);
+  await assert.rejects(undo(async () => fail()));
+  // Optimizing again instead of finishing must not need the originals that Undo is done with.
+  await fs.cp(source, path.join(root, 'again'), { recursive: true });
+  await fs.rm(path.join(root, 'again', UNDO_DIR, 'before'), { recursive: true });
+  await writeWorldUndo(path.join(root, 'again'), store, backup.id, ['one.cfg'], meta);
+  assert.deepEqual(await undo(), { restored: 1, kept: ['two.cfg'] });
+  assert.equal(await fs.readFile(path.join(source, 'two.cfg'), 'utf8'), 'my edit');
+  await fs.mkdir(path.join(source, UNDO_DIR));
+  await writeWorldUndo(source, store, backup.id, ['one.cfg'], meta);
+  assert.ok(await readWorldUndo(source));
+});
+
+test('an interrupted Undo does not put old launch settings on a version installed since', async t => {
+  const home = await fs.mkdtemp(path.join(process.env.TMPDIR, 'undo-later-version-'));
+  const profile = path.join(home, 'profile'), source = path.join(home, 'source');
+  const app = new SeedHostApplication(profile, await createIdentity(), { groupHandbackCheckMs: 0 });
+  t.after(async () => { await app.close(); await fs.rm(home, { recursive: true, force: true, maxRetries: 5 }); });
+  await fs.mkdir(source);
+  await fs.writeFile(path.join(source, 'marker'), 'original');
+  await fs.writeFile(path.join(source, 'server.jar'), versionJar('1.21.4'));
+  await app.open(); await app.importExisting(source, true);
+  const { serverDir, storeDir, id, snapshotId } = app.activeServer();
+  const previousProfile = { executable: process.execPath, args: ['-Xmx2G', '-jar', 'server.jar', 'nogui'], startTimeoutSeconds: 90, stopTimeoutSeconds: 90 };
+  const appliedArgs = ['-Xmx4G', '-jar', 'server.jar', 'nogui'];
+  await app.saveProfile({ ...previousProfile, args: appliedArgs });
+  await writeWorldUndo(serverDir, storeDir, snapshotId, ['marker'], { ...meta, ...target, previousTarget: null, switchedToFabric: true });
+  const file = path.join(serverDir, UNDO_DIR, 'undo.json');
+  await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, 'utf8')), phase: 'undone' }));
+  await writePcRecord(profile, { version: 1, level: OPTIMIZE_LEVEL, at: 1, serverId: id, previousProfile, appliedArgs, ...target, summary: null, before: null, after: null });
+  await assert.rejects(app.undoOptimize(id), /version or loader changed/);
+  assert.deepEqual(app.activeServer().profile.args, appliedArgs);
+  assert.ok(await readPcRecord(profile, id));
 });

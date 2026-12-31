@@ -234,6 +234,8 @@ export interface WorldUndoRecord {
   level?: number;
   /** Set by Undo, so one that was cut short can be finished: files are being put back / all of them are back. */
   phase?: 'undoing' | 'undone';
+  /** With phase 'undone': what that Undo did, for the retry that finishes it. */
+  result?: { restored: number; kept: string[] };
 }
 /** Raised when Optimize learns something that already optimized worlds should be offered too. */
 export const OPTIMIZE_LEVEL = 3;
@@ -258,6 +260,7 @@ export async function writeWorldUndo(serverDir: string, storeDir: string, backup
     const ready = await lstat(stage, { bigint: true });
     await checkUndoPoint(serverDir, prior);
     if (prior) await rename(current, kept);
+    else await rmdir(current).catch(() => undefined); // an Undo stopped at its very last step leaves an empty folder
     try { await rename(stage, current); }
     catch (error) {
       // Distinguish a failed publication from a lost acknowledgement of a completed one.
@@ -280,7 +283,8 @@ async function prepareWorldUndo(serverDir: string, storeDir: string, backupId: s
   const manifest = await loadManifest(storeDir, backupId);
   const inBackup = new Map(manifest.files.map(file => [file.path, file]));
   // Optimizing again keeps the first "before": one Undo takes back everything Optimize ever did here.
-  const earlier = prior && prior.loader === meta.loader && prior.gameVersion === meta.gameVersion ? prior : null;
+  // An Undo that already put everything back leaves nothing to carry over.
+  const earlier = prior && prior.phase !== 'undone' && prior.loader === meta.loader && prior.gameVersion === meta.gameVersion ? prior : null;
   await mkdir(path.join(dir, 'before'));
   const files: WorldUndoFile[] = [];
   // Fingerprint what we put there, not what a player might already have written over it.
@@ -405,10 +409,11 @@ async function removeEmptyParents(serverDir: string, rel: string): Promise<void>
 
 /**
  * True when an Undo that was cut short explains why the world no longer has the loader Optimize gave it. Without the
- * recorded phase, the same mod list means the version was changed since, and Undo must refuse.
+ * recorded phase, the same mod list means the version was changed since, and Undo must refuse. It never explains
+ * another Minecraft version: neither Optimize nor Undo changes that.
  */
 export function undoWasInterrupted(record: WorldUndoRecord, target: unknown): boolean {
-  return record.phase === 'undone' || record.phase === 'undoing' && record.switchedToFabric
+  return !!record.phase && record.switchedToFabric
     && isDeepStrictEqual(target ?? null, record.previousTarget ?? null);
 }
 
@@ -419,10 +424,14 @@ export function undoWasInterrupted(record: WorldUndoRecord, target: unknown): bo
  */
 export async function undoWorld(serverDir: string, record: WorldUndoRecord, patchProperties: (text: string, patch: Record<string, string>) => string, finish?: () => Promise<void>): Promise<{ restored: number; kept: string[] }> {
   // `finish` puts this PC's launch settings back. The record goes last, so stopping anywhere leaves something to retry.
-  const complete = async () => { await finish?.(); await rm(path.join(serverDir, UNDO_DIR), { recursive: true, force: true }); };
+  const complete = async () => {
+    await finish?.();
+    await rm(path.join(serverDir, UNDO_DIR, 'before'), { recursive: true, force: true });
+    await rm(path.join(serverDir, UNDO_DIR), { recursive: true, force: true });
+  };
   if (record.phase === 'undone') {
     await complete();
-    return { restored: record.files.length, kept: [] };
+    return record.result ?? { restored: record.files.length, kept: [] };
   }
   let restored = 0;
   const kept: string[] = [];
@@ -449,7 +458,7 @@ export async function undoWorld(serverDir: string, record: WorldUndoRecord, patc
     }
   };
   const mark = async (phase: 'undoing' | 'undone') => {
-    const next = { ...record, phase };
+    const next = { ...record, phase, ...(phase === 'undone' ? { result: { restored, kept } } : {}) };
     await atomicWrite(point, JSON.stringify(next, null, 2), undefined, () => checkUndoPoint(serverDir, record));
     record = next;
     undoStamp = await revision(point);
