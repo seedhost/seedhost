@@ -151,17 +151,20 @@ test('Replacing the selected drive during setup cannot put this world on the rep
   await f.retry();
 });
 
-for (const interruption of ['overwrite', 'replace', 'temporary cleanup']) {
+for (const interruption of ['same timestamp', 'overwrite', 'replace', 'temporary cleanup']) {
   test(`External copy: ${interruption} at publication cannot silently undo a retention guarantee`, async t => {
     const f = await setup(t);
     const rename = fs.rename, rm = fs.rm;
-    let published = false, temporary;
+    let published = false, temporary, saved, archive;
+    const lstat = fs.lstat;
+    fs.lstat = async (name, ...args) => name === archive && args[0]?.bigint ? saved : lstat(name, ...args);
     fs.rename = async (from, to) => {
       await rename(from, to);
       if (published || path.dirname(to) !== f.folder || !to.endsWith('.zip')) return;
       published = true;
       temporary = from;
       if (interruption === 'temporary cleanup') return;
+      if (interruption === 'same timestamp') { archive = to; saved = await lstat(to, { bigint: true }); }
       const bytes = await fs.readFile(to);
       bytes[0] ^= 1;
       const before = await fs.stat(to);
@@ -177,7 +180,7 @@ for (const interruption of ['overwrite', 'replace', 'temporary cleanup']) {
     syncBuiltinESMExports();
     let answer;
     try { answer = await f.publish().catch(error => error); }
-    finally { fs.rename = rename; fs.rm = rm; syncBuiltinESMExports(); }
+    finally { fs.lstat = lstat; fs.rename = rename; fs.rm = rm; syncBuiltinESMExports(); }
     assert.ok(published);
     t.diagnostic(`ok=${!!answer.archivePath}, previous=${await fs.stat(f.first.archivePath).then(()=>true,()=>false)}, result=${answer.message ?? 'published'}`);
     if (interruption === 'temporary cleanup') {

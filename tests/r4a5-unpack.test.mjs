@@ -145,3 +145,30 @@ test('rollback preserves an edit even when file timestamps do not advance', asyn
     assert.equal(await fs.readFile(world, 'utf8'), 'B-map');
   } finally { fs.lstat = original; syncBuiltinESMExports(); }
 });
+
+test('a short write followed by disk full leaves the unpack folder ready for retry', async t => {
+  const { target, archive } = await sample(t);
+  const { syncBuiltinESMExports } = await import('node:module');
+  const open = fs.open;
+  const full = () => Object.assign(Error('disk full'), { code: 'ENOSPC' });
+  let partial = false;
+  try {
+    fs.open = async (...args) => {
+      const file = await open(...args);
+      if (args[1] === 'wx') {
+        const put = file.write.bind(file);
+        file.write = async (chunk, offset) => {
+          if (partial) throw full();
+          partial = true;
+          return put(chunk, offset, 2);
+        };
+      }
+      return file;
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(extractZip(archive, target), /Not enough space/);
+  } finally { fs.open = open; syncBuiltinESMExports(); }
+  assert.ok(partial);
+  assert.deepEqual(await fs.readdir(target), []);
+  assert.equal((await extractZip(archive, target)).files, 2);
+});

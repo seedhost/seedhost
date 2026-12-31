@@ -195,18 +195,22 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
   }
   try {
     const staged = digest ? await lstat(temporary, { bigint: true }) : null;
-    if (digest) {
+    const expected = digest?.digest();
+    if (expected) {
       // Compare the whole file, including headers and central directory, without buffering a world in memory.
       const actual = createHash('sha256');
       for await (const chunk of createReadStream(temporary)) actual.update(chunk);
-      if (!actual.digest().equals(digest.digest())) throw new Error('Backup ZIP verification failed on the destination drive');
+      if (!actual.digest().equals(expected)) throw new Error('Backup ZIP verification failed on the destination drive');
     }
     await rename(temporary, destination);
     // A sync tool or removable drive can replace the filename as it is published. A same-size
     // substitute is not the file just read back. ctime alone can change on a normal rename.
-    if (staged) {
+    if (staged && expected) {
+      // A same-tick overwrite can preserve all metadata. Verify before allowing retention to prune the last good copy.
+      const actual = createHash('sha256');
+      for await (const chunk of createReadStream(destination)) actual.update(chunk);
       const published = await lstat(destination, { bigint: true });
-      if (!published.isFile() || published.dev !== staged.dev || published.ino !== staged.ino ||
+      if (!actual.digest().equals(expected) || !published.isFile() || published.dev !== staged.dev || published.ino !== staged.ino ||
           published.mtimeNs !== staged.mtimeNs || published.size !== staged.size) {
         throw new Error('The ZIP changed while it was being saved. Check the drive and try again.');
       }

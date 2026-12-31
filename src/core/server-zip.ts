@@ -1,6 +1,5 @@
-import { constants, createWriteStream, fstatSync, type BigIntStats } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
 import { lstat, mkdir, open, readdir, rm, rmdir, statfs, type FileHandle, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -339,14 +338,18 @@ async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entr
   let written = 0, crc = 0;
   const sent = createHash('sha256');
   // Counts and checks every byte as it streams: an entry that inflates past its recorded size stops at once.
-  async function* verify(source: AsyncIterable<Buffer>) {
+  async function verify(source: AsyncIterable<Buffer>) {
     for await (const chunk of source) {
       written += chunk.length;
       if (written > entry.size) throw DAMAGED(`${entry.name} is bigger than its recorded size`);
       crc = crc32(chunk, crc);
       onBytes(chunk.length);
-      sent.update(chunk);
-      yield chunk;
+      for (let offset = 0; offset < chunk.length;) {
+        const { bytesWritten } = await out.write(chunk, offset, chunk.length - offset);
+        if (!bytesWritten) throw new Error('Could not write the unpacked file');
+        sent.update(chunk.subarray(offset, offset + bytesWritten));
+        offset += bytesWritten;
+      }
     }
   }
   // A FileHandle read stream retains its close listener until the archive closes, even after
@@ -357,29 +360,26 @@ async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entr
       yield await readAt(handle, start + offset, Math.min(chunkSize, entry.compressedSize - offset));
     }
   }
-  const out = createWriteStream(destination, { flags: 'wx', mode: 0o644 });
-  // Finish the exclusive open before decompression can fail and race a late file creation.
-  const closed = new Promise<void>(resolve => out.once('close', resolve));
+  const out = await open(destination, 'wx', 0o644);
   let opened: string | undefined;
   try {
-    const [fd] = await once(out, 'open');
-    opened = identity(fstatSync(fd, { bigint: true }));
+    opened = identity(await out.stat({ bigint: true }));
     const raw = compressedBytes();
     if (entry.method === 8) {
-      await pipeline(raw, createInflateRaw(), verify, out).catch(error => {
+      await pipeline(raw, createInflateRaw(), verify).catch(error => {
         // A disk or permission error from the destination stream is not a corrupt ZIP.
         if (!['Z_DATA_ERROR', 'Z_BUF_ERROR', 'Z_NEED_DICT'].includes((error as NodeJS.ErrnoException)?.code ?? '')) throw error;
         throw DAMAGED(`${entry.name} could not be decompressed`);
       });
-    } else await pipeline(raw, verify, out);
+    } else await verify(raw);
     if (written !== entry.size) throw DAMAGED(`${entry.name} has the wrong size`);
     if ((crc >>> 0) !== entry.crc) throw DAMAGED(`${entry.name} failed its checksum`);
   } catch (error) {
-    out.destroy();
-    await closed;
+    await out.close().catch(() => undefined);
     if (opened) await journal.record(destination, opened, sent.digest('hex')).catch(() => undefined);
     throw error;
   }
+  await out.close();
   await journal.record(destination, opened, sent.digest('hex'));
 }
 
