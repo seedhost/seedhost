@@ -1,4 +1,5 @@
 import { constants, createWriteStream, fstatSync, type BigIntStats } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
 import { lstat, mkdir, open, readdir, rm, rmdir, statfs, type FileHandle, readFile } from 'node:fs/promises';
@@ -234,6 +235,7 @@ export async function extractZip(archive: string, target: string, options: Extra
 const identity = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 const revision = (info: BigIntStats) => `${identity(info)}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 function unpackJournal(root: string, folder: BigIntStats) {
+  const digests = new Map<string, string>();
   const key = (dir: string) => process.platform === 'win32' ? dir.toLowerCase() : dir;
   const directories = new Map([[key(root), { dir: root, id: identity(folder) }]]), files = new Map<string, string>();
   const changed = () => new Error('The unpack folder changed. Choose a new, empty folder and try again.');
@@ -250,7 +252,8 @@ function unpackJournal(root: string, folder: BigIntStats) {
   }
   return {
     check,
-    async record(file: string, opened: string) {
+    async record(file: string, opened: string, digest: string) {
+      digests.set(file, digest);
       const info = await lstat(file, { bigint: true });
       if (!info.isFile() || identity(info) !== opened) throw changed();
       files.set(file, revision(info));
@@ -304,7 +307,19 @@ function unpackJournal(root: string, folder: BigIntStats) {
         try {
           await check(path.dirname(file));
           const current = await lstat(file, { bigint: true });
-          if (current.isFile() && stamp === revision(current)) await rm(file);
+          if (!current.isFile() || stamp !== revision(current)) continue;
+          // Two writes can share a timestamp. Compare against the bytes we sent, never a later snapshot.
+          const input = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+          try {
+            if (revision(await input.stat({ bigint: true })) !== stamp) continue;
+            const hash = createHash('sha256');
+            for (let at = 0; at < Number(current.size); at += 1048576) {
+              hash.update(await readAt(input, at, Math.min(1048576, Number(current.size) - at)));
+            }
+            if (hash.digest('hex') !== digests.get(file)) continue;
+          } finally { await input.close(); }
+          await check(path.dirname(file));
+          if (revision(await lstat(file, { bigint: true })) === stamp) await rm(file);
         } catch { /* retain an uncertain or busy file */ }
       }
       for (const { dir } of [...directories.values()].reverse()) {
@@ -322,6 +337,7 @@ async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entr
   if (start + entry.compressedSize > archiveSize) throw DAMAGED(`${entry.name} is cut short`);
   if (entry.method === 0 && entry.compressedSize !== entry.size) throw DAMAGED(`${entry.name} has an inconsistent size`);
   let written = 0, crc = 0;
+  const sent = createHash('sha256');
   // Counts and checks every byte as it streams: an entry that inflates past its recorded size stops at once.
   async function* verify(source: AsyncIterable<Buffer>) {
     for await (const chunk of source) {
@@ -329,6 +345,7 @@ async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entr
       if (written > entry.size) throw DAMAGED(`${entry.name} is bigger than its recorded size`);
       crc = crc32(chunk, crc);
       onBytes(chunk.length);
+      sent.update(chunk);
       yield chunk;
     }
   }
@@ -360,10 +377,10 @@ async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entr
   } catch (error) {
     out.destroy();
     await closed;
-    if (opened) await journal.record(destination, opened).catch(() => undefined);
+    if (opened) await journal.record(destination, opened, sent.digest('hex')).catch(() => undefined);
     throw error;
   }
-  await journal.record(destination, opened);
+  await journal.record(destination, opened, sent.digest('hex'));
 }
 
 // ------------------------------------------------------------------------------------------- finding the server

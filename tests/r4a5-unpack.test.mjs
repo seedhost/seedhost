@@ -105,8 +105,7 @@ for (const mutation of ['same-size edit', 'missing file', 'unchanged']) {
     const result = await extractZip(archive, target, { onProgress(p) {
       if (done || p.doneFiles !== 2) return;
       done = true;
-      // Within one clock tick, a same-size edit has the same timestamps as the unpacked file.
-      if (mutation === 'same-size edit') { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); writeFileSync(world, 'B-map'); }
+      if (mutation === 'same-size edit') writeFileSync(world, 'B-map');
       if (mutation === 'missing file') renameSync(world, path.join(target, 'personal.dat'));
     } }).catch(e => e);
     assert.ok(done);
@@ -126,3 +125,23 @@ for (const mutation of ['same-size edit', 'missing file', 'unchanged']) {
     assert.equal(await fs.readFile(path.join(retry, 'world/level.dat'),'utf8'), 'A-map');
   });
 }
+
+test('rollback preserves an edit even when file timestamps do not advance', async t => {
+  const { target, archive } = await sample(t);
+  const world = path.join(target, 'world/level.dat');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const original = fs.lstat;
+  let frozen;
+  try {
+    fs.lstat = async (name, ...args) => {
+      const current = await original(name, ...args);
+      if (name !== world) return current;
+      return frozen ??= current;
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(extractZip(archive, target, { onProgress(p) {
+      if (p.doneFiles === 2) { writeFileSync(world, 'B-map'); throw Error('cancel'); }
+    } }), /cancel/);
+    assert.equal(await fs.readFile(world, 'utf8'), 'B-map');
+  } finally { fs.lstat = original; syncBuiltinESMExports(); }
+});
