@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { ensureBedrockTunnel, removeBedrockTunnels, bedrockEndpoint } from '../dist/src/core/bedrock-tunnel.js';
 import { PerServerPublicAddresses } from '../dist/src/core/public-address.js';
 
@@ -199,4 +200,39 @@ test('a voice chat address playit could not remove keeps the agent and is remove
   down = false;
   assert.deepEqual((await manager.releaseOrphans(['world-a'])).map((entry) => [entry.serverId, entry.released]), [['world-a', true]]);
   assert.deepEqual(tunnels, []);
+});
+
+test('per-server: turning off Bedrock offline retries even when the Java world still exists', async (t) => {
+  const root = await mkdtemp(path.join(process.env.TMPDIR, 'bedrock-public-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const playit = fakePlayit();
+  let refuse = false;
+  const api = async (key, route, payload) => { if (refuse && route === '/tunnels/delete') throw new Error('playit is unreachable'); return playit.api(key, route, payload); };
+  const manager = new PerServerPublicAddresses(root, { vault: { encrypt: (v) => Buffer.from('encrypted:' + v), decrypt: (v) => v.toString().slice(10) }, externalAgent: true, adoptKey: async () => KEY,
+    createVisibleMs: 200, pollMs: 1, claim: async () => { throw new Error('x'); }, probe: async () => true, api });
+  t.after(() => manager.close());
+  await manager.connectAgent(); await manager.connected();
+  await manager.enableBedrock({ id: 'gone', playerPort: 25601, state: 'running' }, 19132);
+  refuse = true;
+  await assert.rejects(manager.disableBedrock('gone'));
+  refuse=false;
+  const results=await manager.releaseOrphans(['gone']);
+  assert.equal(results[0]?.released,true);
+  assert.equal(playit.tunnels.filter(t=>t.tunnel_type==='minecraft-bedrock').length,0);
+});
+
+test('the settling time for a moved Bedrock address starts when the agent is up, however long that takes', async () => {
+  const agentId = randomUUID(), id = randomUUID();
+  let online = false;
+  const api = async (_key, route) => {
+    assert.equal(route, '/v1/tunnels/list');
+    return { tunnels: [{ id, name: 'Seed Hosting Bedrock group', tunnel_type: 'minecraft-bedrock', port_type: 'udp', user_enabled: true,
+      offline_reasons: online ? null : ['AgentOffline'],
+      origin: { type: 'agent', details: { agent_id: agentId, config_data: { fields: [{ name: 'local_ip', value: '127.0.0.1' }, { name: 'local_port', value: '19132' }] } } },
+      connect_addresses: [{ type: 'auto', value: { address: 'slow.gl.at.ply.gg', default_port: 40001 } }] }] };
+  };
+  const agentReady = new Promise(done => setTimeout(() => { online = true; done(); }, 300));
+  const result = await ensureBedrockTunnel(api, 'a'.repeat(64), { agentId, name: 'Seed Hosting Bedrock group', localPort: 19132, pollMs: 10, settleMs: 60, agentReady });
+  assert.equal(result.tunnelId, id);
+  assert.ok(result.endpoint);
 });

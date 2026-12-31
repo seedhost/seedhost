@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
-import { durableWriteFile } from './atomic-fs.js';
+import { durableWriteFile, isOrdinaryFolder } from './atomic-fs.js';
 import { isServerId } from './saved-state.js';
 
 export const DEFAULT_BACKUP_RETENTION = 5;
@@ -154,8 +154,7 @@ function normalizeStoredServerPrefs(value: unknown): unknown {
 }
 
 async function assertOrdinaryRoot(root: string, file: string): Promise<void> {
-  const base = await lstat(root);
-  if (!base.isDirectory() || base.isSymbolicLink() || path.resolve(await realpath(root)).toLowerCase() !== path.resolve(root).toLowerCase()) {
+  if (!await isOrdinaryFolder(root)) {
     throw new Error('Hosting preferences profile directory is not ordinary');
   }
   try {

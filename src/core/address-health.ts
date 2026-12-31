@@ -50,6 +50,12 @@ export async function checkPlayitAddress(
   }
   catch (error) { if (agentGone(error)) return { state: 'missing', what: 'agent' }; throw error; }
   if (!Array.isArray(list?.tunnels) || list.tunnels.length > 1000) throw new Error('Unexpected playit tunnel list');
+  // A malformed listing cannot prove absence. In particular, don't offer to
+  // replace a saved tunnel just because its agent metadata was missing.
+  if (list.tunnels.some((entry: any) => !uuid(entry?.id) ||
+      (entry.id === target.tunnelId && target.agentId && entry.origin !== undefined && !uuid(entry.origin?.details?.agent_id)))) {
+    throw new Error('Unexpected playit tunnel entry');
+  }
   const matched = list.tunnels.some((entry: any) =>
     entry?.id === target.tunnelId
     && (!target.agentId || entry?.origin === undefined || entry?.origin?.details?.agent_id === target.agentId),
@@ -64,6 +70,8 @@ export interface HealthCheckContext {
 /** One address to watch. `onDeleted`/`onRestored` run once when the verdict changes. */
 export interface HealthTarget {
   id: string;
+  /** A world/group can keep its ID but receive an entirely new reservation. */
+  binding?: string;
   check(context?: HealthCheckContext): Promise<HealthVerdict>;
   onDeleted?(what: DeletedPart): void | Promise<void>;
   onRestored?(): void | Promise<void>;
@@ -86,7 +94,7 @@ export interface AddressHealthOptions {
   timers?: boolean;
 }
 
-interface Entry { misses: number; failures: number; nextAt: number; deleted: DeletedPart | null; target: HealthTarget }
+interface Entry { missed?: DeletedPart; failures: number; nextAt: number; deleted: DeletedPart | null; target: HealthTarget }
 
 export class AddressHealthMonitor {
   private readonly entries = new Map<string, Entry>();
@@ -98,6 +106,7 @@ export class AddressHealthMonitor {
   private running?: Promise<void>;
   private stopped = false;
   private wakeAll = false;
+  private cycle = 0;
 
   constructor(private readonly options: AddressHealthOptions) {
     this.intervalMs = Math.max(1, options.intervalMs ?? 300_000);
@@ -109,10 +118,11 @@ export class AddressHealthMonitor {
   /** Start watching: the first round runs right away. */
   start(): void { this.stopped = false; this.wake(); }
 
-  stop(): void { this.stopped = true; if (this.timer) clearTimeout(this.timer); this.timer = undefined; }
+  stop(): void { this.cycle++; this.stopped = true; if (this.timer) clearTimeout(this.timer); this.timer = undefined; }
 
   /** App start, the PC woke up, or the network came back: check every address now. */
   wake(): void {
+    this.cycle++;
     this.wakeAll = true;
     for (const entry of this.entries.values()) entry.nextAt = 0;
     this.schedule(0);
@@ -135,17 +145,25 @@ export class AddressHealthMonitor {
   /** One round: check every address that is due. Rounds never overlap. */
   tick(): Promise<void> {
     if (this.running) return this.running;
-    this.running = this.round().finally(() => { this.running = undefined; });
+    if (this.stopped) return Promise.resolve();
+    const wakeAll = this.wakeAll;
+    this.wakeAll = false;
+    this.running = this.round(wakeAll, this.cycle).finally(() => {
+      this.running = undefined;
+      // A wake timer may have fired while this check was still waiting on the provider.
+      if (this.wakeAll) this.schedule(0);
+    });
     return this.running;
   }
 
   private notify(): void { try { this.options.onChange?.(); } catch { /* the UI catches up on its next look */ } }
 
-  private async round(): Promise<void> {
+  private async round(wakeAll: boolean, cycle: number): Promise<void> {
     if (this.options.busy?.()) { this.schedule(this.confirmMs); return; }
     let targets: HealthTarget[];
     try { targets = await this.options.targets(); }
     catch { this.schedule(this.intervalMs); return; }
+    if (cycle !== this.cycle) return;
     const now = this.now();
     let changed = false;
     const ids = new Set(targets.map((target) => target.id));
@@ -154,15 +172,18 @@ export class AddressHealthMonitor {
       this.entries.delete(id);
       if (entry.deleted) changed = true;
     }
-    const wakeAll = this.wakeAll;
-    this.wakeAll = false;
     const roundContext: HealthCheckContext = { listCache: new Map() };
     for (const target of targets) {
       let entry = this.entries.get(target.id);
-      if (!entry) { entry = { misses: 0, failures: 0, nextAt: 0, deleted: null, target }; this.entries.set(target.id, entry); }
+      if (!entry || entry.target.binding !== target.binding) {
+        if (entry?.deleted) changed = true;
+        entry = { failures: 0, nextAt: 0, deleted: null, target };
+        this.entries.set(target.id, entry);
+      }
       entry.target = target;
       if (!wakeAll && entry.nextAt > now) continue;
-      if (this.options.busy?.()) break;
+      if (cycle !== this.cycle) { if (changed) this.notify(); return; }
+      if (this.options.busy?.()) { entry.nextAt = this.now() + this.confirmMs; break; }
       let verdict: HealthVerdict;
       try { verdict = await target.check(roundContext); }
       catch {
@@ -171,9 +192,12 @@ export class AddressHealthMonitor {
         entry.nextAt = this.now() + Math.min(this.maxBackoffMs, this.intervalMs * 2 ** (entry.failures - 1));
         continue;
       }
+      if (cycle !== this.cycle) { if (changed) this.notify(); return; }
+      if (this.entries.get(target.id) !== entry) continue; // forget() during the check
+      if (this.options.busy?.()) { entry.nextAt = this.now() + this.confirmMs; break; }
       entry.failures = 0;
       if (verdict.state === 'ok') {
-        entry.misses = 0;
+        entry.missed = undefined;
         entry.nextAt = this.now() + this.intervalMs;
         if (entry.deleted) {
           entry.deleted = null; changed = true;
@@ -181,8 +205,11 @@ export class AddressHealthMonitor {
         }
         continue;
       }
-      entry.misses++;
-      if (entry.misses < 2) { entry.nextAt = this.now() + this.confirmMs; continue; }
+      if (entry.missed !== verdict.what) {
+        entry.missed = verdict.what;
+        entry.nextAt = this.now() + this.confirmMs;
+        continue;
+      }
       entry.nextAt = this.now() + this.intervalMs;
       if (entry.deleted !== verdict.what) {
         entry.deleted = verdict.what; changed = true;
@@ -223,7 +250,15 @@ export function groupHealthTargets(groups: Iterable<{ fingerprint: string; holde
     const { key, record } = credential;
     targets.push({
       id: `group:${fingerprint}`,
-      check: (context) => checkPlayitAddress(api, key, record, context?.listCache),
+      binding: `${record.agentId}:${record.tunnelId}`,
+      check: async (context) => {
+        const verdict = await checkPlayitAddress(api, key, record, context?.listCache);
+        const current = holder.sharedAddressCredential();
+        if (!current || current === 'unreadable' || current.key !== key || current.record.agentId !== record.agentId || current.record.tunnelId !== record.tunnelId) {
+          throw new Error('Group address changed during its check');
+        }
+        return verdict;
+      },
       onDeleted: () => holder.markSharedAddressGone(true),
       onRestored: () => holder.markSharedAddressGone(false),
     });

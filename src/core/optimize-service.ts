@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 /**
  * Optimize's I/O: reading this PC's hardware, measuring a server on a throwaway copy, and the Undo record that lets
  * Optimize be taken back byte for byte. Electron-free; the application decides when each runs.
@@ -5,7 +6,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { copyFile, cp, link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os';
 import path from 'node:path';
@@ -14,7 +15,10 @@ import { promisify } from 'node:util';
 import { ServerProcess } from './launcher.js';
 import { withLaunchGuards } from './launch-guards.js';
 import { ServerMetrics } from './server-metrics.js';
-import { ordinaryDirectory } from './mods.js';
+import { CLIENT_FILES_DIR, CLIENT_PACK_DIR, ordinaryDirectory, serverExtensionsDirName } from './mods.js';
+import { matchesReceipt, type JarReceipt } from './mod-writes.js';
+import { NO_HARD_LINK_CODES } from './atomic-fs.js';
+import { MOD_INDEX_FILE, readModIndex } from './mod-index.js';
 import { loadManifest } from './snapshots.js';
 import { compareGameVersions } from './server-upgrade.js';
 import { readPropertyValues } from './server-properties.js';
@@ -172,27 +176,46 @@ async function sha256File(file: string): Promise<string | null> {
  * Put a shader pack and the settings that select it into the client pack's files: all of it, or nothing, because a pack
  * that is there without its settings looks finished. Settings the player already has stay as they are.
  */
-export async function addShaderFiles(folder: string, source: string, filename: string, settings: ReadonlyArray<{ name: string; text: string }>): Promise<void> {
+export async function addShaderFiles(folder: string, source: string, filename: string, settings: ReadonlyArray<{ name: string; text: string }>, select?: () => Promise<void>, written?: Map<string, string | null>): Promise<void> {
   for (const sub of ['', 'shaderpacks', 'config']) await ordinaryDirectory(path.join(folder, sub), true);
-  const added: string[] = [];
-  const add = async (rel: string, write: (target: string) => Promise<void>) => {
+  const added = new Map<string, JarReceipt>();
+  const add = async (rel: string, hash: string, write: (temporary: string) => Promise<void>) => {
     const target = path.join(folder, ...rel.split('/'));
-    if (await lstat(target).then(() => true, () => false)) return false;
-    added.push(target);
-    await write(target);
+    if (await lstat(target).catch(error => { if (error.code !== 'ENOENT') throw error; return null; })) return false;
+    const temp = `${target}.${randomUUID()}.tmp`;
+    try {
+      await write(temp);
+      if (await sha256File(temp) !== hash) throw new Error(`Could not verify ${rel}. Check disk space and try again.`);
+      let receipt = { ...await lstat(temp), hash };
+      try { await link(temp, target); }
+      catch (error) {
+        if (!NO_HARD_LINK_CODES.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        await copyFile(temp, target, constants.COPYFILE_EXCL);
+        receipt = { ...await lstat(target), hash };
+      }
+      added.set(target, receipt);
+    } finally { await rm(temp, { force: true }).catch(() => undefined); }
     return true;
   };
   try {
-    for (const setting of settings) await add(setting.name, target => writeFile(target, setting.text, { encoding: 'utf8', flag: 'wx' }));
-    if (!await add(`shaderpacks/${filename}`, target => copyFile(source, target, constants.COPYFILE_EXCL))) throw new Error(`${filename} is already in the client pack.`);
+    for (const { name, text } of settings) await add(name, createHash('sha256').update(text).digest('hex'), temp => writeFile(temp, text, { flag: 'wx' }));
+    const hash = await sha256File(source);
+    if (!hash) throw new Error('The downloaded shader pack is missing. Try again.');
+    if (!await add(`shaderpacks/${filename}`, hash, temp => copyFile(source, temp, constants.COPYFILE_EXCL))) throw new Error(`${filename} is already in the client pack.`);
+    for (const [file, receipt] of added) if (!await matchesReceipt(file, receipt)) throw new Error('The shader files changed. Check the client pack and try again.');
+    await select?.();
+    if (written) for (const [file, receipt] of added) written.set(file, receipt.hash);
   } catch (error) {
-    for (const target of added) await rm(target, { force: true }).catch(() => undefined);
+    for (const [file, receipt] of added) {
+      if (await matchesReceipt(file, receipt).catch(() => false)) await rm(file, { force: true }).catch(() => undefined);
+    }
     throw error;
   }
 }
 
 export const UNDO_DIR = '.seedhost-optimize';
-export interface WorldUndoFile { path: string; existed: boolean; afterHash: string | null }
+// Older v1 records have no beforeHash. New records can verify the saved bytes again at Undo.
+export interface WorldUndoFile { path: string; existed: boolean; afterHash: string | null; beforeHash?: string }
 export interface WorldUndoRecord {
   version: 1;
   at: number;
@@ -209,9 +232,13 @@ export interface WorldUndoRecord {
   gameVersion?: string | null;
   /** Which Optimize made it (see OPTIMIZE_LEVEL); absent: 1. */
   level?: number;
+  /** Set by Undo, so one that was cut short can be finished: files are being put back / all of them are back. */
+  phase?: 'undoing' | 'undone';
+  /** With phase 'undone': what that Undo did, for the retry that finishes it. */
+  result?: { restored: number; kept: string[] };
 }
 /** Raised when Optimize learns something that already optimized worlds should be offered too. */
-export const OPTIMIZE_LEVEL = 2;
+export const OPTIMIZE_LEVEL = 3;
 
 /** Files Undo can take back value by value, so an edit made by hand in between is kept. */
 const BY_VALUE = new Set(['server.properties', 'seedhost-mods.json']);
@@ -222,18 +249,46 @@ const safeRel = (rel: string) => typeof rel === 'string' && rel.length > 0 && re
  * against its hash) and the hash it has now. The record travels with the world, so any PC in a group can undo it;
  * it never holds a PC's own launch settings.
  */
-export async function writeWorldUndo(serverDir: string, storeDir: string, backupId: string, changed: readonly string[], meta: Omit<WorldUndoRecord, 'version' | 'files'>): Promise<WorldUndoRecord> {
+export async function writeWorldUndo(serverDir: string, storeDir: string, backupId: string, changed: readonly string[], meta: Omit<WorldUndoRecord, 'version' | 'files'>, written?: ReadonlyMap<string, string | null>): Promise<WorldUndoRecord> {
+  // Finish the replacement before setting aside the only working undo point.
+  const current = path.join(serverDir, UNDO_DIR);
+  const prior = await readWorldUndo(serverDir);
+  const kept = path.join(serverDir, `${UNDO_DIR}-${randomUUID()}`);
+  const stage = await mkdtemp(path.join(serverDir, `${UNDO_DIR}-new-`));
+  try {
+    const record = await prepareWorldUndo(serverDir, storeDir, backupId, changed, meta, prior, stage, written);
+    const ready = await lstat(stage, { bigint: true });
+    await checkUndoPoint(serverDir, prior);
+    if (prior) await rename(current, kept);
+    else await rmdir(current).catch(() => undefined); // an Undo stopped at its very last step leaves an empty folder
+    try { await rename(stage, current); }
+    catch (error) {
+      // Distinguish a failed publication from a lost acknowledgement of a completed one.
+      const published = await lstat(current, { bigint: true }).catch(() => null);
+      if (!published || published.dev !== ready.dev || published.ino !== ready.ino ||
+          JSON.stringify(await readWorldUndo(serverDir)) !== JSON.stringify(record)) throw error;
+    }
+    if (prior) await rm(kept, { recursive: true, force: true }).catch(() => undefined);
+    return record;
+  } catch (error) {
+    if (prior && await lstat(current).then(() => false, err => err.code === 'ENOENT')) {
+      try { await rename(kept, current); }
+      catch { throw new Error(`Optimize failed. The previous Undo could not be put back; check ${kept}.`, { cause: error }); }
+    }
+    throw error;
+  } finally { await rm(stage, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+async function prepareWorldUndo(serverDir: string, storeDir: string, backupId: string, changed: readonly string[], meta: Omit<WorldUndoRecord, 'version' | 'files'>, prior: WorldUndoRecord | null, dir: string, written?: ReadonlyMap<string, string | null>): Promise<WorldUndoRecord> {
   const manifest = await loadManifest(storeDir, backupId);
   const inBackup = new Map(manifest.files.map(file => [file.path, file]));
-  const dir = path.join(serverDir, UNDO_DIR);
   // Optimizing again keeps the first "before": one Undo takes back everything Optimize ever did here.
-  const prior = await readWorldUndo(serverDir);
-  const earlier = prior && prior.loader === meta.loader && prior.gameVersion === meta.gameVersion ? prior : null;
-  const kept = path.join(serverDir, `${UNDO_DIR}-${randomUUID()}`);
-  if (prior) await rename(dir, kept);
-  await mkdir(dir);
+  // An Undo that already put everything back leaves nothing to carry over.
+  const earlier = prior && prior.phase !== 'undone' && prior.loader === meta.loader && prior.gameVersion === meta.gameVersion ? prior : null;
   await mkdir(path.join(dir, 'before'));
   const files: WorldUndoFile[] = [];
+  // Fingerprint what we put there, not what a player might already have written over it.
+  const appliedHash = (rel: string) => written?.has(rel) ? written.get(rel)! : sha256File(path.join(serverDir, ...rel.split('/')));
   const again = new Map((earlier?.files ?? []).map(file => [file.path, file]));
   for (const rel of new Set([...changed, ...again.keys()])) {
     if (!safeRel(rel)) throw new Error('Unsafe path in Optimize’s change list');
@@ -241,13 +296,19 @@ export async function writeWorldUndo(serverDir: string, storeDir: string, backup
     const untouched = first && (previous?.hash ?? null) === first.afterHash;
     // The first Optimize's original stays the one to go back to, unless this Optimize changed a file that was edited by
     // hand since. Undo can take its own values back out of an edited BY_VALUE file: no hash sends it down that path.
-    if (first && (untouched || BY_VALUE.has(rel) || !changed.includes(rel))) {
+    const changedAgain = first && changed.includes(rel);
+    if (first && (untouched || BY_VALUE.has(rel) || !changedAgain)) {
       if (first.existed) {
         const target = path.join(dir, 'before', ...rel.split('/'));
         await mkdir(path.dirname(target), { recursive: true });
-        await copyFile(path.join(kept, 'before', ...rel.split('/')), target);
+        const original = path.join(serverDir, UNDO_DIR, 'before', ...rel.split('/'));
+        const expected = first.beforeHash ?? await sha256File(original);
+        await copyFile(original, target);
+        if (!expected || await sha256File(target) !== expected) throw new Error(`The saved original of ${rel} is damaged. Optimize was stopped.`);
       }
-      files.push({ path: rel, existed: first.existed, afterHash: untouched ? await sha256File(path.join(serverDir, ...rel.split('/'))) : BY_VALUE.has(rel) ? null : first.afterHash });
+      // A file outside this run's writes may have been edited after its backup.
+      // Only a new Optimize write can supersede our previous receipt.
+      files.push(changedAgain ? { ...first, afterHash: untouched ? await appliedHash(rel) : null } : first);
       continue;
     }
     if (previous) {
@@ -256,7 +317,7 @@ export async function writeWorldUndo(serverDir: string, storeDir: string, backup
       await copyFile(path.join(storeDir, 'objects', previous.hash), target);
       if (await sha256File(target) !== previous.hash) throw new Error(`The backup copy of ${rel} doesn’t match; Optimize was stopped before changing it.`);
     }
-    files.push({ path: rel, existed: Boolean(previous), afterHash: await sha256File(path.join(serverDir, ...rel.split('/'))) });
+    files.push({ path: rel, existed: Boolean(previous), ...(previous ? { beforeHash: previous.hash } : {}), afterHash: await appliedHash(rel) });
   }
   const properties = { ...meta.properties };
   for (const [key, [from, to]] of Object.entries(earlier?.properties ?? {})) {
@@ -266,24 +327,74 @@ export async function writeWorldUndo(serverDir: string, storeDir: string, backup
   const record: WorldUndoRecord = { version: 1, files, ...meta, properties, level: OPTIMIZE_LEVEL,
     modsAdded: [...new Set([...(earlier?.modsAdded ?? []), ...meta.modsAdded])],
     ...(earlier?.switchedToFabric ? { switchedToFabric: true, previousTarget: earlier.previousTarget } : {}) };
-  await writeFile(path.join(dir, 'undo.json'), JSON.stringify(record, null, 2), 'utf8');
-  if (prior) await rm(kept, { recursive: true, force: true });
+  const file = path.join(dir, 'undo.json'), text = JSON.stringify(record, null, 2);
+  await writeFile(file, text, 'utf8');
+  if (await readFile(file, 'utf8') !== text) throw new Error('Could not verify the new Undo record. Check disk space and try again.');
   return record;
 }
 
+async function optionalRecord(file: string): Promise<string | null> {
+  try { return await readFile(file, 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+}
+
 export async function readWorldUndo(serverDir: string): Promise<WorldUndoRecord | null> {
-  const text = await readFile(path.join(serverDir, UNDO_DIR, 'undo.json'), 'utf8').catch(() => null);
+  const text = await optionalRecord(path.join(serverDir, UNDO_DIR, 'undo.json'));
   if (text === null) return null;
   const record = JSON.parse(text) as WorldUndoRecord;
   if (record?.version !== 1 || !Array.isArray(record.files) || record.files.some(file => !safeRel(file.path))) throw new Error('Optimize’s undo record is damaged; restore the “Before optimizing” backup instead.');
   return record;
 }
 
-async function atomicWrite(file: string, data: Buffer | string): Promise<void> {
+async function checkUndoPoint(serverDir: string, record: WorldUndoRecord | null): Promise<void> {
+  if (JSON.stringify(await readWorldUndo(serverDir)) !== JSON.stringify(record)) {
+    throw new Error('The saved Undo changed. Review the current settings and try again.');
+  }
+}
+
+/** Apply a reviewed setting through the same verified publication as Undo. */
+export async function writeOptimizedSetting(file: string, original: string | null, text: string) {
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  await atomicWrite(file, text, original === null ? null : digest(original), undefined, 'Optimize');
+  return digest(text);
+}
+
+async function atomicWrite(file: string, data: Buffer | string, expected?: string | null, check?: () => Promise<void>, operation = 'Undo'): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.seedhost-${randomUUID()}.tmp`;
-  try { await writeFile(temporary, data); await rename(temporary, file); }
-  finally { await rm(temporary, { force: true }).catch(() => undefined); }
+  try {
+    await writeFile(temporary, data, { flag: 'wx' });
+    const hash = createHash('sha256').update(data).digest('hex');
+    const receipt = { ...await lstat(temporary), hash };
+    if (await sha256File(temporary) !== hash) {
+      throw new Error(`Could not verify ${path.basename(file)}. Check disk space and try again.`);
+    }
+    await check?.();
+    if (expected !== undefined && await sha256File(file) !== expected) {
+      throw new Error(`${path.basename(file)} changed during ${operation}. Review the file and try again.`);
+    }
+    try { await rename(temporary, file); }
+    catch (error) {
+      // A confirmed new selection must not cause its own pack to be rolled back.
+      if (!await matchesReceipt(file, receipt).catch(() => false)) throw error;
+    }
+  } finally { await rm(temporary, { force: true }).catch(() => undefined); }
+}
+
+/** A summary is optional. Never sacrifice the rollback record for display text. */
+export async function saveUndoSummary(serverDir: string, expected: WorldUndoRecord, summary: string | null) {
+  const check = () => checkUndoPoint(serverDir, expected);
+  await check();
+  if (expected.summary === summary) return true;
+  try {
+    const text = JSON.stringify({ ...expected, summary }, null, 2);
+    await atomicWrite(path.join(serverDir, UNDO_DIR, 'undo.json'), text, undefined, check);
+    return true;
+  } catch {
+    // Continue with the PC record only if the verified world Undo is still intact.
+    await check();
+    return false;
+  }
 }
 
 async function removeEmptyParents(serverDir: string, rel: string): Promise<void> {
@@ -297,24 +408,98 @@ async function removeEmptyParents(serverDir: string, rel: string): Promise<void>
 }
 
 /**
+ * True when an Undo that was cut short explains why the world no longer has the loader Optimize gave it. Without the
+ * recorded phase, the same mod list means the version was changed since, and Undo must refuse. It never explains
+ * another Minecraft version: neither Optimize nor Undo changes that.
+ */
+export function undoWasInterrupted(record: WorldUndoRecord, target: unknown): boolean {
+  return !!record.phase && record.switchedToFabric
+    && isDeepStrictEqual(target ?? null, record.previousTarget ?? null);
+}
+
+/**
  * Put back every file Optimize changed. A file still exactly as Optimize left it gets its previous bytes back (or is
  * removed when Optimize added it). One changed since: server.properties gets back only the values Optimize set and
  * still has; the mod list drops only Optimize's mods; anything else is kept as it is now and listed.
  */
-export async function undoWorld(serverDir: string, record: WorldUndoRecord, patchProperties: (text: string, patch: Record<string, string>) => string): Promise<{ restored: number; kept: string[] }> {
+export async function undoWorld(serverDir: string, record: WorldUndoRecord, patchProperties: (text: string, patch: Record<string, string>) => string, finish?: () => Promise<void>): Promise<{ restored: number; kept: string[] }> {
+  // `finish` puts this PC's launch settings back. The record goes last, so stopping anywhere leaves something to retry.
+  const complete = async () => {
+    await finish?.();
+    await rm(path.join(serverDir, UNDO_DIR, 'before'), { recursive: true, force: true });
+    await rm(path.join(serverDir, UNDO_DIR), { recursive: true, force: true });
+  };
+  if (record.phase === 'undone') {
+    await complete();
+    return record.result ?? { restored: record.files.length, kept: [] };
+  }
   let restored = 0;
   const kept: string[] = [];
   const before = (rel: string) => path.join(serverDir, UNDO_DIR, 'before', ...rel.split('/'));
-  for (const file of record.files) {
+  // Verify all originals before the first mutation. Missing or damaged originals used to
+  // leave earlier files already reverted or silently write bad bytes into the world.
+  const damaged = (rel: string) => new Error(`The saved original of ${rel} is missing or damaged. Restore the “Before optimizing” backup instead.`);
+  for (const file of record.files) if (file.existed) {
+    const hash = await sha256File(before(file.path));
+    if (!hash || (file.beforeHash !== undefined && file.beforeHash !== hash)) throw damaged(file.path);
+  }
+  // The safety snapshot and original verification may take time. Do not consume a
+  // replacement Undo point or change a different target, even under the same world ID.
+  const revision = async (file: string) => {
+    const info = await lstat(file, { bigint: true }).catch(e => { if (e.code !== 'ENOENT') throw e; return null; });
+    return info && [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join(':');
+  };
+  const point = path.join(serverDir, UNDO_DIR, 'undo.json'), list = path.join(serverDir, MOD_INDEX_FILE);
+  let undoStamp = await revision(point);
+  const listStamp = await revision(list);
+  const checkCurrent = async () => {
+    if (await revision(point) !== undoStamp || await revision(list) !== listStamp) {
+      throw new Error('The saved Undo or mod list changed. Review the current settings and try again.');
+    }
+  };
+  const mark = async (phase: 'undoing' | 'undone') => {
+    const next = { ...record, phase, ...(phase === 'undone' ? { result: { restored, kept } } : {}) };
+    await atomicWrite(point, JSON.stringify(next, null, 2), undefined, () => checkUndoPoint(serverDir, record));
+    record = next;
+    undoStamp = await revision(point);
+  };
+  await checkUndoPoint(serverDir, record);
+  const { target } = await readModIndex(serverDir);
+  if (target && !undoWasInterrupted(record, target) && ((record.loader && target.loader !== record.loader) || (record.gameVersion && target.gameVersion !== record.gameVersion))) {
+    throw new Error('The version or loader changed during Undo. Nothing was changed.');
+  }
+  if (!record.phase) await mark('undoing');
+  // Resolve jars first. An updated build or an extra client/server copy has the same project ID
+  // but belongs to the player, so remove metadata only for files Undo actually takes away.
+  const removed = new Set<string>();
+  const files = [...record.files].sort((a, b) => Number(a.path === MOD_INDEX_FILE) - Number(b.path === MOD_INDEX_FILE));
+  for (const file of files) {
     const target = path.join(serverDir, ...file.path.split('/'));
     const now = await sha256File(target);
     if (now === file.afterHash) {
-      if (file.existed) await atomicWrite(target, await readFile(before(file.path)));
-      else if (now !== null) { await rm(target, { force: true }); await removeEmptyParents(serverDir, file.path); }
+      if (file.existed) {
+        const bytes = await readFile(before(file.path));
+        if (file.beforeHash && createHash('sha256').update(bytes).digest('hex') !== file.beforeHash) throw damaged(file.path);
+        await atomicWrite(target, bytes, now, checkCurrent);
+      } else {
+        if (now !== null) {
+          await checkCurrent();
+          if (await sha256File(target) !== now) throw new Error(`${file.path} changed during Undo. Check the file and try again.`);
+          await rm(target, { force: true });
+          await removeEmptyParents(serverDir, file.path);
+        }
+        removed.add(file.path);
+      }
       restored++;
       continue;
     }
-    if (now === null) { if (!file.existed) restored++; else kept.push(file.path); continue; }
+    // Already put back by an Undo that was interrupted before it could finish.
+    if (now !== null && file.existed && now === file.beforeHash && file.path !== MOD_INDEX_FILE) { restored++; continue; }
+    if (now === null) {
+      if (!file.existed) { removed.add(file.path); restored++; }
+      else kept.push(file.path);
+      continue;
+    }
     if (file.path === 'server.properties') {
       const text = await readFile(target, 'utf8');
       const current = readPropertyValues(text, Object.keys(record.properties));
@@ -323,22 +508,27 @@ export async function undoWorld(serverDir: string, record: WorldUndoRecord, patc
       const absent = Object.entries(record.properties).filter(([key, [from, to]]) => from === null && current[key] === to).map(([key]) => key);
       let next = Object.keys(patch).length ? patchProperties(text, patch) : text;
       if (absent.length) next = next.split(/(?<=\r\n|\n)/).filter(line => !absent.some(key => new RegExp(`^${key.replace(/[.-]/g, '\\$&')}\\s*[=:]`).test(line))).join('');
-      if (next !== text) await atomicWrite(target, next);
+      if (next !== text) await atomicWrite(target, next, now, checkCurrent);
       restored++;
       continue;
     }
-    if (file.path === 'seedhost-mods.json') {
-      const index = JSON.parse(await readFile(target, 'utf8')) as { mods?: Array<{ source?: { projectId?: string } }>; target?: unknown };
+    if (file.path === MOD_INDEX_FILE) {
+      const index = await readModIndex(serverDir);
       const added = new Set(record.modsAdded);
-      const next = { ...index, mods: (index.mods ?? []).filter(mod => !added.has(String(mod.source?.projectId ?? ''))), ...(record.switchedToFabric ? { target: record.previousTarget } : {}) };
-      await atomicWrite(target, JSON.stringify(next));
+      const mods = index.mods.filter(mod => {
+        const folder = mod.kind === 'client' ? CLIENT_PACK_DIR : serverExtensionsDirName(mod.source.loader);
+        return !added.has(mod.source.projectId) || !removed.has(`${folder}/${mod.name}`);
+      });
+      const next = { ...index, mods, ...(record.switchedToFabric ? { target: record.previousTarget } : {}) };
+      await atomicWrite(target, JSON.stringify(next), now, checkCurrent);
       restored++;
       continue;
     }
     kept.push(file.path);
   }
   if (record.switchedToFabric) await rm(path.join(serverDir, '.fabric'), { recursive: true, force: true }).catch(() => undefined);
-  await rm(path.join(serverDir, UNDO_DIR), { recursive: true, force: true });
+  await mark('undone');
+  await complete();
   return { restored, kept };
 }
 
@@ -359,10 +549,13 @@ export interface PcOptimizeRecord {
 }
 const pcRecordFile = (root: string, serverId: string) => path.join(root, 'optimize', `${serverId}.json`);
 export async function readPcRecord(root: string, serverId: string): Promise<PcOptimizeRecord | null> {
-  const text = await readFile(pcRecordFile(root, serverId), 'utf8').catch(() => null);
+  const text = await optionalRecord(pcRecordFile(root, serverId));
   if (text === null) return null;
   const record = JSON.parse(text) as PcOptimizeRecord;
-  return record?.version === 1 && record.serverId === serverId && Array.isArray(record.previousProfile?.args) ? record : null;
+  if (record?.version !== 1 || record.serverId !== serverId || !Array.isArray(record.previousProfile?.args) || !Array.isArray(record.appliedArgs)) {
+    throw new Error('The saved Optimize settings for this PC are damaged or belong to another world.');
+  }
+  return record;
 }
 export async function writePcRecord(root: string, record: PcOptimizeRecord): Promise<void> {
   await atomicWrite(pcRecordFile(root, record.serverId), JSON.stringify(record, null, 2));
@@ -496,5 +689,50 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<Benchmark
       try { await rm(copy, { recursive: true, force: true }); break; }
       catch { await delay(500); }
     }
+  }
+}
+
+/** Re-optimize only a complete, byte-identical set installed by SeedHost, not an imported shader. */
+export async function legacyShader(serverDir:string, mod:'iris'|'oculus'):Promise<string[]|null> {
+  const folder=path.join(serverDir,CLIENT_FILES_DIR);
+  for(const name of ['', 'shaderpacks','config'])if(!await ordinaryDirectory(path.join(folder,name),false))return null;
+  const names=await readdir(path.join(folder,'shaderpacks'));
+  const zip=names.find(n=>/^MakeUp[-_a-z0-9.]*\.zip$/i.test(n));
+  if(!zip || names.length!==2 || !names.includes(zip+'.txt'))return null;
+  const undo=await readWorldUndo(serverDir);
+  const files=[`shaderpacks/${zip}`,`shaderpacks/${zip}.txt`,`config/${mod}.properties`];
+  for(const name of files){
+    const proof=undo?.files.find(f=>f.path===`${CLIENT_FILES_DIR}/${name}`);
+    const target=path.join(folder,name);
+    if(!proof?.afterHash || proof.existed!==false || !(await lstat(target).catch(()=>null))?.isFile() || await sha256File(target)!==proof.afterHash)return null;
+  }
+  return files;
+}
+
+export async function replaceLegacyShader(serverDir:string, mod:'iris'|'oculus', source:string, filename:string, settings:Array<{name:string;text:string}>, written?:Map<string, string | null>) {
+  const files=await legacyShader(serverDir,mod);
+  if(!files)throw new Error('Shader settings changed. Kept your current shader.');
+  const folder=path.join(serverDir,CLIENT_FILES_DIR);
+  const config=settings.find(s=>s.name===files[2]);
+  if(!config)throw new Error('Missing shader selection');
+  // Only switch if the original files still match the receipt after the new pack was copied.
+  const undo = await readWorldUndo(serverDir);
+  const expected = (name: string) => undo?.files.find(file => file.path === `${CLIENT_FILES_DIR}/${name}`)?.afterHash;
+  const check = async (name: string) => {
+    if (!expected(name) || await sha256File(path.join(folder, name)) !== expected(name)) {
+      throw new Error('Shader settings changed. Check the client pack before trying again.');
+    }
+  };
+  await addShaderFiles(folder, source, filename, settings.filter(s => s !== config), () =>
+    atomicWrite(path.join(folder, config.name), config.text, undefined, async () => {
+      await checkUndoPoint(serverDir, undo);
+      for (const name of files) await check(name);
+    }), written);
+  written?.set(path.join(folder, config.name), createHash('sha256').update(config.text).digest('hex'));
+  for (const name of files.slice(0, 2)) {
+    await check(name);
+    const old = path.join(folder, name);
+    await rm(old);
+    written?.set(old, null);
   }
 }

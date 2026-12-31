@@ -19,17 +19,18 @@ export interface LiveBackups { version: 1; servers: Record<string, { enabled: bo
 
 const fileOf = (root: string) => path.join(root, 'live-backups.json');
 
-/** Null when this profile has never had the file. An unreadable one starts fresh: its backups stay in the store. */
+/** Null when this profile has never had the file. A read error must never turn off protection for the existing copies. */
 export async function readLiveBackups(root: string): Promise<LiveBackups | null> {
   const text = await readFile(fileOf(root), 'utf8').catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
   if (text === null) return null;
   const servers: LiveBackups['servers'] = {};
-  try {
-    for (const [id, value] of Object.entries((JSON.parse(text) as LiveBackups).servers)) {
-      if (!isServerId(id) || !Array.isArray(value?.backups)) continue;
-      servers[id] = { enabled: value.enabled !== false, backups: value.backups.filter((entry) => /^[a-f0-9]{64}$/.test(entry?.id) && Number.isFinite(entry.at)).slice(0, 50) };
-    }
-  } catch { /* fresh */ }
+  const file = JSON.parse(text) as LiveBackups;
+  if (file?.version !== 1 || !file.servers || typeof file.servers !== 'object' || Array.isArray(file.servers)) throw new Error('Invalid live backup settings.');
+  for (const [id, value] of Object.entries(file.servers)) {
+    if (!isServerId(id) || !Array.isArray(value?.backups) || value.backups.length > 50 ||
+        !value.backups.every(entry => /^[a-f0-9]{64}$/.test(entry?.id) && Number.isFinite(entry.at))) throw new Error('Invalid live backup history.');
+    servers[id] = { enabled: value.enabled !== false, backups: value.backups };
+  }
   return { version: 1, servers };
 }
 
@@ -60,28 +61,43 @@ const interrupted = () => new Error('The backup was interrupted. The server and 
 
 /** Runs `copy` while the server has its world on disk and isn't saving. Saving is always switched back on. */
 export async function whileSavingIsPaused<T>(process: ServerProcess, signal: AbortSignal, copy: () => Promise<T>): Promise<T> {
-  let alreadyOff = false;
-  const saved = new Promise<void>((resolve, reject) => {
-    const done = (finish: () => void) => { clearTimeout(timer); process.off('line', onLine); process.off('state', onState); signal.removeEventListener('abort', onAbort); finish(); };
-    const onLine = (line: string) => {
-      // The server's own message, right after the log prefix (26.x adds "System chat:"); a player saying it has their
-      // name there.
-      if (/\]:? (?:System chat: )?Saved the (?:game|world)\s*$/.test(line)) done(resolve);
-      else if (/\]:? (?:System chat: )?Saving is already turned off\s*$/i.test(line)) alreadyOff = true;
-    };
-    const onState = () => { if (process.state !== 'running') done(() => reject(interrupted())); };
-    const onAbort = () => done(() => reject(interrupted()));
-    const timer = setTimeout(() => done(() => reject(new Error('The server didn’t confirm that it saved the world, so no backup was made.'))), SAVE_TIMEOUT_MS);
-    process.on('line', onLine); process.on('state', onState); signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  });
-  saved.catch(() => undefined);
-  process.sendCommand('save-off');
+  let alreadyOff = false, paused = false;
   try {
-    process.sendCommand('save-all flush');
-    await saved;
+    await new Promise<void>((resolve, reject) => {
+      const done = (finish: () => void) => {
+        clearTimeout(timer);
+        process.off('line', onLine);
+        process.off('state', onState);
+        signal.removeEventListener('abort', onAbort);
+        finish();
+      };
+      const onLine = (line: string) => {
+        // Only strip the leading logger fields. A chat message can quote a whole log
+        // line, but it cannot acknowledge the flush or tell us to leave saving off.
+        const prefix = /^\s*(?:\[[^\]\r\n]*\]\s*)+:?\s*/.exec(line);
+        if (!prefix) return;
+        const message = line.slice(prefix[0].length).replace(/^System chat: /, '').trim();
+        if (/^Saved the (?:game|world)$/.test(message)) done(resolve);
+        else if (/^Saving is already turned off$/i.test(message)) alreadyOff = true;
+      };
+      const onState = () => { if (process.state !== 'running') done(() => reject(interrupted())); };
+      const onAbort = () => done(() => reject(interrupted()));
+      const timer = setTimeout(() => done(() => reject(new Error('The server didn’t confirm that it saved the world, so no backup was made.'))), SAVE_TIMEOUT_MS);
+      process.on('line', onLine);
+      process.on('state', onState);
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) return onAbort();
+      try {
+        process.sendCommand('save-off');
+        paused = true;
+        process.sendCommand('save-all flush');
+      } catch (error) { done(() => reject(error)); }
+    });
     return await copy().catch((error) => { throw signal.aborted ? interrupted() : error; });
   } finally {
-    if (!alreadyOff && process.state === 'running') try { process.sendCommand('save-on'); } catch { /* it just stopped, which saves everything */ }
+    if (paused && !alreadyOff && process.state === 'running') {
+      try { process.sendCommand('save-on'); }
+      catch (error) { throw new Error('Could not resume automatic world saving. Run save-on in the server console.', { cause: error }); }
+    }
   }
 }

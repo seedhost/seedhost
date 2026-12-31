@@ -1,11 +1,12 @@
-import { constants, createWriteStream } from 'node:fs';
-import { Readable } from 'node:stream';
+import { constants, type BigIntStats } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import { lstat, mkdir, open, readdir, rm, statfs, type FileHandle, readFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rm, rmdir, statfs, type FileHandle, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { crc32, createInflateRaw } from 'node:zlib';
 import { isUtf8 } from 'node:buffer';
-import { centralDirectory, entryData, withFileSource } from './fabric-loader.js';
+import { centralDirectory, entryData, fabricLaunchLibraries, withFileSource } from './fabric-loader.js';
+import { readPropertyValues } from './server-properties.js';
 
 /**
  * Importing a whole server folder from a .zip: a streaming, fail-closed extractor (no paths outside the target, no
@@ -22,8 +23,10 @@ export interface ZipLimits {
   maxEntryBytes: number;
   /** Highest uncompressed:compressed ratio for the archive, and for any file larger than 1 GiB (a "zip bomb" signal). */
   maxRatio: number;
+  /** Longest relative file path. Our own decrypted Cloud backups raise it so a backup can always come back. */
+  maxNameLength: number;
 }
-export const DEFAULT_ZIP_LIMITS: ZipLimits = { maxEntries: 250_000, maxTotalBytes: 64 * 1024 ** 3, maxEntryBytes: 16 * 1024 ** 3, maxRatio: 200 };
+export const DEFAULT_ZIP_LIMITS: ZipLimits = { maxEntries: 250_000, maxTotalBytes: 64 * 1024 ** 3, maxEntryBytes: 16 * 1024 ** 3, maxRatio: 200, maxNameLength: 1024 };
 export interface ZipProgress { doneBytes: number; totalBytes: number; doneFiles: number; totalFiles: number }
 export interface ExtractOptions { limits?: Partial<ZipLimits>; onProgress?: (progress: ZipProgress) => void; reserveBytes?: number }
 
@@ -47,10 +50,10 @@ function decodeName(raw: Buffer, utf8: boolean, extra: Buffer): string {
 }
 
 /** Every path segment must be a plain, Windows-storable name; the joined path can never leave the target. */
-function safeName(raw: string): string {
+function safeName(raw: string, maxLength = 1024): string {
   // `tar -a -c -f x.zip .` starts every name with ./; Macs store accented letters in two parts.
   const normalized = raw.normalize('NFC').replaceAll('\\', '/').replace(/^(?:\.\/)+(?=.)/, '');
-  if (!normalized || normalized.length > 1024 || normalized.includes('\0') || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) throw UNSAFE(raw);
+  if (!normalized || normalized.length > maxLength || normalized.includes('\0') || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) throw UNSAFE(raw);
   const parts = normalized.replace(/\/$/, '').split('/');
   for (const part of parts) {
     if (!part || part === '.' || part === '..' || /[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part) || DEVICE.test(part) || part.length > 255) throw UNSAFE(raw);
@@ -126,7 +129,7 @@ async function listEntries(handle: FileHandle, size: number, limits: ZipLimits):
     if (unixType && unixType !== 0o100000 && unixType !== 0o040000) throw UNSAFE(rawName);
     if ((external & 0x400) !== 0 && madeBy !== 3) throw new Error(`This .zip contains a Windows link (${JSON.stringify(rawName.slice(0, 120))}). Zip the real files instead.`);
     if (rawName === './' || rawName === '.\\') continue; // The zipped folder itself.
-    const name = safeName(rawName);
+    const name = safeName(rawName, limits.maxNameLength);
     if (directory) { entries.push({ name, method, flags, crc, compressedSize, size: 0, localOffset, directory }); continue; }
     if (flags & 0x1) throw new Error('This .zip is password-protected. Zip it again without a password.');
     if (method !== 0 && method !== 8) throw new Error(`This .zip uses compression SeedHost can’t read${method === 9 ? ' (Deflate64)' : ''}. Zip it again with 7-Zip.`);
@@ -164,15 +167,17 @@ async function listEntries(handle: FileHandle, size: number, limits: ZipLimits):
  */
 export async function extractZip(archive: string, target: string, options: ExtractOptions = {}): Promise<{ files: number; bytes: number }> {
   const limits: ZipLimits = { ...DEFAULT_ZIP_LIMITS, ...options.limits };
-  const info = await lstat(archive);
+  const info = await lstat(archive, { bigint: true });
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Choose an ordinary .zip file, not a link or a folder.');
-  const folder = await lstat(target);
+  target = path.resolve(target);
+  const folder = await lstat(target, { bigint: true });
+  const journal = unpackJournal(target, folder);
   if (!folder.isDirectory() || folder.isSymbolicLink() || (await readdir(target)).length) throw new Error('The unpack folder must be a new, empty folder');
   const handle = await open(archive, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    const opened = await handle.stat();
-    if (opened.size !== info.size || opened.ino !== info.ino) throw new Error('The .zip changed while it was being opened. Try again.');
-    const entries = await listEntries(handle, opened.size, limits);
+    const opened = await handle.stat({ bigint: true });
+    if (revision(opened) !== revision(info)) throw new Error('The .zip changed while it was being opened. Try again.');
+    const entries = await listEntries(handle, Number(opened.size), limits);
     const files = entries.filter(entry => !entry.directory);
     const totalBytes = files.reduce((sum, entry) => sum + entry.size, 0);
     const totalCompressed = files.reduce((sum, entry) => sum + entry.compressedSize, 0);
@@ -198,55 +203,189 @@ export async function extractZip(archive: string, target: string, options: Extra
         const destination = path.join(target, ...entry.name.split('/'));
         const relative = path.relative(target, destination);
         if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw UNSAFE(entry.name);
-        if (entry.directory) { await mkdir(destination, { recursive: true }); continue; }
-        await mkdir(path.dirname(destination), { recursive: true });
-        await extractEntry(handle, opened.size, entry, destination, bytes => { progress.doneBytes += bytes; reportProgress(false); });
+        await journal.check(entry.directory ? destination : path.dirname(destination), true);
+        if (entry.directory) continue;
+        await extractEntry(handle, Number(opened.size), entry, destination, journal, bytes => { progress.doneBytes += bytes; reportProgress(false); });
         progress.doneFiles++;
         reportProgress(false);
       }
       reportProgress(true);
+      await journal.check(target);
+      await journal.verify(files);
+      const latest = await lstat(archive, { bigint: true }).catch(() => null);
+      if (!latest?.isFile() || revision(latest) !== revision(opened)) throw new Error('The .zip changed during unpacking. Choose the server .zip again.');
     } catch (error) {
-      for (const name of await readdir(target).catch(() => [] as string[])) await rm(path.join(target, name), { recursive: true, force: true }).catch(() => undefined);
+      await journal.rollback();
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOSPC' || code === 'EDQUOT') {
+        throw new Error('Not enough space to unpack this backup or server. Free some space and try again.', { cause: error });
+      }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EBUSY' || code === 'EROFS') {
+        throw new Error('Could not unpack the files. Check write permission and close any app using them, then try again.', { cause: error });
+      }
       throw error;
     }
     return { files: files.length, bytes: totalBytes };
   } finally { await handle.close(); }
 }
 
-async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entry, destination: string, onBytes: (bytes: number) => void): Promise<void> {
+// Roll back only files this extraction created. The containing folder may be a Cloud restore
+// destination: another writer can arrive after the empty-folder check, even during cancellation.
+const identity = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+const revision = (info: BigIntStats) => `${identity(info)}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+function unpackJournal(root: string, folder: BigIntStats) {
+  const digests = new Map<string, string>();
+  const key = (dir: string) => process.platform === 'win32' ? dir.toLowerCase() : dir;
+  const directories = new Map([[key(root), { dir: root, id: identity(folder) }]]), files = new Map<string, string>();
+  const changed = () => new Error('The unpack folder changed. Choose a new, empty folder and try again.');
+  async function check(dir: string, create = false): Promise<void> {
+    if (dir !== root) await check(path.dirname(dir), create);
+    const expected = directories.get(key(dir))?.id;
+    if (!expected && create) await mkdir(dir);
+    const info = await lstat(dir, { bigint: true }).catch(error => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw changed();
+      throw error;
+    });
+    if (!info.isDirectory() || (expected ? expected !== identity(info) : !create)) throw changed();
+    if (!expected) directories.set(key(dir), { dir, id: identity(info) });
+  }
+  return {
+    check,
+    async record(file: string, opened: string, digest: string) {
+      digests.set(file, digest);
+      const info = await lstat(file, { bigint: true });
+      if (!info.isFile() || identity(info) !== opened) throw changed();
+      files.set(file, revision(info));
+    },
+    // Validate the files we are about to hand to the importer, not only the bytes
+    // supplied to the writer. A later file or progress callback may race an earlier one.
+    async verify(entries: Entry[]) {
+      let next = 0;
+      const worker = async () => {
+        while (next < entries.length) {
+          const entry = entries[next++]!;
+          const name = path.join(root, ...entry.name.split('/'));
+          await check(path.dirname(name));
+          const stamp = files.get(name);
+          const input = await open(name, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(error => {
+            if (error.code === 'ENOENT') throw changed();
+            throw error;
+          });
+          try {
+            const saved = await input.stat({ bigint: true });
+            if (!saved.isFile() || saved.size !== BigInt(entry.size) || revision(saved) !== stamp) throw changed();
+            let crc = 0;
+            for (let at = 0; at < entry.size; at += 1024 * 1024) {
+              crc = crc32(await readAt(input, at, Math.min(1024 * 1024, entry.size - at)), crc);
+            }
+            if ((crc >>> 0) !== entry.crc || revision(await lstat(name, { bigint: true })) !== stamp) {
+              throw new Error('Could not verify the unpacked files. Check the drive and try again.');
+            }
+          } finally { await input.close(); }
+        }
+      };
+      const running = Array.from({ length: Math.min(6, entries.length) }, worker);
+      try { await Promise.all(running); }
+      catch (error) { next = entries.length; await Promise.allSettled(running); throw error; }
+      // Earlier entries might change while later entries are read back. Check the exact
+      // directory membership and final revisions without reading all the bytes twice.
+      let children = 0;
+      for (const { dir, id } of directories.values()) {
+        const info = await lstat(dir, { bigint: true }).catch(() => null);
+        if (!info?.isDirectory() || identity(info) !== id) throw changed();
+        children += (await readdir(dir)).length;
+      }
+      if (children !== directories.size - 1 + files.size) throw changed();
+      for (const [file, stamp] of files) {
+        const current = await lstat(file, { bigint: true }).catch(() => null);
+        if (!current?.isFile() || stamp !== revision(current)) throw changed();
+      }
+    },
+    async rollback() {
+      for (const [file, stamp] of files) {
+        try {
+          await check(path.dirname(file));
+          const current = await lstat(file, { bigint: true });
+          if (!current.isFile() || stamp !== revision(current)) continue;
+          // Two writes can share a timestamp. Compare against the bytes we sent, never a later snapshot.
+          const input = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+          try {
+            if (revision(await input.stat({ bigint: true })) !== stamp) continue;
+            const hash = createHash('sha256');
+            for (let at = 0; at < Number(current.size); at += 1048576) {
+              hash.update(await readAt(input, at, Math.min(1048576, Number(current.size) - at)));
+            }
+            if (hash.digest('hex') !== digests.get(file)) continue;
+          } finally { await input.close(); }
+          await check(path.dirname(file));
+          if (revision(await lstat(file, { bigint: true })) === stamp) await rm(file);
+        } catch { /* retain an uncertain or busy file */ }
+      }
+      for (const { dir } of [...directories.values()].reverse()) {
+        if (dir === root) continue;
+        try { await check(dir); await rmdir(dir); } catch { /* never recursively remove competing files */ }
+      }
+    },
+  };
+}
+
+async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entry, destination: string, journal: ReturnType<typeof unpackJournal>, onBytes: (bytes: number) => void): Promise<void> {
   const header = await readAt(handle, entry.localOffset, 30);
   if (header.readUInt32LE(0) !== 0x04034b50) throw DAMAGED(`${entry.name} has no file header`);
   const start = entry.localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
   if (start + entry.compressedSize > archiveSize) throw DAMAGED(`${entry.name} is cut short`);
   if (entry.method === 0 && entry.compressedSize !== entry.size) throw DAMAGED(`${entry.name} has an inconsistent size`);
   let written = 0, crc = 0;
+  const sent = createHash('sha256');
   // Counts and checks every byte as it streams: an entry that inflates past its recorded size stops at once.
-  async function* verify(source: AsyncIterable<Buffer>) {
+  async function verify(source: AsyncIterable<Buffer>) {
     for await (const chunk of source) {
       written += chunk.length;
       if (written > entry.size) throw DAMAGED(`${entry.name} is bigger than its recorded size`);
       crc = crc32(chunk, crc);
       onBytes(chunk.length);
-      yield chunk;
+      for (let offset = 0; offset < chunk.length;) {
+        const { bytesWritten } = await out.write(chunk, offset, chunk.length - offset);
+        if (!bytesWritten) throw new Error('Could not write the unpacked file');
+        sent.update(chunk.subarray(offset, offset + bytesWritten));
+        offset += bytesWritten;
+      }
     }
   }
-  const out = createWriteStream(destination, { flags: 'wx', mode: 0o644 });
+  // A FileHandle read stream retains its close listener until the archive closes, even after
+  // that entry finishes. Read only this entry's range, on the same verified descriptor.
+  async function* compressedBytes() {
+    const chunkSize = 1024 * 1024;
+    for (let offset = 0; offset < entry.compressedSize; offset += chunkSize) {
+      yield await readAt(handle, start + offset, Math.min(chunkSize, entry.compressedSize - offset));
+    }
+  }
+  const out = await open(destination, 'wx', 0o644);
+  let opened: string | undefined;
   try {
-    const raw = entry.compressedSize
-      ? handle.createReadStream({ start, end: start + entry.compressedSize - 1, autoClose: false, highWaterMark: 1024 * 1024 })
-      : Readable.from([] as Buffer[]);
+    opened = identity(await out.stat({ bigint: true }));
+    const raw = compressedBytes();
     if (entry.method === 8) {
-      await pipeline(raw, createInflateRaw(), verify, out).catch(error => {
-        throw /recorded size|damaged/i.test(String((error as Error)?.message)) ? error : DAMAGED(`${entry.name} could not be decompressed`);
+      await pipeline(raw, createInflateRaw(), verify).catch(error => {
+        // A disk or permission error from the destination stream is not a corrupt ZIP.
+        if (!['Z_DATA_ERROR', 'Z_BUF_ERROR', 'Z_NEED_DICT'].includes((error as NodeJS.ErrnoException)?.code ?? '')) throw error;
+        throw DAMAGED(`${entry.name} could not be decompressed`);
       });
-    } else await pipeline(raw, verify, out);
+    } else await verify(raw);
     if (written !== entry.size) throw DAMAGED(`${entry.name} has the wrong size`);
     if ((crc >>> 0) !== entry.crc) throw DAMAGED(`${entry.name} failed its checksum`);
   } catch (error) {
-    out.destroy();
-    await rm(destination, { force: true }).catch(() => undefined);
+    await out.close().catch(() => undefined);
+    if (opened) await journal.record(destination, opened, sent.digest('hex')).catch(() => undefined);
     throw error;
   }
+  const digest = sent.digest('hex');
+  try { await out.close(); }
+  catch (error) {
+    await journal.record(destination, opened, digest).catch(() => undefined);
+    throw error;
+  }
+  await journal.record(destination, opened, digest);
 }
 
 // ------------------------------------------------------------------------------------------- finding the server
@@ -254,21 +393,30 @@ async function extractEntry(handle: FileHandle, archiveSize: number, entry: Entr
 const JUNK = (name: string) => name === '__MACOSX' || name === '.DS_Store' || name === 'Thumbs.db' || name === 'desktop.ini';
 const SERVER_JAR = /^(?:server|minecraft_server[._].+|(?:paper|purpur|spigot|craftbukkit|folia|pufferfish|leaves)(?:-.+)?|fabric-server-launch(?:er)?|fabric-server-mc\..+|quilt-server-launch(?:er)?|forge-.+|neoforge-.+)\.jar$/i;
 
-async function entriesOf(dir: string) {
-  return (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter(entry => !JUNK(entry.name));
+class FolderReadError extends Error {}
+
+async function entriesOf(dir: string, required = false) {
+  // A missing optional cache is normal. A partial view of the selection is not:
+  // silently skipping an unreadable server can make its sibling look like the only one.
+  try { return (await readdir(dir, { withFileTypes: true })).filter(entry => !JUNK(entry.name)); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!required && (code === 'ENOENT' || code === 'ENOTDIR')) return [];
+    throw new FolderReadError(`Couldn’t read ${path.basename(dir)}. Check the server folder and try again.`, { cause: error });
+  }
 }
 async function isFile(file: string) { return (await lstat(file).catch(() => null))?.isFile() === true; }
 async function isDir(dir: string) { const s = await lstat(dir).catch(() => null); return Boolean(s?.isDirectory() && !s.isSymbolicLink()); }
 
 async function looksLikeServer(dir: string): Promise<boolean> {
-  const entries = await entriesOf(dir);
+  const entries = await entriesOf(dir, true);
   if (entries.some(e => e.isFile() && (/^(?:server\.properties|eula\.txt|user_jvm_args\.txt)$/i.test(e.name) || SERVER_JAR.test(e.name)))) return true;
   return await isDir(path.join(dir, 'libraries', 'net', 'minecraftforge')) || await isDir(path.join(dir, 'libraries', 'net', 'neoforged'));
 }
 
 async function serverFoldersIn(dir: string): Promise<string[]> {
   const found: string[] = [];
-  for (const entry of await entriesOf(dir)) if (entry.isDirectory() && await looksLikeServer(path.join(dir, entry.name))) found.push(entry.name);
+  for (const entry of await entriesOf(dir, true)) if (entry.isDirectory() && await looksLikeServer(path.join(dir, entry.name))) found.push(entry.name);
   return found;
 }
 
@@ -277,7 +425,7 @@ export async function findServerRoot(dir: string): Promise<string> {
   let current = dir;
   for (let depth = 0; depth < 4; depth++) {
     if (await looksLikeServer(current)) return current;
-    const entries = await entriesOf(current);
+    const entries = await entriesOf(current, true);
     const servers = await serverFoldersIn(current);
     if (servers.length === 1) return path.join(current, servers[0]!);
     if (entries.length !== 1 || !entries[0]!.isDirectory()) return current;
@@ -346,32 +494,47 @@ async function newestVersionFolder(dir: string): Promise<string | null> {
   const names = (await entriesOf(dir)).filter(e => e.isDirectory()).map(e => e.name);
   return names.sort(byVersion).at(-1) ?? null;
 }
-/** The jar the folder's own start script runs, when its scripts agree on one that is there. */
-async function scriptedJar(root: string, fileNames: string[], jars: string[]): Promise<string | null> {
+/** The local launch target, when the folder's start scripts agree. Never execute a script. */
+async function scriptedLaunch(root: string, fileNames: string[], jars: string[]) {
   const runnable = jars.filter(name => !/installer|-shim\.jar$/i.test(name)).sort((a, b) => b.length - a.length);
-  const launched = new Set<string>(), mentioned = new Set<string>();
+  const launched = new Set<string>(), installers = new Set<string>();
   for (const script of fileNames.filter(name => /\.(?:bat|cmd|sh|ps1|command)$/i.test(name)).slice(0, 20)) {
     const file = path.join(root, script);
     if (((await lstat(file).catch(() => null))?.size ?? Infinity) > 64 * 1024) continue;
+    // A backup, copy or echo command mentioning an old jar is not a launch instruction.
+    // Resolve simple, local variable assignments only; never execute a script.
+    const variables = new Map<string, string>();
     for (const raw of (await readFile(file, 'utf8').catch(() => '')).split(/\r?\n/)) {
       const line = raw.trim().toLowerCase();
-      if (/^(?:@?rem\b|::|#)/.test(line)) continue;
-      const jar = runnable.find(name => new RegExp(`(?:^|[\\s"'=/\\\\])${name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[\\s"'])`).test(line));
-      if (jar) (/(?:^|\s)-jar\s/.test(line) ? launched : mentioned).add(jar);
+      if (/^(?:@?(?:rem|echo)\b|::|#)/.test(line)) continue;
+      const assignment = /^(?:@?set\s+|export\s+)?["']?\$?([a-z_]\w*)\s*=\s*["']?([^"']+?)["']{0,2}$/.exec(line);
+      if (assignment) { variables.set(assignment[1]!, assignment[2]!); continue; }
+      const arg = /(?:^|\s)-jar\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(line);
+      if (!arg) {
+        // A Forge launcher names its build via @libraries/.../{win,unix}_args.txt, not -jar.
+        const command = line.replaceAll('\\', '/');
+        if (!/(?:^|[\s/@"'])java(?:\.exe)?["']?\s/.test(command)) continue;
+        const installer = /\s["']?@["']?(?:\.\/)?(libraries\/net\/(?:minecraftforge\/forge|neoforged\/(?:neoforge|forge))\/\d[\w.+-]*)\/(?:win|unix)_args\.txt["']?(?=\s|$)/.exec(command);
+        if (installer) installers.add(installer[1]!);
+        continue;
+      }
+      const target = (arg[1] ?? arg[2] ?? arg[3]!).replace(/%([a-z_]\w*)%|\$\{([a-z_]\w*)\}|\$([a-z_]\w*)/g,
+        (token, batch, braced, shell) => variables.get(batch ?? braced ?? shell) ?? token).replace(/^\.[\\/]/, '');
+      const jar = runnable.find(name => name.toLowerCase() === target);
+      if (jar) launched.add(jar);
     }
   }
-  const named = launched.size ? launched : mentioned;
-  return named.size === 1 ? [...named][0]! : null;
+  return { scripted: launched.size === 1 ? [...launched][0]! : null, installer: installers.size === 1 ? [...installers][0]! : null };
 }
 /** The server jars of a folder, the one it runs first: what its start script names, otherwise the newest version. */
-async function jarsInOrder(root: string, fileNames: string[]): Promise<{ jars: string[]; scripted: string | null }> {
+async function jarsInOrder(root: string, fileNames: string[]) {
   const found = fileNames.filter(name => /\.jar$/i.test(name));
-  if (found.length < 2) return { jars: found, scripted: null };
-  const scripted = await scriptedJar(root, fileNames, found);
+  if (!found.length && !await isDir(path.join(root, 'libraries'))) return { jars: found, scripted: null, installer: null };
+  const { scripted, installer } = await scriptedLaunch(root, fileNames, found);
   const versions = new Map<string, string>();
   for (const name of found.slice(0, 40)) versions.set(name, versionInName(name) ?? await jarVersion(path.join(root, name)) ?? '');
   const jars = found.sort((a, b) => byVersion(versions.get(b) ?? '', versions.get(a) ?? '') || byVersion(b, a));
-  return { jars: scripted ? [scripted, ...jars.filter(name => name !== scripted)] : jars, scripted };
+  return { jars: scripted ? [scripted, ...jars.filter(name => name !== scripted)] : jars, scripted, installer };
 }
 /** NeoForge 20.4.x / 21.1.x run Minecraft 1.20.4 / 1.21.1; year-based releases (26.1.x.y) map to 26.1.x. */
 function neoforgeGame(version: string): string | null {
@@ -382,12 +545,69 @@ function neoforgeGame(version: string): string | null {
   return minor === 0 ? `1.${major}` : `1.${major}.${minor}`;
 }
 
+// A mod such as paper-planes.jar or a launcher client's version.jar is not a server,
+// even if the filename or the embedded Minecraft version looks like one.
+async function rejectAddOn(file: string) {
+  const entries = await withFileSource(file, centralDirectory).catch(() => null);
+  if (!entries || entries.has('net/minecraft/bundler/Main.class') || entries.has('META-INF/versions.list')) return;
+  if (entries.has('net/minecraft/client/main/Main.class')) throw new Error('This is a Minecraft client, not a dedicated server. Choose the whole server folder.');
+  if (['fabric.mod.json', 'quilt.mod.json', 'META-INF/mods.toml', 'META-INF/neoforge.mods.toml', 'plugin.yml', 'paper-plugin.yml'].some(name => entries.has(name))) {
+    throw new Error(`${path.basename(file)} is a mod or plugin. Add it on the Mods tab, or choose a complete server folder.`);
+  }
+}
+
+// Check each component before following a launcher-supplied relative path, not only the leaf.
+async function requireLaunchFile(root: string, file: string): Promise<string> {
+  const parts = file.replaceAll('\\', '/').replace(/^\.\//, '').split('/');
+  let current = root;
+  for (const [index, part] of parts.entries()) {
+    if (!part || /[<>:"|?*\x00-\x1f]|[. ]$/.test(part) || DEVICE.test(part)) throw new Error('The launcher needs a file inside the server folder.');
+    current = path.join(current, part);
+    const info = await lstat(current).catch(() => null);
+    if (index < parts.length - 1 ? !info?.isDirectory() : !info?.isFile() || !info.size) {
+      throw new Error(`The server launcher is incomplete. ${part} is missing or empty. Choose a complete server folder.`);
+    }
+  }
+  return current;
+}
+
+/** Use the same split launcher's game file for import and Java cache checks. */
+export async function configuredLauncherGame(root: string, loader: 'fabric' | 'quilt') {
+  const file = path.join(root, `${loader}-server-launcher.properties`);
+  const info = await lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return null; });
+  if (!info) return null;
+  if (!info.isFile() || info.size > 64 * 1024) throw new Error('Check the server launcher properties file.');
+  const configured = readPropertyValues(await readFile(file, 'utf8'), ['serverJar']).serverJar;
+  return { target: await requireLaunchFile(root, configured ?? 'server.jar'), changedAt: info.ctimeNs };
+}
+
 /** What server `root` holds, or a plain-English error saying what is missing. Read-only. `from` words the error. */
 export async function detectServer(root: string, from: 'zip' | 'folder' = 'zip'): Promise<DetectedServer> {
+  const detected = await detectLaunch(root, from);
+  if (detected.args[0] !== '-jar') {
+    await requireLaunchFile(root, detected.args[0]!.slice(1));
+    return detected;
+  }
+  const jar = detected.args[1]!;
+  await rejectAddOn(path.join(root, jar));
+  // Split Fabric and Quilt launchers use the configured serverJar, not the newest old cache.
+  if (!/^(fabric|quilt)-server-launch(?:er)?\.jar$/i.test(jar)) return detected;
+  const game = await configuredLauncherGame(root, detected.loader === 'fabric' ? 'fabric' : 'quilt');
+  const libs = detected.loader === 'fabric' ? (await fabricLaunchLibraries(root, jar))?.files : null;
+  if (!game && !libs) return detected;
+  for (const lib of libs ?? []) await requireLaunchFile(root, lib);
+  const target = game?.target ?? await requireLaunchFile(root, 'server.jar');
+  if (target.toLowerCase() === path.join(root, jar).toLowerCase() || !/\.jar$/i.test(target)) throw new Error('Check serverJar in the server launcher properties.');
+  await rejectAddOn(target);
+  const version = await jarVersion(target) ?? versionInName(path.basename(target));
+  return { ...detected, gameVersion: version ?? (path.basename(target).toLowerCase() === 'server.jar' ? detected.gameVersion : null) };
+}
+
+async function detectLaunch(root: string, from: 'zip' | 'folder'): Promise<DetectedServer> {
   const entries = await entriesOf(root);
   const fileNames = entries.filter(e => e.isFile()).map(e => e.name);
   const has = (name: string) => fileNames.some(f => f.toLowerCase() === name.toLowerCase());
-  const { jars, scripted } = await jarsInOrder(root, fileNames);
+  const { jars, scripted, installer } = await jarsInOrder(root, fileNames);
   const argsFile = process.platform === 'win32' ? 'win_args.txt' : 'unix_args.txt';
   const mods = await countJars(path.join(root, 'mods')), plugins = await countJars(path.join(root, 'plugins'));
   const vanillaJar = jars.find(name => /^server\.jar$/i.test(name)) ?? jars.find(name => /^minecraft_server[._].+\.jar$/i.test(name));
@@ -404,11 +624,22 @@ export async function detectServer(root: string, from: 'zip' | 'folder' = 'zip')
   };
 
   // Forge / NeoForge 1.17+: the installer's argument files under libraries/.
-  for (const [loader, base, game] of [
+  // A specific startup JAR wins over remnants of a previous installation.
+  const builds = [
     ['neoforge', path.join(root, 'libraries', 'net', 'neoforged', 'neoforge'), neoforgeGame],
     ['neoforge', path.join(root, 'libraries', 'net', 'neoforged', 'forge'), (v: string) => v.split('-')[0] ?? null],
     ['forge', path.join(root, 'libraries', 'net', 'minecraftforge', 'forge'), (v: string) => v.split('-')[0] ?? null],
-  ] as const) {
+  ] as const;
+  // Only match actual installed directories. The script never supplies a filesystem path or platform flags.
+  if (!scripted && installer) for (const [loader, base, game] of builds) {
+    const relative = path.relative(root, base).split(path.sep).join('/');
+    if (!installer.startsWith(`${relative}/`)) continue;
+    const version = (await entriesOf(base)).find(e => e.isDirectory() && `${relative}/${e.name.toLowerCase()}` === installer)?.name;
+    if (version && await isFile(path.join(base, version, argsFile))) {
+      return { loader, gameVersion: game(version), args: [`@${relative}/${version}/${argsFile}`, 'nogui'], mods };
+    }
+  }
+  if (!scripted) for (const [loader, base, game] of builds) {
     const version = await newestVersionFolder(base);
     if (version && await isFile(path.join(base, version, argsFile))) {
       const relative = path.relative(root, path.join(base, version, argsFile)).split(path.sep).join('/');
@@ -422,7 +653,7 @@ export async function detectServer(root: string, from: 'zip' | 'folder' = 'zip')
   if (legacyForge) return { loader: 'forge', gameVersion: versionInName(legacyForge) ?? await vanillaVersion(), args: ['-jar', legacyForge, 'nogui'], mods };
 
   const fabricSingle = pick(name => /^fabric-server-mc\..+\.jar$/i.test(name));
-  if (fabricSingle) return { loader: 'fabric', gameVersion: /^fabric-server-mc\.([^-]+)-/i.exec(fabricSingle)?.[1] ?? await vanillaVersion(), args: ['-jar', fabricSingle, 'nogui'], mods };
+  if (fabricSingle) return { loader: 'fabric', gameVersion: /^fabric-server-mc\.(.+?)-loader\./i.exec(fabricSingle)?.[1] ?? await vanillaVersion(), args: ['-jar', fabricSingle, 'nogui'], mods };
   const fabric = pick(name => /^fabric-server-launch(?:er)?\.jar$/i.test(name));
   if (fabric) return { loader: 'fabric', gameVersion: await vanillaVersion(), args: ['-jar', fabric, 'nogui'], mods };
   const quilt = pick(name => /^quilt-server-launch(?:er)?\.jar$/i.test(name));
@@ -462,8 +693,8 @@ export type ResolvedImportTarget =
 
 /**
  * Turn one picked or dropped path into a `.zip` import or a server folder import.
- * If the user picked any file inside a server folder (e.g. `server.properties`, a `.jar`, or a file under `mods/` or
- * `world/`), walk up to five parent folders to locate the actual server root folder.
+ * If the user picked any file inside a server folder, walk up to five parent folders.
+ * Allow deep dimension or datapack paths to reach the parent of their actual world.
  */
 export async function resolveImportTarget(pickedPath: string): Promise<ResolvedImportTarget> {
   const info = await lstat(pickedPath).catch(() => null);
@@ -480,14 +711,43 @@ export async function resolveImportTarget(pickedPath: string): Promise<ResolvedI
   let cursor = path.dirname(pickedPath);
   const startDir = cursor;
   let markerFallback: string | null = null;
-  for (let depth = 0; depth <= 5; depth++) {
-    const ok = await detectServer(cursor, 'folder').then(() => true, () => false);
-    if (ok) return { kind: 'folder', path: cursor, filename: path.basename(cursor) };
-    if (!markerFallback) {
-      const names = (await entriesOf(cursor)).filter(e => e.isFile()).map(e => e.name.toLowerCase());
-      if (names.includes('server.properties') || names.includes('eula.txt')) markerFallback = cursor;
-    }
+  let depthLimit = 5;
+  // Nested namespace paths under a world can be longer than the normal picker walk.
+  // Only expand it when the expected world marker exists, never for arbitrary trees.
+  const parents = cursor.split(path.sep).reverse();
+  const subtree = parents.findIndex(name => /^(dimensions|datapacks)$/i.test(name));
+  if (subtree >= 4 && subtree <= 10 && await isFile(path.resolve(cursor, '../'.repeat(subtree + 1), 'level.dat'))) {
+    depthLimit = subtree + 2;
+  }
+  for (let depth = 0; depth <= depthLimit; depth++) {
+    const names = (await entriesOf(cursor, true)).filter(e => e.isFile()).map(e => e.name.toLowerCase());
+    // A server's settings mark its boundary even if its launcher is missing. Don't import a different parent.
+    if (names.includes('server.properties')) return { kind: 'folder', path: cursor, filename: path.basename(cursor) };
+    if (names.includes('eula.txt')) markerFallback ??= cursor;
     const parent = path.dirname(cursor);
+    const detected = await detectServer(cursor, 'folder').catch(error => {
+      if (error instanceof FolderReadError) throw error;
+      return null;
+    });
+    if (detected) {
+      // A bundled Minecraft jar can look runnable on its own but has none of the world's saves or settings.
+      const leaf = path.basename(cursor).toLowerCase(), container = path.basename(parent).toLowerCase();
+      const maven = GAME_VERSION.test(leaf) && container === 'server'
+        && /(?:^|\/)libraries\/net\/minecraft\/server$/i.test(parent.split(path.sep).join('/'));
+      let owner = leaf === 'cache' && names.some(name => /^mojang_.+\.jar$/.test(name)) ? parent
+        : maven ? path.resolve(cursor, '../../../../..')
+        : (container === 'versions' && GAME_VERSION.test(leaf)) || (container === '.fabric' && leaf === 'server') ? path.dirname(parent) : null;
+      if (!owner && depth === 0 && !markerFallback && /\.jar$/i.test(pickedPath)) {
+        for (const loader of ['fabric', 'quilt'] as const) {
+          const game = await configuredLauncherGame(parent, loader).catch(() => null);
+          if (!game || path.relative(game.target, pickedPath)) continue;
+          const active = await detectServer(parent, 'folder').catch(() => null);
+          if (active?.loader === loader && /-server-launch(?:er)?\.jar$/i.test(active.args[1] ?? '')) owner = parent;
+        }
+      }
+      const chosen = owner && await looksLikeServer(owner) ? owner : cursor;
+      return { kind: 'folder', path: chosen, filename: path.basename(chosen) };
+    }
     if (!parent || parent === cursor) break;
     cursor = parent;
   }

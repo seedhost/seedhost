@@ -93,6 +93,7 @@ export class RustWebRconClient extends EventEmitter {
 
   private ws: RustRconSocketLike | null = null;
   private connected = false;
+  private cancelHandshake?: () => void;
   private nextId = 100;
   private readonly pending = new Map<number, PendingCommand>();
 
@@ -123,7 +124,8 @@ export class RustWebRconClient extends EventEmitter {
   async connect(): Promise<void> {
     if (this.isConnected) return;
     this.close();
-    const url = `ws://${this.host}:${this.port}/${encodeURIComponent(this.password)}`;
+    const host = this.host === '::1' ? '[::1]' : this.host;
+    const url = `ws://${host}:${this.port}/${encodeURIComponent(this.password)}`;
     const ws = this.socketFactory(url);
     this.ws = ws;
 
@@ -165,9 +167,16 @@ export class RustWebRconClient extends EventEmitter {
         reject(new Error('Rust WebRCON closed before completing handshake (check RCON password)'));
       };
       const cleanupInit = () => {
+        this.cancelHandshake = undefined;
         ws.removeEventListener('open', onOpen);
         ws.removeEventListener('error', onError);
         ws.removeEventListener('close', onClose);
+      };
+      this.cancelHandshake = () => {
+        settled = true;
+        clearTimeout(timer);
+        cleanupInit();
+        reject(new Error('Rust WebRCON client closed'));
       };
       ws.addEventListener('open', onOpen);
       ws.addEventListener('error', onError);
@@ -177,6 +186,7 @@ export class RustWebRconClient extends EventEmitter {
 
   private attachLiveHandlers(ws: RustRconSocketLike): void {
     ws.addEventListener('message', (ev: any) => {
+      if (this.ws !== ws) return;
       const raw = typeof ev?.data === 'string' ? ev.data : String(ev?.data ?? '');
       let packet: RustRconPacket;
       try {
@@ -185,13 +195,16 @@ export class RustWebRconClient extends EventEmitter {
         if (raw.trim()) this.emit('log', { type: 'Generic', message: raw });
         return;
       }
+      if (!packet || typeof packet.Message !== 'string') return;
       const id = typeof packet.Identifier === 'number' ? packet.Identifier : 0;
-      const msg = typeof packet.Message === 'string' ? packet.Message : '';
+      const msg = packet.Message;
       if (id > 0 && this.pending.has(id)) {
         const entry = this.pending.get(id)!;
         this.pending.delete(id);
         clearTimeout(entry.timer);
-        entry.resolve(msg);
+        if (/^(error|exception)$/i.test(packet.Type ?? '')) {
+          entry.reject(new Error('Rust reported a command error. Check the server console.'));
+        } else entry.resolve(msg);
         return;
       }
       if (msg) {
@@ -200,15 +213,15 @@ export class RustWebRconClient extends EventEmitter {
     });
 
     ws.addEventListener('close', () => {
-      if (this.ws === ws) {
-        this.ws = null;
-        this.connected = false;
-      }
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.connected = false;
       this.rejectAllPending(new Error('Rust WebRCON connection closed'));
       this.emit('disconnected');
     });
 
     ws.addEventListener('error', (ev: any) => {
+      if (this.ws !== ws) return;
       this.emit('error', new Error(ev?.message || 'Rust WebRCON socket error'));
     });
   }
@@ -222,6 +235,7 @@ export class RustWebRconClient extends EventEmitter {
   }
 
   close(): void {
+    this.cancelHandshake?.();
     this.connected = false;
     const ws = this.ws;
     this.ws = null;
@@ -231,7 +245,11 @@ export class RustWebRconClient extends EventEmitter {
     this.rejectAllPending(new Error('Rust WebRCON client closed'));
   }
 
-  async command(cmd: string, timeoutMs = this.commandTimeoutMs): Promise<string> {
+  command(cmd: string, timeoutMs = this.commandTimeoutMs): Promise<string> {
+    return this.request(cmd, timeoutMs);
+  }
+
+  private async request(cmd: string, timeoutMs: number, sent?: () => void): Promise<string> {
     const clean = sanitizeSingleLine(cmd, 1024);
     if (!this.isConnected || !this.ws) {
       throw new Error('Rust WebRCON is not connected');
@@ -250,6 +268,7 @@ export class RustWebRconClient extends EventEmitter {
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.ws!.send(JSON.stringify({ Identifier: id, Message: clean, Name: 'SeedHost' }));
+        sent?.();
       } catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);
@@ -276,8 +295,9 @@ export class RustWebRconClient extends EventEmitter {
   async quit(): Promise<boolean> {
     try { await this.command('server.save', 10_000); } catch { /* proceed to quit even if save reply races */ }
     if (!this.isConnected) return false;
-    try { await this.command('quit', 4_000); } catch { /* socket closes during quit */ }
-    return true;
+    let sent = false;
+    try { await this.request('quit', 4_000, () => { sent = true; }); } catch { /* socket closes during quit */ }
+    return sent;
   }
 
   async say(message: string): Promise<string> {
@@ -303,11 +323,18 @@ export class RustWebRconClient extends EventEmitter {
     return this.command(`unban ${id}`);
   }
 
+  private async saveRoles(): Promise<void> {
+    try { await this.command('server.writecfg'); }
+    catch (cause) {
+      throw new Error('The role may have changed, but Rust did not confirm saving it. Check the server before retrying.', { cause });
+    }
+  }
+
   async setOwner(steamId: string, name = 'Admin'): Promise<string> {
     const id = sanitizeSingleLine(steamId, 32);
     if (!STEAM_ID_64.test(id)) throw new Error('Rust ownerid requires a 17-digit SteamID64');
     const out = await this.command(`ownerid ${id} ${quoteRustArg(playerLabel(name, 'Admin'))}`);
-    await this.command('server.writecfg').catch(() => undefined);
+    await this.saveRoles();
     return out;
   }
 
@@ -315,7 +342,7 @@ export class RustWebRconClient extends EventEmitter {
     const id = sanitizeSingleLine(steamId, 32);
     if (!STEAM_ID_64.test(id)) throw new Error('Rust moderatorid requires a 17-digit SteamID64');
     const out = await this.command(`moderatorid ${id} ${quoteRustArg(playerLabel(name, 'Moderator'))}`);
-    await this.command('server.writecfg').catch(() => undefined);
+    await this.saveRoles();
     return out;
   }
 
@@ -323,7 +350,7 @@ export class RustWebRconClient extends EventEmitter {
     const id = sanitizeSingleLine(steamId, 32);
     if (!STEAM_ID_64.test(id)) throw new Error('Rust removeowner requires a 17-digit SteamID64');
     const out = await this.command(`removeowner ${id}`);
-    await this.command('server.writecfg').catch(() => undefined);
+    await this.saveRoles();
     return out;
   }
 
@@ -331,7 +358,7 @@ export class RustWebRconClient extends EventEmitter {
     const id = sanitizeSingleLine(steamId, 32);
     if (!STEAM_ID_64.test(id)) throw new Error('Rust removemoderator requires a 17-digit SteamID64');
     const out = await this.command(`removemoderator ${id}`);
-    await this.command('server.writecfg').catch(() => undefined);
+    await this.saveRoles();
     return out;
   }
 
@@ -347,7 +374,14 @@ export function parseRustPlayerList(raw: string): RustPlayerInfo[] {
   if (!trimmed || trimmed === '[]') return [];
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    // Some WebRCON versions emit unquoted 17-digit IDs, above Number.MAX_SAFE_INTEGER.
+    // Never send a rounded ID to an admin command, even on a runtime without source context.
+    parsed = JSON.parse(trimmed, (key: string, value: unknown, context?: { source?: string }) => {
+      if (key === 'SteamID' && typeof value === 'number' && !Number.isSafeInteger(value)) {
+        return context?.source && STEAM_ID_64.test(context.source) ? context.source : '';
+      }
+      return value;
+    });
   } catch {
     return [];
   }

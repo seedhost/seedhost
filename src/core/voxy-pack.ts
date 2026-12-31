@@ -1,3 +1,4 @@
+import { shaderSettingsFiles } from './server-optimize.js';
 import { seedBuild } from './voxy-sharing.js';
 import path from 'node:path';
 import { mkdir, lstat, readFile, unlink } from 'node:fs/promises';
@@ -159,18 +160,6 @@ const builds: Record<string, Record<string, ModVersionFile & { versionId: string
   }
 };
 
-const preset = `shadowMapResolution=1024
-shadowDistance=80.0
-CLOUDS_CUMULUS_PRIMARY_STEPS_H=20
-CLOUDS_CUMULUS_PRIMARY_STEPS_Z=10
-CLOUDS_CUMULUS_LIGHTING_STEPS=3
-CLOUDS_CUMULUS_AMBIENT_STEPS=1
-VL=false
-BORDER_FOG=false
-OVERWORLD_FOG_INTENSITY=0.50
-BLOOMY_FOG_INTENSITY=0.5
-`;
-
 /** Overlay only on the outgoing game. Never edit the hosted world or the player's launcher settings. */
 export async function voxyPack(pack: ClientPackContents, client: ModrinthClient, root: string, sharing = false) {
   const build = builds[pack.gameVersion];
@@ -204,7 +193,7 @@ export async function voxyPack(pack: ClientPackContents, client: ModrinthClient,
     }
     if (id === 'photon') {
       const shader = `shaderpacks/${file.filename}`;
-      const configs = { 'config/iris.properties': `enableShaders=true\nshaderPack=${file.filename}\n`, [shader + '.txt']: preset,
+      const configs = { ...Object.fromEntries(shaderSettingsFiles(file.filename,'iris').map(({name,text})=>[name,text])),
         'config/voxy-config.json': JSON.stringify({enabled:true,enable_rendering:true,ingest_enabled:true,section_render_distance:8,service_threads:2}) };
       const replace = new Set([shader,...Object.keys(configs)].map(n=>n.toLowerCase()));
       pack.files = pack.files.filter(f => !replace.has(f.name.toLowerCase()));

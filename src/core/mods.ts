@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { copyFile, link, lstat, mkdir, open, readdir, rm, rmdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { jarHash, matchesReceipt, ModWrites, type JarReceipt } from './mod-writes.js';
 import { validateRelativePath } from './paths.js';
 import { writeZip } from './zip.js';
 import type { ModSource } from './mod-index.js';
@@ -15,7 +16,7 @@ export type ModKind = 'server' | 'client';
 export const CLIENT_PACK_DIR = 'seedhost-client-mods';
 /** What else a modpack has only for players (resource and shader packs, game settings), laid out as in their game folder. */
 export const CLIENT_FILES_DIR = 'seedhost-client-files';
-export interface ModEntry { name: string; size: number; source?: ModSource }
+export interface ModEntry { name: string; size: number; source?: ModSource; fileRevision?: string }
 
 export function serverExtensionsDirName(loader?: ModLoader | null): 'mods' | 'plugins' {
   return loader === 'paper' || loader === 'purpur' ? 'plugins' : 'mods';
@@ -51,14 +52,15 @@ export async function ordinaryDirectory(directory: string, create: boolean): Pro
 }
 
 /** `.jar` files in the folder, sorted by name. Other files (configs, disabled jars) are left alone and not listed. */
-export async function listMods(serverDir: string, kind: ModKind, loader?: ModLoader | null): Promise<ModEntry[]> {
+export async function listMods(serverDir: string, kind: ModKind, loader?: ModLoader | null, includeRevision = false): Promise<ModEntry[]> {
   const directory = modsDirectory(serverDir, kind, loader);
   if (!await ordinaryDirectory(directory, false)) return [];
   const mods: ModEntry[] = [];
   for (const name of await readdir(directory)) {
     if (!/\.jar$/i.test(name)) continue;
-    const stat = await lstat(path.join(directory, name));
-    if (stat.isFile()) mods.push({ name, size: stat.size });
+    const stat = await lstat(path.join(directory, name), { bigint: true });
+    if (stat.isFile()) mods.push({ name, size: Number(stat.size),
+      ...(includeRevision ? { fileRevision: [stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs].join(':') } : {}) });
   }
   return mods.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -111,10 +113,12 @@ export async function addModBatch(serverDir: string, items: Array<{ kind: ModKin
     if (existing.has(key)) throw new Error(`${mod.name} is already installed. Remove the old copy first to replace it.`);
     if (batch.has(key)) throw new Error(`${mod.name} was chosen twice`);
     batch.add(key);
-    inspected.push({ source, kind, ...mod });
+    // Catalogue installs verify their own published checksums inside commit.
+    // Manual additions must compare the staged bytes with the file the player chose.
+    inspected.push({ source, kind, ...mod, expectedHash: commit ? undefined : await jarHash(source) });
   }
   const added: string[] = [];
-  const staged: Array<{ temporary: string; destination: string; name: string; identity?: { dev: number; ino: number; size: number; mtimeMs: number } }> = [];
+  const staged: Array<{ temporary: string; destination: string; name: string; identity?: JarReceipt }> = [];
   const published: typeof staged = [];
   const created: string[] = [];
   const metadataBefore = commit ? await modIndexFingerprint(serverDir) : null;
@@ -133,7 +137,10 @@ export async function addModBatch(serverDir: string, items: Array<{ kind: ModKin
       const stagedMod = await inspectSource(temporary, mod.name);
       if (stagedMod.size !== mod.size) throw new Error(`${mod.name} changed during the copy`);
       const handle = await open(temporary, syncOpenFlags('file'));
-      try { await handle.sync(); entry.identity = await handle.stat(); } finally { await handle.close(); }
+      let info;
+      try { await handle.sync(); info = await handle.stat(); } finally { await handle.close(); }
+      entry.identity = { ...info, hash: await jarHash(temporary) };
+      if (mod.expectedHash && entry.identity.hash !== mod.expectedHash) throw new Error(`${mod.name} changed during the copy.`);
     }
     for (const mod of staged) {
       publishUncertain = true;
@@ -144,7 +151,8 @@ export async function addModBatch(serverDir: string, items: Array<{ kind: ModKin
         if (!NO_HARD_LINK_CODES.has(code)) throw error;
         await copyFile(mod.temporary, mod.destination, constants.COPYFILE_EXCL);
         const copied = await open(mod.destination, syncOpenFlags('file'));
-        try { await copied.sync(); mod.identity = await copied.stat(); } finally { await copied.close(); }
+        try { await copied.sync(); mod.identity = { ...await copied.stat(), hash: mod.identity!.hash }; } finally { await copied.close(); }
+        if (!await matchesReceipt(mod.destination, mod.identity)) throw new Error(`${mod.name} failed copy verification. Check Mods before retrying.`);
       }
       published.push(mod);
       publishUncertain = false;
@@ -165,14 +173,14 @@ export async function addModBatch(serverDir: string, items: Array<{ kind: ModKin
       catch (verificationError) { throw new AggregateError([error, verificationError], 'Mod install failed; explicit repair is required'); }
       if (metadataAfter !== metadataBefore) throw error;
     }
-    for (const mod of published) {
-      const stat = await lstat(mod.destination);
-      const owned = mod.identity;
-      if (!owned || !stat.isFile() || stat.isSymbolicLink() || stat.dev !== owned.dev || stat.ino !== owned.ino || stat.size !== owned.size || stat.mtimeMs !== owned.mtimeMs) {
+    const check = async (mod: (typeof published)[number]) => {
+      if (!mod.identity || !await matchesReceipt(mod.destination, mod.identity)) {
         throw new AggregateError([error], 'Mod install rollback ownership is uncertain; explicit repair is required');
       }
-    }
-    for (const mod of published.reverse()) await rm(mod.destination);
+    };
+    // Check the whole batch first, then guard each unlink against intervening edits.
+    if (published.length > 1) for (const mod of published) await check(mod);
+    for (const mod of published.reverse()) { await check(mod); await rm(mod.destination); }
     for (const directory of new Set(published.map((mod) => path.dirname(mod.destination)))) await syncModDirectory(directory);
     complete = true;
     throw error;
@@ -185,13 +193,18 @@ export async function addModBatch(serverDir: string, items: Array<{ kind: ModKin
     await syncModDirectory(serverDir);
     if (complete) await finishModInstall(serverDir, transaction);
   }
+  const writes = ModWrites.current.getStore();
+  if (writes) for (const mod of published) if (mod.identity) writes.jars.set(mod.destination, mod.identity);
   return added;
 }
 
-export async function removeMod(serverDir: string, kind: ModKind, name: string, loader?: ModLoader | null): Promise<void> {
+export async function removeMod(serverDir: string, kind: ModKind, name: string, loader?: ModLoader | null, beforeRemove?: () => Promise<void>): Promise<void> {
   if (!isModKind(kind) || !isModName(name)) throw new Error('Unsafe mod name');
   if (!(await listMods(serverDir, kind, loader)).some((mod) => mod.name === name)) throw new Error(`${name} is not installed`);
-  await rm(path.join(modsDirectory(serverDir, kind, loader), name));
+  if (beforeRemove) await beforeRemove();
+  const file = path.join(modsDirectory(serverDir, kind, loader), name);
+  await rm(file);
+  ModWrites.current.getStore()?.jars.set(file, null);
 }
 
 /** What the pack's README tells players; anything unknown is worded around. */
@@ -203,10 +216,17 @@ const oneLine = (value: string) => value.replace(/[\x00-\x1f\x7f]+/g, ' ').trim(
 export async function clientFiles(serverDir: string): Promise<Array<{ name: string; path: string }>> {
   const root = path.join(serverDir, CLIENT_FILES_DIR), found: Array<{ name: string; path: string }> = [];
   const walk = async (relative: string): Promise<void> => {
-    for (const entry of (await readdir(path.join(root, relative), { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
+    const entries = await readdir(path.join(root, relative), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (!relative && error.code === 'ENOENT') return [];
+      throw new Error('Couldn’t read all client files. Check the folder and try again.', { cause: error });
+    });
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const name = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isDirectory()) await walk(name);
-      else if (entry.isFile() && found.length < 5000) found.push({ name, path: path.join(root, ...name.split('/')) });
+      else if (entry.isFile()) {
+        if (found.length >= 5000) throw new Error('Too many client files. Keep at most 5,000 and try again.');
+        found.push({ name, path: path.join(root, ...name.split('/')) });
+      }
     }
   };
   await walk('');

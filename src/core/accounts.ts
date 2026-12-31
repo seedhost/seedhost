@@ -110,7 +110,7 @@ export class AccountService {
   readonly rendezvous: RelayRendezvous;
   /** When each account last checked in (any signed-in request; open apps poll every 15-60 s). Memory only: presence
    *  is never stored, and a restarted directory simply shows everyone offline until their apps check in again. */
-  private readonly seen = new Map<string, number>();
+  private readonly seen = new Map<string, Map<string, number>>(); // account → session digest → last check-in
   private readonly presenceMs: number;
   constructor(readonly root: string, readonly identity: PeerIdentity, options: AccountServiceOptions = {}) {
     this.presenceMs = Number.isSafeInteger(options.presenceMs) && options.presenceMs! > 0 ? options.presenceMs! : PRESENCE_MS;
@@ -127,12 +127,25 @@ export class AccountService {
     if (!cached) { cached = this.db!.prepare(sql); this.statements.set(sql, cached); }
     return cached;
   }
+  /** Make the decision and the write against the same snapshot, even with a second directory open. */
+  private socialWrite<T>(username: string, token: unknown, fp: string, action: () => T): T {
+    const db = this.db!;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // A second connection could have renamed the account before we acquired the lock.
+      if (this.session(token, fp) !== username) throw new Error('Account changed; sign in again');
+      const result = action();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
   private maybePruneSeen(now: number): void {
     const interval = Math.min(PRUNE_INTERVAL_MS, this.presenceMs);
     if (now - this.lastSeenPruneAt < interval) return;
     this.lastSeenPruneAt = now;
-    for (const [name, at] of this.seen) {
-      if (now - at >= this.presenceMs) this.seen.delete(name);
+    for (const [name, sessions] of this.seen) {
+      for (const [id, at] of sessions) if (now - at >= this.presenceMs) sessions.delete(id);
+      if (!sessions.size) this.seen.delete(name);
     }
   }
   private maybePruneExpired(now: number, force = false): void {
@@ -364,12 +377,17 @@ export class AccountService {
     const row=this.stmt('SELECT color,bio,photo FROM profiles WHERE username=?').get(username);
     return {username,color:(row?.color as string|null)??null,bio:(row?.bio as string)??'',photo:(row?.photo as string|null)??null};
   }
-  private saveProfile(username:string,change:{color?:string|null;bio?:string;photo?:string|null;photoData?:Buffer|null}) {
-    const current=this.stmt('SELECT color,bio,photo,photo_data FROM profiles WHERE username=?').get(username);
-    const next={color:'color' in change?change.color!:(current?.color as string|null)??null,bio:'bio' in change?change.bio!:(current?.bio as string)??'',
-      photo:'photo' in change?change.photo!:(current?.photo as string|null)??null,data:'photoData' in change?change.photoData!:(current?.photo_data as Uint8Array|null)??null};
-    this.stmt('INSERT INTO profiles(username,color,bio,photo,photo_data,updated) VALUES(?,?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET color=excluded.color,bio=excluded.bio,photo=excluded.photo,photo_data=excluded.photo_data,updated=excluded.updated')
-      .run(username,next.color,next.bio,next.photo,next.data,Date.now());
+  private saveProfile(username:string,change:{color:string|null;bio:string}|{photo:string|null;photoData:Buffer|null}) {
+    // Look and photo are independent edits. Never write a stale copy of fields the caller didn't change.
+    if ('photo' in change) {
+      this.stmt(`INSERT INTO profiles(username,photo,photo_data,updated) VALUES(?,?,?,?)
+        ON CONFLICT(username) DO UPDATE SET photo=excluded.photo,photo_data=excluded.photo_data,updated=excluded.updated`)
+        .run(username,change.photo,change.photoData,Date.now());
+    } else {
+      this.stmt(`INSERT INTO profiles(username,color,bio,updated) VALUES(?,?,?,?)
+        ON CONFLICT(username) DO UPDATE SET color=excluded.color,bio=excluded.bio,updated=excluded.updated`)
+        .run(username,change.color,change.bio,Date.now());
+    }
   }
   /** A session for this PC. Up to 8 PCs stay signed in; one more signs out the PC that signed in longest ago (which may be gone for good). */
   private signIn(username:string,fp:string):{username:string;token:string;expiresAt:number} {
@@ -382,12 +400,15 @@ export class AccountService {
   }
   private session(token:unknown,fp:string):string {
     if(typeof token!=='string'||!fingerprintOK(token))throw new Error('Sign in again');
-    const now=Date.now();
-    const row=this.stmt('SELECT username FROM sessions WHERE digest=? AND fingerprint=? AND expires>?').get(digest(token),fp,now);
+    const now=Date.now(),id=digest(token);
+    const row=this.stmt('SELECT username FROM sessions WHERE digest=? AND fingerprint=? AND expires>?').get(id,fp,now);
     if(!row)throw new Error('Sign in again');
-    this.seen.set(row.username as string,now);
+    const username=row.username as string;
+    let sessions=this.seen.get(username);
+    if(!sessions)this.seen.set(username,sessions=new Map());
+    sessions.set(id,now);
     this.maybePruneSeen(now);
-    return row.username as string;
+    return username;
   }
   private async perform(op:string,p:Record<string,unknown>,fp:string,ip:string,photo?:Buffer):Promise<unknown> {
     const db=this.db!;
@@ -414,18 +435,23 @@ export class AccountService {
         return { row: currentRow, salt: currentSalt, hashed: derived };
       });
       if (!this.db) throw new Error('Service is busy; try again shortly');
-      if(op==='login') {
-        if(!row||!timingSafeEqual(hashed,Buffer.from(row.hash as string,'hex')))throw new Error('Username or password is incorrect');
-        const current=this.stmt('SELECT salt,hash FROM accounts WHERE username=?').get(username);
-        if(!current||current.salt!==row.salt||current.hash!==row.hash)throw new Error('Account changed; sign in again');
-      }
-      if(op==='register') {
-        // Recheck after asynchronous hashing: concurrent registrations cannot steal or overwrite a name.
-        if(this.nameTaken(username))throw new Error('That username is taken');
-        this.stmt('INSERT INTO accounts VALUES(?,?,?)').run(username,salt,hashed.toString('hex'));
-        this.stmt('INSERT OR REPLACE INTO account_ids(username,id) VALUES(?,?)').run(username,randomBytes(16).toString('hex'));
-      }
-      return this.signIn(username,fp);
+      if(op==='login'&&(!row||!timingSafeEqual(hashed,Buffer.from(row.hash as string,'hex'))))throw new Error('Username or password is incorrect');
+      // Reserve a name or replace existing sessions only if the new session also commits.
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if(op==='login') {
+          const current=this.stmt('SELECT salt,hash FROM accounts WHERE username=?').get(username);
+          if(!current||current.salt!==row?.salt||current.hash!==row?.hash)throw new Error('Account changed; sign in again');
+        } else {
+          // Recheck after asynchronous hashing: concurrent registrations cannot steal or overwrite a name.
+          if(this.nameTaken(username))throw new Error('That username is taken');
+          this.stmt('INSERT INTO accounts VALUES(?,?,?)').run(username,salt,hashed.toString('hex'));
+          this.stmt('INSERT OR REPLACE INTO account_ids(username,id) VALUES(?,?)').run(username,randomBytes(16).toString('hex'));
+        }
+        const session=this.signIn(username,fp);
+        db.exec('COMMIT');
+        return session;
+      } catch(e) {db.exec('ROLLBACK');throw e;}
     }
     if(op==='recover') {
       if(Object.keys(p).sort().join(',')!=='code,password,username')throw new Error('Invalid account request');
@@ -494,8 +520,15 @@ export class AccountService {
     if(op==='friend-presence') {
       // Only this account's own friends, and only whether their app checked in recently: nothing else about them.
       if(Object.keys(p).join(',')!=='token')throw new Error('Invalid account request');
-      const now=Date.now(),friends=this.stmt('SELECT friend FROM account_friends WHERE username=? ORDER BY friend').all(username).map(r=>r.friend as string);
-      return {online:friends.filter(name=>now-(this.seen.get(name)??0)<this.presenceMs)};
+      // A sign-out (even through another directory instance) ends that PC's presence, not another PC's.
+      const now=Date.now(),online=new Set<string>();
+      const rows=this.stmt(`SELECT f.friend,s.digest FROM account_friends f JOIN sessions s ON s.username=f.friend
+        WHERE f.username=? AND s.expires>? ORDER BY f.friend`).all(username,now);
+      for(const row of rows) {
+        const name=row.friend as string,at=this.seen.get(name)?.get(row.digest as string);
+        if(at!==undefined && now-at<this.presenceMs)online.add(name);
+      }
+      return {online:[...online]};
     }
     if(op==='friend-inbox') {
       if(Object.keys(p).join(',')!=='token')throw new Error('Invalid account request');
@@ -507,27 +540,25 @@ export class AccountService {
       if(Object.keys(p).sort().join(',')!=='token,username')throw new Error('Invalid account request');
       const recipient=accountUsername(p.username);
       if(recipient===username)throw new Error('You cannot add yourself');
-      if(!this.stmt('SELECT 1 FROM accounts WHERE username=?').get(recipient))throw new Error('That username does not exist');
-      this.stmt('DELETE FROM friend_requests WHERE expires<=?').run(Date.now());
-      if(this.stmt('SELECT 1 FROM account_friends WHERE username=? AND friend=?').get(username,recipient))throw new Error('Already friends');
-      // Mutual intent: they already asked you, so sending back is acceptance. One atomic step, no second click.
-      const reverse=this.stmt('SELECT id FROM friend_requests WHERE sender=? AND recipient=?').get(recipient,username);
-      if(reverse) {
-        db.exec('BEGIN IMMEDIATE');
-        try {
+      return this.socialWrite(username, p.token, fp, () => {
+        if(!this.stmt('SELECT 1 FROM accounts WHERE username=?').get(recipient))throw new Error('That username does not exist');
+        this.stmt('DELETE FROM friend_requests WHERE expires<=?').run(Date.now());
+        if(this.stmt('SELECT 1 FROM account_friends WHERE username=? AND friend=?').get(username,recipient))throw new Error('Already friends');
+        // Mutual intent: they already asked you, so sending back is acceptance. One atomic step, no second click.
+        const reverse=this.stmt('SELECT id FROM friend_requests WHERE sender=? AND recipient=?').get(recipient,username);
+        if(reverse) {
           for(const name of [username,recipient])if(Number(this.stmt('SELECT COUNT(*) AS n FROM account_friends WHERE username=?').get(name)!.n)>=1000)throw new Error('Too many friends');
           const since=Date.now();
           this.stmt('INSERT INTO account_friends VALUES(?,?,?)').run(username,recipient,since);
           this.stmt('INSERT INTO account_friends VALUES(?,?,?)').run(recipient,username,since);
           this.stmt('DELETE FROM friend_requests WHERE id=?').run(reverse.id as string);
-          db.exec('COMMIT');
-        }catch(e){db.exec('ROLLBACK');throw e;}
-        return {added:true,username:recipient};
-      }
-      if(this.stmt('SELECT 1 FROM friend_requests WHERE sender=? AND recipient=?').get(username,recipient))throw new Error('A friend request is already waiting');
-      if(Number(this.stmt('SELECT COUNT(*) AS n FROM friend_requests WHERE sender=?').get(username)!.n)>=30 || Number(this.stmt('SELECT COUNT(*) AS n FROM friend_requests WHERE recipient=?').get(recipient)!.n)>=100)throw new Error('Too many pending friend requests');
-      const id=randomUUID();this.stmt('INSERT INTO friend_requests VALUES(?,?,?,?)').run(id,username,recipient,Date.now()+30*DAY);
-      return {sent:true,username:recipient,id};
+          return {added:true,username:recipient};
+        }
+        if(this.stmt('SELECT 1 FROM friend_requests WHERE sender=? AND recipient=?').get(username,recipient))throw new Error('A friend request is already waiting');
+        if(Number(this.stmt('SELECT COUNT(*) AS n FROM friend_requests WHERE sender=?').get(username)!.n)>=30 || Number(this.stmt('SELECT COUNT(*) AS n FROM friend_requests WHERE recipient=?').get(recipient)!.n)>=100)throw new Error('Too many pending friend requests');
+        const id=randomUUID();this.stmt('INSERT INTO friend_requests VALUES(?,?,?,?)').run(id,username,recipient,Date.now()+30*DAY);
+        return {sent:true,username:recipient,id};
+      });
     }
     if(op==='friend-accept'||op==='friend-decline') {
       if(Object.keys(p).sort().join(',')!=='id,token'||typeof p.id!=='string'||! /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(p.id))throw new Error('Invalid friend request');
@@ -616,9 +647,9 @@ export class AccountService {
         db.exec('COMMIT');
       } catch(e) {db.exec('ROLLBACK');throw e;}
       if (nextUsername !== username) {
-        const seenAt = this.seen.get(username);
+        const sessions = this.seen.get(username);
         this.seen.delete(username);
-        this.seen.set(nextUsername, seenAt ?? Date.now());
+        if (sessions) this.seen.set(nextUsername, sessions);
       }
       return {username:nextUsername};
     }
@@ -650,21 +681,27 @@ export class AccountService {
       if(Object.keys(p).sort().join(',')!=='bio,color,token')throw new Error('Invalid account request');
       this.limit('account','profile:'+username,30);
       const color=profileColor(p.color),bio=profileBio(p.bio);
-      this.saveProfile(username,{color,bio});
-      return this.profileRow(username);
+      return this.socialWrite(username, p.token, fp, () => {
+        this.saveProfile(username,{color,bio});
+        return this.profileRow(username);
+      });
     }
     if(op==='profile-photo-set') {
       if(!photo)throw new Error('Invalid account request');
       validateProfilePhoto(photo);
       const hash=createHash('sha256').update(photo).digest('hex');
-      this.saveProfile(username,{photo:hash,photoData:photo});
-      return {photo:hash};
+      return this.socialWrite(username, p.token, fp, () => {
+        this.saveProfile(username,{photo:hash,photoData:photo});
+        return {photo:hash};
+      });
     }
     if(op==='profile-photo-remove') {
       if(Object.keys(p).join(',')!=='token')throw new Error('Invalid account request');
       this.limit('account','profile:'+username,30);
-      this.saveProfile(username,{photo:null,photoData:null});
-      return {photo:null};
+      return this.socialWrite(username, p.token, fp, () => {
+        this.saveProfile(username,{photo:null,photoData:null});
+        return {photo:null};
+      });
     }
     if(op==='profile-photo') {
       if(Object.keys(p).sort().join(',')!=='token,username')throw new Error('Invalid account request');
@@ -700,26 +737,26 @@ export class AccountService {
       if(Object.keys(p).sort().join(',')!=='code,fingerprint,token,username' || !fingerprintOK(p.fingerprint) || typeof p.code!=='string' || p.code.length>1500)throw new Error('Invalid friend request');
       const recipient=accountUsername(p.username);
       if(recipient===username)throw new Error('You cannot invite yourself');
-      if(!this.stmt('SELECT 1 FROM account_friends WHERE username=? AND friend=?').get(username,recipient))throw new Error('Add this person as a friend before inviting them');
-      if(!this.stmt('SELECT 1 FROM sessions WHERE username=? AND fingerprint=? AND expires>?').get(recipient,p.fingerprint,now))throw new Error('Friend must sign in on that PC first');
-      const invite=decodeInvite(p.code), expires=invite.expiresAt*1000;
-      if(expires<=now || expires>now+31*DAY)throw new Error('Invalid invitation expiry');
-      // Scope replacement to this sender, recipient device AND hosting group.
-      // Fresh IDs fence stale inbox views; exact delivery retries preserve the ID.
-      const pending=this.stmt('SELECT id,code FROM requests WHERE sender=? AND recipient=? AND fingerprint=? AND expires>?').all(username,recipient,p.fingerprint,now);
-      const sameGroup=pending.find(row=>{try{return decodeInvite(row.code as string).relayFingerprint===invite.relayFingerprint}catch{return false}});
-      if(sameGroup?.code===p.code)return {id:sameGroup.id};
-      if(!sameGroup&&(Number(this.stmt('SELECT COUNT(*) AS n FROM requests WHERE sender=? AND expires>?').get(username,now)!.n)>=30 || Number(this.stmt('SELECT COUNT(*) AS n FROM requests WHERE recipient=? AND expires>?').get(recipient,now)!.n)>=100))throw new Error('Too many pending invitations');
-      const id=randomUUID();
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      const {code,fingerprint}=p;
+      return this.socialWrite(username, p.token, fp, () => {
+        const now=Date.now();
+        if(!this.stmt('SELECT 1 FROM account_friends WHERE username=? AND friend=?').get(username,recipient))throw new Error('Add this person as a friend before inviting them');
+        if(!this.stmt('SELECT 1 FROM sessions WHERE username=? AND fingerprint=? AND expires>?').get(recipient,fingerprint,now))throw new Error('Friend must sign in on that PC first');
+        const invite=decodeInvite(code), expires=invite.expiresAt*1000;
+        if(expires<=now || expires>now+31*DAY)throw new Error('Invalid invitation expiry');
+        // Scope replacement to this sender, recipient device AND hosting group.
+        // Fresh IDs fence stale inbox views; exact delivery retries preserve the ID.
+        const pending=this.stmt('SELECT id,code FROM requests WHERE sender=? AND recipient=? AND fingerprint=? AND expires>?').all(username,recipient,fingerprint,now);
+        const sameGroup=pending.find(row=>{try{return decodeInvite(row.code as string).relayFingerprint===invite.relayFingerprint}catch{return false}});
+        if(sameGroup?.code===code)return {id:sameGroup.id};
+        if(!sameGroup&&(Number(this.stmt('SELECT COUNT(*) AS n FROM requests WHERE sender=? AND expires>?').get(username,now)!.n)>=30 || Number(this.stmt('SELECT COUNT(*) AS n FROM requests WHERE recipient=? AND expires>?').get(recipient,now)!.n)>=100))throw new Error('Too many pending invitations');
+        const id=randomUUID();
         if(sameGroup)this.stmt('DELETE FROM requests WHERE id=?').run(sameGroup.id as string);
         const sender=this.stmt('SELECT version FROM sessions WHERE digest=? AND fingerprint=?').get(digest(p.token as string),fp);
-        this.stmt('INSERT INTO requests(id,sender,recipient,fingerprint,code,expires,version) VALUES(?,?,?,?,?,?,?)').run(id,username,recipient,p.fingerprint,p.code,expires,validAppVersion(sender?.version)?sender!.version as string:null);
+        this.stmt('INSERT INTO requests(id,sender,recipient,fingerprint,code,expires,version) VALUES(?,?,?,?,?,?,?)').run(id,username,recipient,fingerprint,code,expires,validAppVersion(sender?.version)?sender!.version as string:null);
         this.linkGroup(invite.relayFingerprint,username,recipient);
-        db.exec('COMMIT');
-      }catch(error){db.exec('ROLLBACK');throw error;}
-      return {id};
+        return {id};
+      });
     }
     if(op==='retract') {
       // A disbanded or replaced group can never admit anyone again: its owner withdraws the invitations already
@@ -727,16 +764,15 @@ export class AccountService {
       // for every recipient; nobody can withdraw another sender's invitation or one they received.
       if(Object.keys(p).sort().join(',')!=='relayFingerprint,token'||!fingerprintOK(p.relayFingerprint))throw new Error('Invalid account request');
       this.limit('account','retract:'+username,30);
-      const ids=this.stmt('SELECT id,code FROM requests WHERE sender=? AND expires>?').all(username,now)
-        .filter(row=>{try{return decodeInvite(row.code as string).relayFingerprint===p.relayFingerprint}catch{return false}}).map(row=>row.id as string);
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      const relay=p.relayFingerprint;
+      return this.socialWrite(username, p.token, fp, () => {
+        const ids=this.stmt('SELECT id,code FROM requests WHERE sender=? AND expires>?').all(username,Date.now())
+          .filter(row=>{try{return decodeInvite(row.code as string).relayFingerprint===relay}catch{return false}}).map(row=>row.id as string);
         for(const id of ids)this.stmt('DELETE FROM requests WHERE id=? AND sender=?').run(id,username);
         // A closed group links nobody any more; only its owner can close it here.
-        if(this.stmt('SELECT 1 FROM group_links WHERE relay=? AND username=? AND role=?').get(p.relayFingerprint,username,'owner'))this.stmt('DELETE FROM group_links WHERE relay=?').run(p.relayFingerprint);
-        db.exec('COMMIT');
-      }catch(error){db.exec('ROLLBACK');throw error;}
-      return {retracted:ids.length};
+        if(this.stmt('SELECT 1 FROM group_links WHERE relay=? AND username=? AND role=?').get(relay,username,'owner'))this.stmt('DELETE FROM group_links WHERE relay=?').run(relay);
+        return {retracted:ids.length};
+      });
     }
     if(op==='sent') {
       if(Object.keys(p).join(',')!=='token')throw new Error('Invalid account request');
@@ -745,7 +781,8 @@ export class AccountService {
     if(op==='inbox') {
       if(Object.keys(p).join(',')!=='token')throw new Error('Invalid account request');
       // Newest first: an invitation for a group the sender has since replaced must not be the one on top.
-      const requests=this.stmt('SELECT id,sender AS "from",code,expires AS expiresAt,version AS fromVersion FROM requests WHERE recipient=? AND fingerprint=? AND expires>? ORDER BY expires DESC,id').all(username,fp,now);
+      // Expiry has one-second precision; break ties by insertion rather than a random invitation ID.
+      const requests=this.stmt('SELECT id,sender AS "from",code,expires AS expiresAt,version AS fromVersion FROM requests WHERE recipient=? AND fingerprint=? AND expires>? ORDER BY expires DESC,rowid DESC').all(username,fp,now);
       return {requests};
     }
     if(op==='request'||op==='dismiss') {
@@ -774,6 +811,7 @@ export class AccountService {
     }
     this.rendezvous.close();
     if(this.listener){await this.listener.close();this.listener=undefined;}
+    this.seen.clear();
     this.statements.clear();
     if(this.db){
       try{this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');}catch{/* best-effort clean checkpoint */}
@@ -910,6 +948,9 @@ export class AccountClient {
         // Never replay credentials: the server may have committed before the connection dropped.
         if (sent && op === 'register') {
           throw new Error('Connection lost. Your account may have been created. Try Log in with the same username and password.', { cause: error });
+        }
+        if (sent && op === 'recover') {
+          throw new Error('Connection lost. Your password may have changed. Try Log in with the new password before using the recovery code again.', { cause: error });
         }
         const beforeAuth = !sent && (op === 'register' || op === 'login');
         if (attempt || this.closed || !(pooled || invitation || beforeAuth)) throw error;

@@ -5,7 +5,7 @@
   const $ = id => document.getElementById(id);
   const validIcon = u => typeof u === 'string' && u.length < 200000 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(u);
   const validAddr = v => typeof v === 'string' && v.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(v);
-  const ONLINE_STATES = new Set(['reachable', 'live', 'verified', 'reserved', 'ready', 'ok', 'running']);
+  const ONLINE_STATES = new Set(['reachable', 'live', 'verified', 'ready', 'ok', 'running']);
   const STARTING_STATES = new Set(['downloading', 'awaiting-approval', 'starting', 'connecting', 'verifying', 'checking', 'creating', 'pending']);
   function keepOnlinePhase(k) {
     if (!k || k.mode === 'off') return null;
@@ -36,7 +36,7 @@
 
   // ---- Top-right address bubble ----
   let lastCtx = null;
-  let copiedUntil = 0;
+  let copiedUntil = 0, copyAttempt = 0, copyTarget = '';
   let copiedTimer = null;
 
   function addressInfo(ctx) {
@@ -80,20 +80,23 @@
     if (keepAddr && (keepPhase === 'error' || keepPhase === 'needs-setup')) {
       return { address: shown, stateName: 'problem', label: 'Offline', display: shown, openTarget: 'peers' };
     }
+    if (!server.group && pub?.readiness === 'disabled' && (pub.address || pub.reservedAddress) === shown) {
+      return { address: shown, stateName: 'problem', label: 'Disabled', display: shown, openTarget: 'tunnels' };
+    }
     const isOnline = Boolean(
-      usableRecord?.reachability === 'verified'
+      (usableRecord?.address === shown && usableRecord.reachability === 'verified' && (usableRecord.shared || server.state === 'running'))
       || (hostedBy && validAddr(hostAddress))
       || (keepAddr && keepPhase === 'online')
-      || (!server.group && pub && ONLINE_STATES.has(pub.state))
+      || (!server.group && server.state === 'running' && pub?.joinAddress === shown && ONLINE_STATES.has(pub.state))
     );
     const isStarting = !isOnline && Boolean(
-      server.state === 'starting'
+      server.state === 'starting' || (!server.group && server.state === 'running' && !pub?.joinAddress && !['error', 'off'].includes(pub?.state))
       || (usableRecord?.shared && usableRecord?.hosting)
       || (keepAddr && keepPhase === 'setup')
       || (!server.group && server.state === 'running' && pub && STARTING_STATES.has(pub.state))
     );
     const stateName = isOnline ? 'online' : isStarting ? 'starting' : 'offline';
-    const label = isOnline ? 'Online' : isStarting ? 'Starting' : 'Offline';
+    const label = isOnline ? 'Online' : !isStarting ? 'Offline' : server.state === 'running' ? 'Checking' : 'Starting';
     return { address: shown, stateName, label, display: shown, openTarget: kept ? 'peers' : 'tunnels' };
   }
 
@@ -102,8 +105,15 @@
     if (!bubble || !ctx) return;
     const server = ctx.state?.server;
     bubble.hidden = !server;
-    if (!server) return;
     const info = addressInfo(ctx);
+    const target = JSON.stringify([server?.id, server?.playerPort, info.address]);
+    if (target !== copyTarget) {
+      copyTarget = target;
+      copyAttempt++;
+      copiedUntil = 0;
+      clearTimeout(copiedTimer);
+    }
+    if (!server) { bubble.dataset.address = ''; return; }
     const copied = Boolean(info.address && Date.now() < copiedUntil);
     bubble.dataset.state = info.stateName;
     bubble.dataset.address = info.address || '';
@@ -249,15 +259,25 @@
     bubble?.addEventListener('click', async () => {
       const address = bubble.dataset.address;
       if (!address) { window.seedDashboard?.selectPage(bubble.dataset.openTarget === 'peers' ? 'peers' : 'tunnels', true); return; }
+      const attempt = ++copyAttempt, id = lastCtx.state.server?.id;
       try {
+        // Use the same live attribution as Home, not a name visible before a port move or removal.
+        const latest = await window.seedhost.call('getState');
+        if (attempt !== copyAttempt) return;
+        if (latest?.server?.id !== id || addressInfo({ ...lastCtx, state: latest }).address !== address) {
+          window.seedToast?.('This address changed. Check it and copy again.', 'warn');
+          window.dispatchEvent(new Event('seedhost-request-refresh'));
+          return;
+        }
         await navigator.clipboard.writeText(address);
+        if (attempt !== copyAttempt) return;
         copiedUntil = Date.now() + 1500;
         renderAddressBubble();
         clearTimeout(copiedTimer);
         copiedTimer = setTimeout(() => { copiedUntil = 0; renderAddressBubble(); }, 1550);
         window.seedToast?.('Join address copied', 'success');
       } catch {
-        window.seedToast?.('Couldn’t copy the address.', 'error');
+        if (attempt === copyAttempt) window.seedToast?.('Couldn’t copy the address. Select it in Sharing → Addresses.', 'error');
       }
     });
 

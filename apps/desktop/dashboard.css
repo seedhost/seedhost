@@ -245,6 +245,8 @@
 /* Reset world card & dialog */
 #profile-details:not([open]) > :not(summary) { display: none; }
 .reset-world-dialog { width: min(460px, calc(100vw - 48px)); }
+#reset-world-folders, #reset-world-title, #rust-wipe-description { overflow-wrap: anywhere; }
+#reset-world-folders { margin-top: var(--s-2); color: var(--c-text-2); }
 .reset-world-seeds { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; border: 0; }
 .reset-world-seeds legend { margin-bottom: 6px; padding: 0; color: var(--c-text-2); font: var(--t-label); }
 #reset-world-dialog label.reset-world-option { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; margin: 0; padding: 11px 13px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--c-inset); cursor: pointer; transition: border-color var(--d-fast) ease, background-color var(--d-fast) ease; }

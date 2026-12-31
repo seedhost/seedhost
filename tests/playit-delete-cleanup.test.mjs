@@ -206,3 +206,49 @@ test('group owner retries agent cleanup after tunnel removal without deleting a 
   await jobs.run();
   assert.deepEqual(calls,[AGENT,AGENT]);
 });
+
+test('dedicated approvals survive restart and retire only the deleted world’s agent',async t=>{
+  const root=await mkdtemp(path.join(process.env.TMPDIR,'dedicated-'));
+  const a={id:'a',playerPort:25581,state:'offline'}, b={...a,id:'b',playerPort:25582};
+  const p=account(), q=account(), other=IDS[2], removed=[];
+  let approvals=0, accept=false;
+  const deps={...p.deps,servers:async()=>[a,b],adoptKey:async()=>++approvals===1?KEY:'d'.repeat(64),
+    api:async(key,route,data)=>{
+      if(key===KEY)return p.deps.api(key,route,data);
+      const result=await q.deps.api(KEY,route,data);
+      return result?JSON.parse(JSON.stringify(result).replaceAll(AGENT,other).replaceAll('server-1.tun','other-1.tun')):result;
+    },deleteEmptyAgent:async id=>{removed.push(id);return accept;}};
+  let m=new PerServerPublicAddresses(root,deps);
+  t.after(async()=>{await m.close();await rm(root,{recursive:true,force:true});});
+  for(const s of [a,b]){await m.dedicate(s.id);await m.markPending(s.id);}
+  await m.connectAgent(a.id);await m.connected();assert.ok((await waitAddress(m,a)).address);
+  assert.equal(await m.agentApproved(b.id),false);
+  await m.connectAgent(b.id);await m.connected();assert.ok((await waitAddress(m,b)).address);
+  assert.equal(approvals,2);assert.equal(p.tunnels.length,1);assert.equal(q.tunnels.length,1);
+  await m.close();m=new PerServerPublicAddresses(root,deps);await m.restore([a,b]);
+  assert.ok((await waitAddress(m,b)).address);await m.release(a.id);assert.deepEqual(removed,[AGENT]);
+  accept=true;await m.releaseOrphans([b.id]);assert.deepEqual(removed,[AGENT,AGENT]);
+  assert.equal(p.tunnels.length,0);assert.equal(q.tunnels.length,1);assert.equal(approvals,2);
+});
+test('only a proven disband releases an orphan keep-online tunnel',async t=>{
+  const root=await mkdtemp(path.join(process.env.TMPDIR,'oldgateway-')),p=account(),m=new PerServerPublicAddresses(root,p.deps);
+  t.after(async()=>{await m.close();await rm(root,{recursive:true,force:true});});
+  const fp='b'.repeat(64);await m.enableGroupGateway(fp,61001);
+  for(let n=0;n<200&&!m.groupGatewayStatus(fp).address;n++)await new Promise(r=>setTimeout(r,10));
+  await m.releaseOrphans([],['a'.repeat(64)]);assert.equal(p.tunnels.length,1);
+  await m.releaseOrphans([],[fp]);assert.equal(p.tunnels.length,0);
+});
+
+test('an independent world does not pin the last legacy agent',async t=>{
+  const root=await mkdtemp(path.join(process.env.TMPDIR,'mixed-agent-')),p=account(),q=account(),removed=[];
+  const a={id:'legacy',playerPort:25573,state:'offline'},b={...a,id:'new',playerPort:25574};
+  p.setServers([a,b]);let n=0;const m=new PerServerPublicAddresses(root,{...p.deps,adoptKey:async()=>n++?'d'.repeat(64):KEY,
+    api:async(key,route,data)=>{if(key===KEY)return p.deps.api(key,route,data);
+      const result=await q.deps.api(KEY,route,data);return result?JSON.parse(JSON.stringify(result).replaceAll(AGENT,IDS[2]).replaceAll('server-1.tun','new-1.tun')):result;},
+    deleteEmptyAgent:async id=>{removed.push(id);return true;}});
+  t.after(async()=>{await m.close();await rm(root,{recursive:true,force:true});});
+  await m.enable(a,[a,b]);assert.ok((await waitAddress(m,a)).address);
+  await m.dedicate(b.id);await m.enable(b,[a,b]);assert.ok((await waitAddress(m,b)).address);
+  await m.release(a.id);assert.equal((await m.retireAgentIfUnused([b.id])).retired,true);
+  assert.deepEqual(removed,[AGENT]);assert.equal(q.tunnels.length,1);
+});

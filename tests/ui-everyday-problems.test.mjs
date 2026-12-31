@@ -71,7 +71,8 @@ test('a blank name never stops anyone from moving on in the guide', async t => {
 
 test('Rust settings being typed are not overwritten, and never reach another server', async t => {
   const A = rust('a', 'Rust A'), B = rust('b', 'Rust B'), f = { state: stateOf(A, [B]) }, saved = []; let slowA = 0;
-  const { page, refresh } = await open(t, f, { getRustInfo: async ({ id }) => { const who = [A, B].find(s => s.id === id); if (who === A && slowA) await new Promise(r => setTimeout(r, slowA)); return { runtimeInstalled: true, oxide: null, config: who.rust.config, plugins: [] }; },
+  B.snapshotId = 'e'.repeat(64);
+  const { page, refresh } = await open(t, f, { getRustInfo: async ({ id }) => { const who = [A, B].find(s => s.id === id); if (who === A && slowA) await new Promise(r => setTimeout(r, slowA)); return { serverId: who.id, revision: who.snapshotId, runtimeInstalled: true, oxide: null, config: who.rust.config, plugins: [] }; },
     updateRustConfig: p => { saved.push(p); const who = [A, B].find(s => s.id === p.id); who.rust.config = { ...who.rust.config, ...p.patch }; } });
   const name = page.locator('#rust-cfg-hostname'), value = selector => page.locator(selector).inputValue();
   await page.evaluate(() => window.seedNav.select('operate'));
@@ -79,10 +80,12 @@ test('Rust settings being typed are not overwritten, and never reach another ser
   await name.fill('New name'); await page.locator('#rust-cfg-maxplayers').fill('80'); await refresh();
   assert.deepEqual([await value('#rust-cfg-hostname'), await value('#rust-cfg-maxplayers')], ['New name', '80']);
   await page.locator('#rust-cfg-save').click(); await page.waitForTimeout(400); assert.deepEqual([saved[0].id, saved[0].patch.hostname, saved[0].patch.maxPlayers], [A.id, 'New name', 80]);
+  assert.equal(saved[0].revision, A.snapshotId, 'A uses the revision the player reviewed');
   A.rust.config = { ...A.rust.config, hostname: 'Changed elsewhere' }; await refresh(); assert.equal(await value('#rust-cfg-hostname'), 'Changed elsewhere', 'saved fields follow the server again');
   slowA = 700; void refresh(); await page.waitForTimeout(100); f.state = stateOf(B, [A]); await refresh(); await page.waitForTimeout(900);
   assert.equal(await value('#rust-cfg-hostname'), 'Rust B', 'a late answer about A is not shown for B');
   await page.locator('#rust-cfg-save').click(); await page.waitForTimeout(400); assert.deepEqual([saved[1].id, saved[1].patch.hostname], [B.id, 'Rust B']);
+  assert.equal(saved[1].revision, B.snapshotId, 'B never inherits the revision of A');
 });
 
 test('a Rust server shows no Minecraft settings, and its guide talks about Rust', async t => {
@@ -113,4 +116,140 @@ test('cloud backups: the button names the world it uploads, comes back after an 
   await remove.click(); await refresh(); assert.equal(deletes(), 0); assert.match(await remove.textContent(), /for good/i); await remove.click(); await page.waitForTimeout(400); assert.equal(deletes(), 1);
   snapshots = [{ id: '1'.repeat(32), serverName: 'Alex secret world', game: 'minecraft', sizeBytes: 5e6, createdAt: 1, note: null }]; await page.evaluate(() => window.seedPremium.openTab('sync')); await page.evaluate(() => window.dispatchEvent(new CustomEvent('seedhost-account-changed'))); await page.getByText('Alex secret world').waitFor();
   signedIn = false; await page.evaluate(() => window.dispatchEvent(new CustomEvent('seedhost-account-changed'))); await page.waitForTimeout(500); assert.equal(await page.getByText('Alex secret world').count(), 0);
+});
+
+test('a late version failure belongs to the Minecraft form, not Rust, Friends or a completed retry', async t => {
+  let reject, available = false;
+  const pending = new Promise((_, fail) => { reject = fail; });
+  const { page } = await open(t, { state: stateOf(null) }, { listServerVersions: () => available ? basic.listServerVersions : pending });
+  await page.setViewportSize({ width: 960, height: 660 });
+  await page.locator('#nav-setup').click();
+  await page.locator('#setup-choose-create').click();
+  await page.locator('#setup-name').fill('Moonlight Valley');
+  await page.locator('#setup-choose-rust').click();
+  reject(new Error('offline'));
+  await page.waitForFunction(() => !document.querySelector('#setup-versions-retry').hidden);
+  assert.equal(await page.locator('#setup-error').isVisible(), false, 'Rust needs no Minecraft metadata');
+  assert.equal(await page.locator('#error-banner').isVisible(), false);
+  await page.locator('#setup-back').click();
+  await page.locator('#setup-error').waitFor();
+  assert.match(await page.locator('#setup-error').innerText(), /Minecraft versions/i);
+  available = true;
+  await page.locator('#setup-versions-retry').click();
+  await page.waitForFunction(() => document.querySelector('#setup-version').value === '1.21.1');
+  assert.equal(await page.locator('#setup-name').inputValue(), 'Moonlight Valley');
+  await page.locator('#setup-error').waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  await page.locator('#friends-tab').click();
+  assert.equal(await page.locator('#error-banner').isVisible(), false, 'a recovered setup error must not follow the user');
+});
+
+test('missing version data does not displace the actionable failure to save a setup draft', async t => {
+  let reject;
+  const pending = new Promise((_, fail) => { reject = fail; });
+  const { page } = await open(t, { state: stateOf(null) }, { listServerVersions: () => pending, saveOnboarding: () => { throw new Error('Could not save progress to this disk'); } });
+  await page.locator('#nav-setup').click();
+  await page.locator('#setup-choose-create').click();
+  await page.locator('#setup-name').fill('Still here');
+  await page.keyboard.press('Escape');
+  await page.locator('#setup-close-unsaved').waitFor();
+  assert.match(await page.locator('#setup-error').textContent(), /disk/);
+  reject(new Error('offline'));
+  await page.locator('#setup-versions-retry').waitFor();
+  assert.match(await page.locator('#setup-error').textContent(), /disk/);
+  assert.equal(await page.locator('#setup-name').inputValue(), 'Still here');
+});
+
+test('choosing a Minecraft version needs no installed-Java scan on the welcome screen', async t => {
+  const { page, calls } = await open(t, { state: stateOf(null) });
+  await page.locator('#nav-setup').click();
+  await page.locator('#setup-choose-create').click();
+  await page.waitForFunction(() => document.querySelector('#setup-version').value === '1.21.1');
+  assert.equal(calls.some(c => c.method === 'discoverJava'), false);
+});
+
+test('opening an existing Rust world guide makes no Minecraft release or Java request', async t => {
+  const { page, calls } = await open(t, { state: stateOf(rust('c', 'Outpost')) });
+  await page.locator('#nav-setup').click();
+  await page.locator('#setup-dialog').waitFor();
+  assert.deepEqual(calls.filter(c => ['listServerVersions', 'discoverJava'].includes(c.method)), []);
+});
+
+test('a completed world advances to its address while optional Java discovery is still pending', async t => {
+  // Renderer fixture only. No game, agreements, downloads, or real desktop service.
+  const f = { state: stateOf(null) };
+  let release;
+  const delay = new Promise(r => { release = r; });
+  const { page, calls } = await open(t, f, {
+    createServer(p) { f.state = stateOf(server('e', p.name)); },
+    saveOnboarding({ serverId, ...progress }) {
+      // A successful Create writes the existing world's guide and clears only the separate new-world draft.
+      assert.ok(serverId === null || serverId === f.state.server.id);
+      f.state[serverId === null ? 'newServerOnboarding' : 'onboarding'] = { ...progress, version: 1, error: null };
+    },
+    async discoverJava() { if (f.state.server) await delay; return []; }
+  });
+  await page.locator('#nav-setup').click();
+  await page.locator('#setup-choose-create').click();
+  await page.waitForFunction(() => document.querySelector('#setup-version').value === '1.21.1');
+  await page.locator('#setup-name').fill('Last step');
+  await page.locator('#setup-create').click();
+  try {
+    await page.locator('[data-setup-panel="address"]').waitFor();
+    assert.equal(f.state.onboarding.step, 'address');
+    assert.equal(calls.filter(c => c.method === 'createServer').length, 1);
+    assert.equal(await page.locator('#setup-runtime-java').inputValue(), f.state.server.profile.executable);
+  } finally { release(); }
+});
+
+test('Start and play gives the actual local port after a move and never suggests starting an active server', async t => {
+  const world = server('8', 'Riverside');
+  const f = { state: stateOf(world) };
+  const { page, refresh } = await open(t, f);
+  await page.locator('#nav-setup').click();
+  await page.locator('[data-setup-step="ready"]').click();
+  const tips = page.locator('#setup-howto-minecraft');
+  await tips.waitFor();
+  assert.equal(await tips.locator('code').innerText(), 'localhost', 'default Minecraft port');
+  assert.match(await tips.innerText(), /press Start server/i);
+  Object.assign(world, { state: 'running', processAlive: true, playerPort: 30287 });
+  Object.assign(f.state.servers[0], { state: 'running', playerPort: 30287 });
+  await refresh();
+  assert.equal(await tips.locator('code').innerText(), 'localhost:30287');
+  assert.doesNotMatch(await tips.innerText(), /press Start server/i);
+  assert.match(await tips.innerText(), /this PC/i);
+  assert.match(await tips.innerText(), /Sharing.*Addresses/);
+});
+
+test('a long imported name fits the first and last guide panels at minimum window width', async t => {
+  const name = 'W'.repeat(94) + ' 山林';
+  const { page } = await open(t, { state: stateOf(server('a', name)) });
+  await page.setViewportSize({ width: 960, height: 660 });
+  await page.locator('#nav-setup').click();
+  const sizes = [];
+  for (const target of ['#setup-existing', '#setup-ready-list li:first-child']) {
+    if (sizes.length) await page.locator('[data-setup-step="ready"]').click();
+    const row = page.locator(target);
+    await row.waitFor();
+    assert.ok((await row.textContent()).includes(name));
+    sizes.push(await row.evaluate(n => [n.scrollWidth - n.clientWidth, n.closest('.setup-body').scrollWidth - n.closest('.setup-body').clientWidth]));
+  }
+  assert.ok(sizes.flat().every(px => px <= 1), `long name overflows (row, panel): ${JSON.stringify(sizes)}`);
+});
+
+test('a prepared world points people to the actual optional step, not finished tasks or a removed join card', async t => {
+  const f = { state: stateOf(server('a', 'After the storm')) };
+  f.state.onboarding.skipped = ['address'];
+  const { page } = await open(t, f);
+  await page.locator('#nav-setup').click();
+  await page.locator('[data-setup-step="ready"]').click();
+  await page.locator('#setup-ready').waitFor();
+  assert.doesNotMatch(await page.locator('#setup-ready').innerText(), /Finish your server|Join address card|friend request/i);
+  assert.match(await page.locator('#setup-ready-copy').innerText(), /Multi-host group/i);
+  await page.locator('[data-setup-step="friends"]').click();
+  await page.locator('#setup-skip').click();
+  await page.locator('[data-setup-step="ready"]').click();
+  await page.waitForFunction(() => document.getElementById('setup-ready-list').innerText.includes('skipped') && document.querySelector('[data-setup-step="friends"]').dataset.status === 'skipped');
+  assert.match(await page.locator('#setup-ready-copy').innerText(), /Go to my server/);
+  assert.doesNotMatch(await page.locator('#setup-ready-copy').innerText(), /skip|finish your server/i);
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, open, rename, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -26,6 +26,21 @@ export async function placeNewFile(temporary: string, target: string): Promise<b
   }
 }
 
+/**
+ * True when no part of an existing path is a link or junction. Looks at each part rather than comparing with
+ * realpath: Windows also spells long names short (C:\Users\RUNNER~1), and that is the same folder, not a link.
+ */
+export async function hasNoLinks(target: string): Promise<boolean> {
+  for (let part = path.resolve(target); ; part = path.dirname(part)) {
+    if ((await lstat(part)).isSymbolicLink()) return false;
+    if (part === path.dirname(part)) return true;
+  }
+}
+
+export async function isOrdinaryFolder(folder: string): Promise<boolean> {
+  return (await lstat(folder)).isDirectory() && hasNoLinks(folder);
+}
+
 /** Flush directory metadata on POSIX so renames and newly linked entries survive power loss. */
 export async function syncDirectory(directory: string): Promise<void> {
   if (process.platform === 'win32') return;
@@ -38,9 +53,10 @@ export async function syncDirectory(directory: string): Promise<void> {
  * concurrent reader without delete-sharing) holds open. Retry only those transient lock codes;
  * lasting permission or path errors still fail closed.
  */
-export async function renameRetryingWindowsLock(from: string, to: string): Promise<void> {
+export async function renameRetryingWindowsLock(from: string, to: string, beforeRename?: () => Promise<void>): Promise<void> {
   const delays = process.platform === 'win32' ? WINDOWS_RENAME_DELAYS_MS : [];
   for (let attempt = 0; ; attempt++) {
+    if (beforeRename) await beforeRename();
     try { await rename(from, to); return; }
     catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? '';
@@ -57,6 +73,10 @@ export interface DurableWriteOptions {
   dirSync?: boolean;
   /** Create parent directories before writing (default false). */
   ensureDir?: boolean;
+  /** Revalidate the target after flushing bytes and before every replace attempt. */
+  beforeRename?: () => Promise<void>;
+  /** Read the flushed temporary file back and refuse to publish it unless every byte matches. For small files only. */
+  verify?: boolean;
 }
 
 /**
@@ -79,7 +99,11 @@ export async function durableWriteFile(
     } finally {
       await handle.close();
     }
-    await renameRetryingWindowsLock(temporary, file);
+    // A call that returned normally can still have stored fewer or different bytes. Check before the name changes.
+    if (options.verify && !(await readFile(temporary)).equals(typeof data === 'string' ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength))) {
+      throw new Error(`${path.basename(file)} was not saved completely. Nothing was replaced. Check the drive and try again.`);
+    }
+    await renameRetryingWindowsLock(temporary, file, options.beforeRename);
     if (options.dirSync !== false) await syncDirectory(dir);
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);

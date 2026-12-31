@@ -58,3 +58,29 @@ test('a failed takeover is reported in plain words and can be retried', async (t
   const ok = await setup();
   assert.equal(ok.state, 'serving');
 });
+
+for (const reason of ['waiting', 'paused', 'vanished']) {
+  test(`Keep in Cloud does not guess the owner after an uncertain move: ${reason}`, async () => {
+    const group = 'b'.repeat(64), device = 'd'.repeat(64);
+    let approved = 0, reads = 0;
+    const result = await keepGroupInCloud({
+      group, worldName:'Ridge', pollMs:5, timeoutMs:100,
+      premium:{cloudGroups:async () => {
+        reads++;
+        return {entitled:true, cloudDevice:device, groups:reason === 'vanished' && reads > 1 ? [] : [
+          {group, state:'moving', problem:reason === 'paused' ? 'The cloud host could not start. Keep both copies.' : null}
+        ]};
+      }},
+      approve:async () => { approved++; }, invite:async () => assert.fail('never issue a second invite')
+    }).catch(error => error);
+    assert.ok(result instanceof Error);
+    assert.doesNotMatch(result.message, /still on|on your PC|nothing moved/i);
+    if (reason === 'paused') {
+      assert.match(result.message, /could not start/i);
+      assert.equal(approved, 0);
+    } else {
+      assert.equal(approved, 1);
+      assert.match(result.message, /check|confirm/i);
+    }
+  });
+}

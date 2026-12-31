@@ -308,8 +308,19 @@ test('a Rust server can be named like real Rust servers, so a Cloud Sync restore
     assert.equal((await f.app.getState()).server.name, name.trim());
   }
   await assert.rejects(f.app.createRustServer({ name: ' ', installNow: false }), /name/i);
-  const main = await readFile(new URL('../apps/desktop/main.ts', import.meta.url), 'utf8');
-  assert.match(main, /hostname\|\|'Restored Rust'\)\.slice\(0,90\)/, 'a long hostname still fits');
+  // Cloud restore now creates its own entry in core, not through createRustServer
+  // in main. Check the real saved name rather than looking for an obsolete slice.
+  const { defaultRustConfig, writeRustConfig } = await import('../dist/src/core/rust-config.js');
+  const cloud = path.join(f.dir, 'portable');
+  const hostname = 'H'.repeat(90);
+  await writeRustConfig(cloud, defaultRustConfig({ hostname, identity: 'lake', seed: 1, modFramework: 'vanilla' }));
+  const { serverId } = await f.app.restoreRustCloudBackup(cloud);
+  const expected = 'H'.repeat(72) + ' (Cloud)';
+  const row = (await f.app.getState()).servers.find(server => server.id === serverId);
+  assert.equal(row.name, expected, 'the long name fits, including the Cloud suffix');
+  const saved = JSON.parse(await readFile(path.join(f.root, 'state.json'), 'utf8'));
+  assert.equal(saved.servers.find(server => server.id === serverId).name, expected);
+  assert.equal(saved.servers.length, 3, 'restoring must not replace either existing server');
 });
 
 test('Rust and Premium errors are shown without Electron’s internal prefix', async () => {

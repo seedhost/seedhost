@@ -81,11 +81,29 @@ test('the public port reservation guard sees the effective bound port', async ()
   }));
   const manager = new PerServerPublicAddresses(root, {});
   try {
-    for (const text of ['server-port=25565\nserver-port=25566\n', 'server-port:25566\n', 'server\\u002dport=25566\n']) {
+    for (const text of ['server-port=25565\nserver-port=25566\n', 'server-port:25566\n', 'server\\u002dport=25566\n',
+      'server-port=30204\n#' + 'a'.repeat(70000) + '\nserver-port=25566\n']) {
       await writeFile(path.join(world, 'server.properties'), text);
       const port = await readServerPort(world);
       assert.equal(port, 25566);
       await assert.rejects(manager.assertCanStart({ id: 'world-b', playerPort: port }), /reserved by another public server/, text);
     }
   } finally { await manager.close(); }
+});
+
+test('a port near the end of a supported server.properties wins, even across the old 64 KiB read boundary', async t => {
+  const { rm } = await import('node:fs/promises');
+  const { readServerProperties } = await import('../dist/src/core/server-properties.js');
+  const { MAX_SERVER_TEXT_BYTES } = await import('../dist/src/core/server-files.js');
+  const dir = await mkdtemp(path.join(tmpdir(), 'seedhost-port-late-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const prefix = 'server-port=30101\n#';
+  const suffix = '\nserver\\u002dport:30202\n';
+  for (const bytes of [65536, 65538, 76 * 1024, MAX_SERVER_TEXT_BYTES]) {
+    const text = prefix.padEnd(bytes - suffix.length, 'x') + suffix;
+    assert.equal(Buffer.byteLength(text), bytes);
+    assert.equal(readServerProperties(text)['server-port'], '30202');
+    await writeFile(path.join(dir, 'server.properties'), text);
+    assert.equal(await readServerPort(dir), 30202, `a ${bytes}-byte file should report its effective port`);
+  }
 });

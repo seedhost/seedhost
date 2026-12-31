@@ -271,7 +271,7 @@ export async function answerNobodyHosting(player: Socket, text: { motd: string; 
 
 /** Caller starts this only while safely owning and running its local server, and closes it before stop/park. */
 export async function startHostGameGateway(identity: PeerIdentity, relay: RelayEndpoint, localPort: number,
-  options: { expectedRoute?: { generation: number; lineage: string }; onStatus?: (status: { state: 'connecting' | 'ready' | 'error' | 'off'; detail: string }) => void } = {}): Promise<{ close: () => Promise<void> }> {
+  options: { expectedRoute?: { generation: number; lineage: string }; onStatus?: (status: { state: 'connecting' | 'ready' | 'error' | 'off'; detail: string }) => void } = {}): Promise<{ close: () => Promise<void>; hasConnections: () => boolean }> {
   if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) throw new Error('Local Minecraft port must be 1–65535');
   let stopped = false, idle = 0;
   let activeRoute: GameRoute | null = null;
@@ -279,6 +279,8 @@ export async function startHostGameGateway(identity: PeerIdentity, relay: RelayE
   let backoffMs = 250;
   let replenishTimer: NodeJS.Timeout | undefined;
   const sockets = new Set<Socket>();
+  // Standby links are not visitors. Count only streams activated for the running world.
+  const visitors = new Set<Socket>();
   const work = new Set<Promise<void>>();
   const report = (state: 'connecting' | 'ready' | 'error' | 'off', detail: string) => {
     try { options.onStatus?.({ state, detail }); } catch { /* observers cannot own socket lifecycle */ }
@@ -324,6 +326,8 @@ export async function startHostGameGateway(identity: PeerIdentity, relay: RelayE
       // https://nodejs.org/docs/latest-v22.x/api/net.html#netcreateconnectionoptions-connectlistener
       local = connect({ host: '127.0.0.1', port: localPort }); track(local); local.setNoDelay(true); local.on('error', () => {});
       const destination = local;
+      visitors.add(destination);
+      destination.once('close', () => visitors.delete(destination));
       socket.once('close', () => destination.destroy());
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => { destination.destroy(); reject(new Error('Local Minecraft connection timed out')); }, 5000);
@@ -400,7 +404,7 @@ export async function startHostGameGateway(identity: PeerIdentity, relay: RelayE
   const timer = setInterval(() => launch(tick(true)), HEALTH_CHECK_MS);
   timer.unref?.();
   launch(tick(true));
-  return { close: async () => {
+  return { hasConnections: () => visitors.size > 0, close: async () => {
     stopped = true; clearInterval(timer);
     if (replenishTimer) { clearTimeout(replenishTimer); replenishTimer = undefined; }
     for (const socket of sockets) socket.destroy();

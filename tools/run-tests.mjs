@@ -45,6 +45,8 @@ if (!env.TMPDIR) {
 } else if (process.platform === 'win32' && /~\d+(?:[\\/]|$)/.test(env.TMPDIR)) {
   env.TMPDIR = await realpath(env.TMPDIR).catch(() => env.TMPDIR);
 }
+// os.tmpdir() reads these two on Windows.
+if (process.platform === 'win32') env.TEMP = env.TMP = await realpath(os.tmpdir()).catch(() => os.tmpdir());
 
 // Headed Electron and real TLS/process fixtures share one host; leave CPU/I/O headroom.
 // Bound worker count rather than relaxing product deadlines or skipping expensive suites.

@@ -135,6 +135,9 @@ body .sidebar .rail-server:has(.rail-server-icon.has-photo) .led { left: 26px; }
 .footer-nav { flex-direction: row; gap: 0; }
 .sidebar .footer-nav :is(.nav-tab, .guide-button) { width: 38px; padding: 0; justify-content: center; margin: 0; }
 .sidebar .footer-nav .nav-icon { display: grid; color: inherit; }
+/* Let the paid price size its own button instead of spilling over neighboring actions. */
+.sidebar .footer-nav #premium-tab:has(#nav-premium-badge:not([hidden])) { width: auto; padding-inline: 6px; gap: 4px; }
+.sidebar .footer-nav #nav-premium-badge { position: static; flex: none; margin: 0; white-space: nowrap; padding-inline: 4px; }
 .sidebar .footer-nav .nav-copy { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .sidebar .nav-icon .icon, .footer-row .icon { transition: transform .35s var(--ease-spring); }
 .sidebar .footer-nav > *:hover:not(:disabled) .icon, .footer-row .icon-button:hover:not(:disabled) .icon { transform: scale(1.14) rotate(-7deg); }
@@ -306,7 +309,7 @@ body[data-stage="tool"]:not(.in-workspace) .page-inner, #settings-panel .page-in
   padding: var(--s-7) var(--s-8); gap: var(--s-5); border-radius: 24px;
   box-shadow: 0 0 0 1px rgb(255 255 255 / .14), inset 0 1px 0 rgb(255 255 255 / .08), 0 30px 64px -26px rgb(0 0 0 / .85);
 }
-#server-list > .server-row:only-child .server-card-top { padding: var(--s-6) var(--s-8); }
+#server-list > .server-row:only-child .server-card-top { margin: calc(var(--s-6) - var(--s-7)) 0 auto; }
 #server-list > .server-row:only-child .server-card-top::after {
   background: linear-gradient(0deg, rgb(7 10 18 / .96) 0%, rgb(7 10 18 / .80) 32%, rgb(7 10 18 / .16) 66%, rgb(7 10 18 / .30) 100%);
 }
@@ -357,7 +360,12 @@ body[data-stage="tool"]:not(.in-workspace) .page-inner, #settings-panel .page-in
 }
 @media (max-width: 750px) { #home-panel .home-library .server-list:not([hidden]) { --columns: 1; } }
 .home-library .server-row, .home-library .server-row:not([aria-disabled="true"]):hover { position: relative; isolation: isolate; overflow: hidden; min-height: 308px; justify-content: flex-end; gap: var(--s-4); padding: var(--s-6); border: 0; border-radius: 20px; background: #0B0F18; box-shadow: 0 0 0 1px rgb(255 255 255 / .13), 0 24px 50px -22px rgb(0 0 0 / .8); }
-.home-library .server-card-top { position: absolute; inset: 0; z-index: -1; min-height: 0; margin: 0; padding: var(--s-5); border-radius: inherit; background: none; }
+/* Only the landscape fills the card. Keep the photo and status in flow above wrapping names. */
+.home-library .server-card-top {
+  position: static; z-index: -1; isolation: auto; overflow: visible; flex: none;
+  min-height: 0; margin: calc(var(--s-5) - var(--s-6)) calc(var(--s-5) - var(--s-6)) auto;
+  padding: 0; border-radius: inherit; background: none;
+}
 .home-library .server-card-top::before { inset: 0; filter: none; background: var(--day-s) center 30% / cover no-repeat; transition: transform .9s var(--ease-out); }
 .home-library .server-card-top::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(0deg, rgb(7 10 18 / .97), rgb(7 10 18 / .86) 40%, transparent 78%); }
 #server-list .server-card-top .server-card-art { width: 38px; height: 38px; border: 0; border-radius: 11px; background: #11151E; color: var(--stage-ink-2); box-shadow: none; }
@@ -367,6 +375,7 @@ body[data-stage="tool"]:not(.in-workspace) .page-inner, #settings-panel .page-in
 .home-library .server-card-copy .server-row-name[aria-disabled="true"] { color: var(--stage-ink-2); }
 .home-library .server-card-meta { color: var(--stage-ink-2); }
 .home-library .server-card-address { margin-top: var(--s-4); padding-top: var(--s-4); }
+.home-library .server-card-address .server-address-copy { margin-right: 0; }
 .home-library .server-card-address .server-address-value { font-size: 12.5px; }
 .home-library .server-row-actions { margin: -4px 0 -6px; }
 .home-library .server-row-actions .button-danger, .home-library .server-row-actions .button-danger:disabled { background: none; }
@@ -452,6 +461,24 @@ input:is(.switch, [role="switch"])::after { transition: transform .3s var(--ease
 @media (max-width:940px) {
   .sidebar .brand-name, .sidebar .nav-tabs .nav-copy { display:none; }
   .sidebar .nav-tabs .nav-icon { display:grid; }
+}
+/* Increased zoom can leave less room than the minimum desktop window.
+   Give Worlds and the action buttons their own row below the window controls. */
+@media (max-width: 840px) {
+  :root { --bar-h: 88px; }
+  body .sidebar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-rows: 44px 44px;
+    gap: 0 5px;
+    padding-inline: var(--edge) !important;
+  }
+  .sidebar .sidebar-brand { grid-area: 1 / 1; }
+  .sidebar .nav-tabs { grid-area: 1 / 2 / 2 / -1; justify-self: start; }
+  .sidebar .rail-section { grid-area: 2 / 1 / 3 / 3; padding-left: 0; }
+  .sidebar .rail-section::before { display: none; }
+  .sidebar .command-open { grid-area: 2 / 3; }
+  .sidebar .sidebar-footer { grid-area: 2 / 4; }
 }
 #setup-extras { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr)); margin-block:16px; }
 #setup-extras .overview-extra { background:var(--c-surface-2); border:1px solid var(--c-border); border-radius:12px; padding:14px; min-width:0; }

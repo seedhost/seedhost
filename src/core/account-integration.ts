@@ -53,10 +53,22 @@ export class AccountIntegration {
   retractWaitMs=4000;
   /** Closed groups whose delivered invitations were withdrawn during this run (also remembered on disk, per account). */
   private readonly retracted=new Set<string>();
+  private closed=false;
+  private checkInviteActive(){
+    if(this.closed||this.app?.isClosing)throw new Error('SeedHost is closing. Reopen Friends to check this invitation.');
+  }
+  private sending?:{group:string;settled:Promise<void>};
+  private readonly detachLeave?:()=>void;
   /** The session token whose PC version the directory already has (reported once per sign-in and run). */
   private versionReported?:string;
   constructor(private root:string,private readonly identity:PeerIdentity,private vault:Vault,private app:SeedHostApplication,endpoint?:AccountEndpoint,
-    private readonly options:{appVersion?:string;platform?:string}={}){if(endpoint)this.client=new AccountClient(identity,endpoint);}
+    private readonly options:{appVersion?:string;platform?:string}={}){
+    if(endpoint){
+      this.client=new AccountClient(identity,endpoint);
+      // Account-only integrations have no hosting lifecycle to observe.
+      if(app&&'onGroupLeaving' in app)this.detachLeave=app.onGroupLeaving(fingerprint=>this.prepareLeave(fingerprint));
+    }
+  }
   /** Best effort: tell the directory which SeedHost this PC runs. Directories before 0.9 answer "Unsupported account
    *  operation"; that, offline and every other failure is ignored (it is retried on the next sign-in or start). */
   private async reportVersion(s:Session):Promise<void>{
@@ -66,49 +78,87 @@ export class AccountIntegration {
   }
   /** Whether the directory speaks protocol 2 (profiles); an older answer is re-checked after ten minutes. */
   private support?:{supported:boolean;features:string[];at:number};
-  private sessionCache?:{key:string;session:Session};
-  private profileOwner='';
-  private readonly profileCache=new Map<string,{at:number;profile:PublicProfile|null}>();
-  private readonly photoCache=new Map<string,string|null>();
+  private sessionCache?:{key:string;session:Session|null};
+  private sessionRevision=0;
+  private statusRead=0;
+  private confirmedStatus=0;
+  private profileOrder=0;
+  private readonly profileCache=new Map<string,{at:number;order:number;profile:PublicProfile|null}>();
+  private readonly photoCache=new Map<string,string>();
   private readonly photoFetches=new Map<string,Promise<string|null>>();
   private photoSlots=0;
   private readonly photoQueue:(()=>void)[]=[];
   private get file(){return path.join(this.root,'account.enc');}
   private async load():Promise<Session|null>{
     if(!this.client)return null;
-    let info;
-    try{info=await stat(this.file,{bigint:true});}
-    catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT'){this.sessionCache=undefined;return null;}throw e;}
-    const key=`${info.ino}:${info.size}:${info.mtimeNs}`;
-    if(this.sessionCache&&this.sessionCache.key===key)return {...this.sessionCache.session};
-    let bytes:Buffer;
-    try{bytes=await sessionIO(()=>readFile(this.file));}
-    catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT'){this.sessionCache=undefined;return null;}throw e;}
+    const revision=this.sessionRevision;
+    let key:string,bytes:Buffer;
+    try{
+      const info=await stat(this.file,{bigint:true});
+      if(revision!==this.sessionRevision)return this.load();
+      key=`${info.ino}:${info.size}:${info.mtimeNs}`;
+      if(this.sessionCache?.key===key)return this.sessionCache.session?{...this.sessionCache.session}:null;
+      bytes=await sessionIO(()=>readFile(this.file));
+    }catch(e){
+      if(revision!==this.sessionRevision)return this.load();
+      if((e as NodeJS.ErrnoException).code==='ENOENT'){this.sessionCache=undefined;return null;}
+      throw e;
+    }
+    // The old file may still have been open when a local session changed or a newer read populated the cache.
+    if(revision!==this.sessionRevision||this.sessionCache?.key===key)return this.load();
     try {
       const v=JSON.parse(this.vault.decrypt(bytes)) as Session;
       if(!fingerprintOK(v.token)||accountUsername(v.username)!==v.username||!Number.isSafeInteger(v.expiresAt)||v.service?.fingerprint!==this.client.endpoint.fingerprint)throw new Error();
+      if(this.sessionCache?.session?.token!==v.token)this.profileCache.clear();
       this.sessionCache={key,session:{...v}};
       return v;
     }catch{this.sessionCache=undefined;throw new Error('Saved account could not be read; it was left unchanged');}
   }
   private async store(s:Session){
     const encrypted=this.vault.encrypt(JSON.stringify(s));
-    this.sessionCache=undefined;
     await sessionIO(()=>durableWriteFile(this.file,encrypted,{ensureDir:true,mode:0o600}),[250]);
+    this.sessionRevision++;this.sessionCache=undefined;this.profileCache.clear();
+  }
+  /** Current local link only. Never make a directory request to authorize a saved Premium session. */
+  async localUsername():Promise<string|null>{
+    const session=await this.load();
+    return session&&session.expiresAt>Date.now()?session.username:null;
   }
   async status(){
     if(!this.client)return {configured:false,signedIn:false,online:false,username:null,detail:'Online accounts are not connected in this build yet. Local hosting still works.'};
-    const s=await this.load();if(!s||s.expiresAt<=Date.now())return {configured:true,directoryFingerprint:this.client.endpoint.fingerprint,signedIn:false,online:true,username:null,detail:'Create an account or sign in to this account directory.'};
+    const directoryFingerprint=this.client.endpoint.fingerprint;
+    // A sign-in or sign-out can finish during the directory round trip. Recheck once against the new session.
+    for(let attempt=0;attempt<2;attempt++){
+      const order=++this.statusRead;
+      const s=await this.load();
+      if(!s||s.expiresAt<=Date.now())return {configured:true,directoryFingerprint,signedIn:false,online:true,username:null,
+        detail:this.sessionCache?.session===null?'Your session expired. Sign in again.':'Create an account or sign in to this account directory.'};
+      const reply=await this.readStatus(this.client,s);
+      // The saved profile can change while a directory read is in flight.
+      await this.load();
+      const cache=this.sessionCache;
+      if(cache?.session?.token!==s.token)continue;
+      // A refused token must not come back from an older poll or offline fallback. A new session changes the file key.
+      if(!reply.signedIn){cache.session=null;this.profileCache.clear();return {configured:true,directoryFingerprint,...reply};}
+      const current=cache.session;
+      // A verified rename on another PC changes the in-memory identity, never the encrypted file.
+      if(reply.online&&order>this.confirmedStatus){
+        this.confirmedStatus=order;
+        if(current.username!==reply.username){current.username=reply.username;this.profileCache.clear();}
+      }
+      return {configured:true,directoryFingerprint,...reply,username:current.username};
+    }
+    throw new Error('Your account changed. Check again.');
+  }
+  private async readStatus(client:AccountClient,s:Session){
     try {
-      const me=await this.client.call('me',{token:s.token});
+      const me=await client.call('me',{token:s.token});
       if(!me||Object.keys(me).join(',')!=='username'||accountUsername(me.username)!==me.username)throw new Error('Invalid account service reply');
-      // The authenticated token/device binding is authority; usernames may change on another PC.
-      // Status stays read-only, so it cannot overwrite a concurrent encrypted login or logout.
       await this.reportVersion(s);
-      return {configured:true,directoryFingerprint:this.client.endpoint.fingerprint,signedIn:true,online:true,username:me.username,detail:'Signed in · '+this.client.endpoint.host};
+      return {signedIn:true,online:true,username:me.username,detail:'Signed in · '+client.endpoint.host};
     }catch(e){
-      if((e as Error).message==='Sign in again')return {configured:true,directoryFingerprint:this.client.endpoint.fingerprint,signedIn:false,online:true,username:null,detail:'Your session expired. Sign in again.'};
-      return {configured:true,directoryFingerprint:this.client.endpoint.fingerprint,signedIn:true,online:false,username:s.username,detail:'Account service is unavailable. Your local world is unaffected.'};
+      if((e as Error).message==='Sign in again')return {signedIn:false,online:true,username:null,detail:'Your session expired. Sign in again.'};
+      return {signedIn:true,online:false,username:s.username,detail:'Account service is unavailable. Your local world is unaffected.'};
     }
   }
   private async exclusive<T>(work:()=>Promise<T>):Promise<T>{if(this.busy)throw new Error('An account operation is already in progress');this.busy=true;try{return await work();}finally{this.busy=false;}}
@@ -116,7 +166,7 @@ export class AccountIntegration {
     return this.exclusive(async()=>{
       if(!this.client)throw new Error('Online accounts are not connected in this build yet');
       const reply=await this.client.call(op,input);
-      const status=await this.startSession(reply,input.username);
+      const status=await this.startSession(reply,input.username,op);
       // A new account gets its recovery code right away: later, a forgotten password can't be proven any more.
       return op==='register'?{...status,...await this.recoveryCode(input.password).catch(()=>({}))}:status;
     });
@@ -129,7 +179,7 @@ export class AccountIntegration {
       try{reply=await this.client.call('recover',{username:accountUsername(input.username),code:accountRecoveryCode(input.code),password:accountPassword(input.password)});}
       // A directory from before recovery codes asks for a sign-in instead.
       catch(e){if(['Unsupported account operation','Sign in again'].includes((e as Error).message))throw new Error(NO_RECOVERY);throw e;}
-      const status=await this.startSession(reply,input.username);
+      const status=await this.startSession(reply,input.username,'recover');
       return {...status,...await this.recoveryCode(input.password).catch(()=>({}))};
     });
   }
@@ -145,11 +195,23 @@ export class AccountIntegration {
     accountRecoveryCode(reply.code);
     return {recoveryCode:reply.code};
   }
-  private async startSession(reply:any,username:string){
+  private async startSession(reply:any,username:string,op:'register'|'login'|'recover'){
       if(!this.client)throw new Error('Online accounts are not connected in this build yet');
       if(reply.username!==accountUsername(username)||!fingerprintOK(reply.token)||!Number.isSafeInteger(reply.expiresAt)||reply.expiresAt<=Date.now())throw new Error('Invalid account service reply');
       const session={...reply,service:this.client.endpoint};
-      await this.store(session);await this.reportVersion(session);return this.status();
+      // The directory has already committed. Repeating signup or using the same recovery code will fail.
+      try{
+        await this.store(session);
+        await this.reportVersion(session);
+        const status=await this.status();
+        if(!status.signedIn)throw new Error(status.detail);
+        return status;
+      }catch(cause){
+        const message=op==='register'?'Account created, but this PC couldn’t confirm your session. Log in with the same username and password.'
+          :op==='recover'?'Password changed, but this PC couldn’t confirm your session. Log in with your new password.'
+          :'This PC couldn’t confirm your session. Try Log in again.';
+        throw new Error(message,{cause});
+      }
   }
   async updateProfile(input:{username:string;currentPassword:string;newPassword?:string}) {
     return this.exclusive(async()=>{
@@ -183,13 +245,30 @@ export class AccountIntegration {
     if(!reply||Object.keys(reply).sort().join(',')!=='expiresAt,ticket'||typeof reply.ticket!=='string'||!/^[a-f0-9]{64}$/.test(reply.ticket))throw new Error('Invalid account service reply');
     return reply.ticket;
   }
-  private async call(op:string,p:Record<string,unknown>={}){const s=await this.load();if(!s||!this.client)throw new Error('Sign in first');return this.client.call(op,{token:s.token,...p});}
+  private async confirmAccount(expected:Session){
+    const s=await this.load();
+    if(s?.token!==expected.token||s.service.fingerprint!==expected.service.fingerprint)throw new Error('The account changed. Check Friends before trying again.');
+  }
+  private async call(op:string,p:Record<string,unknown>={},expected?:Session){
+    const s=await this.load();if(!s||!this.client)throw new Error('Sign in first');
+    if(expected&&s.token!==expected.token)throw new Error('The account changed. Check Friends before trying again.');
+    if(op==='send')this.checkInviteActive();
+    const reply=await this.client.call(op,{token:s.token,...p});
+    if(expected)await this.confirmAccount(expected);
+    return reply;
+  }
   private socialObject(value:any,keys:string) {
     if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!==keys)throw new Error('Invalid friendship reply');
   }
   private socialId(id:unknown):string {if(typeof id!=='string'||! /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id))throw new Error('Invalid friend request');return id;}
+  private async friendRead(op:'friend-inbox'|'friend-list'|'friend-presence') {
+    const s=await this.load();if(!s||!this.client)throw new Error('Sign in first');
+    const reply=await this.client.call(op,{token:s.token});
+    await this.checkProfileViewer(s);
+    return reply;
+  }
   private async socialInbox() {
-    const reply=await this.call('friend-inbox');this.socialObject(reply,'requests,sent');
+    const reply=await this.friendRead('friend-inbox');this.socialObject(reply,'requests,sent');
     const minExpiry=Date.now()-CLOCK_SKEW_MS;
     for(const [key,name,max] of [['requests','from',100],['sent','username',30]] as const){
       if(!Array.isArray(reply[key])||reply[key].length>max)throw new Error('Invalid friendship inbox');
@@ -199,7 +278,7 @@ export class AccountIntegration {
     return reply as {requests:{id:string;from:string;expiresAt:number}[];sent:{id:string;username:string;expiresAt:number}[]};
   }
   async socialFriends():Promise<{username:string;since:number}[]> {
-    const reply=await this.call('friend-list');this.socialObject(reply,'friends');
+    const reply=await this.friendRead('friend-list');this.socialObject(reply,'friends');
     // The directory's clock is not this PC's clock: a friendship created a moment ago must not make the whole list
     // (and the acceptance readback that depends on it) unreadable because of a few seconds of skew.
     if(!Array.isArray(reply.friends)||reply.friends.length>1000)throw new Error('Invalid friendship list');
@@ -215,7 +294,12 @@ export class AccountIntegration {
       if(e instanceof AccountOperationError&&refusals.has(e.message))throw e;
       throw new Error('Friendship may have changed, but the reply could not be verified. Refresh friends and requests before trying again.');
     }
-    try{return await verify(reply);}catch{throw new Error('Friendship may have changed, but authoritative verification failed. Refresh friends and requests before trying again.');}
+    try{
+      await this.confirmAccount(session);
+      const result=await verify(reply);
+      await this.confirmAccount(session);
+      return result;
+    }catch{throw new Error('Friendship may have changed, but authoritative verification failed. Refresh friends and requests before trying again.');}
   }
   async socialSend(input:string):Promise<{sent:true;username:string;id:string}|{added:true;username:string}> {return this.exclusive(async()=>{
     const username=accountUsername(input);
@@ -228,7 +312,14 @@ export class AccountIntegration {
       }
       this.socialObject(reply,'id,sent,username');this.socialId(reply.id);
       if(reply.sent!==true||reply.username!==username)throw new Error('Invalid friendship reply');
-      if(!(await this.socialInbox()).sent.some(r=>r.id===reply.id&&r.username===username))throw new Error('Friend request delivery could not be verified');
+      const inbox=await this.socialInbox();
+      if(!inbox.sent.some(r=>r.id===reply.id&&r.username===username)){
+        // The other PC can accept before this one receives its send receipt. Absence
+        // alone also means decline, so require a confirmed friendship on this account.
+        if(!inbox.requests.some(r=>r.from===username)&&!inbox.sent.some(r=>r.username===username)&&
+          (await this.socialFriends()).some(r=>r.username===username))return {added:true as const,username};
+        throw new Error('Friend request delivery could not be verified');
+      }
       return {sent:true as const,username,id:reply.id};
     });
   });}
@@ -275,7 +366,7 @@ export class AccountIntegration {
   /** Which friends have SeedHost open right now. A directory without online status is asked nothing. */
   async socialPresence():Promise<{supported:boolean;online:string[]}>{
     if(!(await this.directoryFeatures()).includes('presence'))return {supported:false,online:[]};
-    const reply=await this.call('friend-presence');this.socialObject(reply,'online');
+    const reply=await this.friendRead('friend-presence');this.socialObject(reply,'online');
     if(!Array.isArray(reply.online)||reply.online.length>1000)throw new Error('Invalid online list');
     const names=new Set<string>();
     for(const name of reply.online){if(accountUsername(name)!==name||names.has(name))throw new Error('Invalid online list');names.add(name);}
@@ -286,11 +377,16 @@ export class AccountIntegration {
     if(accountUsername(value.username)!==value.username||(allowed&&!allowed.has(value.username))||profileColor(value.color)!==value.color||profileBio(value.bio)!==value.bio||!(value.photo===null||fingerprintOK(value.photo)))throw new Error('Invalid profile reply');
     return {username:value.username,color:value.color,bio:value.bio,photo:value.photo};
   }
-  private rememberProfile(name:string,entry:{at:number;profile:PublicProfile|null}){
-    this.profileCache.delete(name);this.profileCache.set(name,entry);
+  private async checkProfileViewer(s:Session){
+    const current=await this.load();
+    if(current?.token!==s.token||current.username!==s.username)throw new Error('Account changed. Open your profile again.');
+  }
+  private rememberProfile(name:string,entry:{at:number;profile:PublicProfile|null},order=++this.profileOrder){
+    if((this.profileCache.get(name)?.order??0)>order)return;
+    this.profileCache.delete(name);this.profileCache.set(name,{...entry,order});
     while(this.profileCache.size>MAX_PROFILE_CACHE)this.profileCache.delete(this.profileCache.keys().next().value!);
   }
-  private rememberPhoto(hash:string,url:string|null){
+  private rememberPhoto(hash:string,url:string){
     this.photoCache.delete(hash);this.photoCache.set(hash,url);
     while(this.photoCache.size>MAX_PHOTO_CACHE)this.photoCache.delete(this.photoCache.keys().next().value!);
   }
@@ -312,19 +408,17 @@ export class AccountIntegration {
     try{return await work();}finally{this.photoSlots--;this.photoQueue.shift()?.();}
   }
   private async fetchPhoto(username:string,hash:string):Promise<string|null>{
-    let reply:any;
-    try{reply=await this.call('profile-photo',{username});}
-    catch(e){if(e instanceof AccountOperationError)this.rememberPhoto(hash,null);return null;}
-    let url:string|null=null;
+    // A refusal or mismatched revision can be temporary. Cache only a verified image, never the fallback.
     try{
+      const reply=await this.call('profile-photo',{username});
       this.socialObject(reply,'data,photo,username');
       if(reply.username!==username||reply.photo!==hash||typeof reply.data!=='string')throw new Error();
       const bytes=Buffer.from(reply.data,'base64');
       if(bytes.toString('base64')!==reply.data||createHash('sha256').update(bytes).digest('hex')!==hash)throw new Error();
-      url=`data:image/${validateProfilePhoto(bytes).type};base64,${reply.data}`;
-    }catch{url=null;}
-    this.rememberPhoto(hash,url);
-    return url;
+      const url=`data:image/${validateProfilePhoto(bytes).type};base64,${reply.data}`;
+      this.rememberPhoto(hash,url);
+      return url;
+    }catch{return null;}
   }
   private async shown(profile:PublicProfile){return {...profile,photo:await this.photoUrl(profile.username,profile.photo)};}
   /** The look of the named accounts this account may see (itself, friends, people asking to be friends, its hosting
@@ -332,7 +426,8 @@ export class AccountIntegration {
   async profiles(input:unknown[],options:{fresh?:boolean}={}):Promise<{supported:boolean;profiles:PublicProfile[]}>{
     const s=await this.load();if(!s||!this.client)throw new Error('Sign in first');
     if(!(await this.profileSupport()))return {supported:false,profiles:[]};
-    if(this.profileOwner!==s.username){this.profileOwner=s.username;this.profileCache.clear();}
+    await this.checkProfileViewer(s);
+    const order=++this.profileOrder;
     const names=[...new Set((Array.isArray(input)?input:[]).flatMap(n=>{try{return [accountUsername(n)];}catch{return [];}}))].slice(0,MAX_PROFILE_BATCH);
     const now=Date.now(),wanted:string[]=[];
     for(const n of names){
@@ -345,24 +440,32 @@ export class AccountIntegration {
       }
     }
     if(wanted.length){
-      const reply=await this.call('profile-get',{usernames:wanted});this.socialObject(reply,'profiles');
+      const reply=await this.client.call('profile-get',{token:s.token,usernames:wanted});
+      await this.checkProfileViewer(s);this.socialObject(reply,'profiles');
       const allowed=new Set(wanted);
       if(!Array.isArray(reply.profiles)||reply.profiles.length>wanted.length)throw new Error('Invalid profile reply');
       const found=new Map<string,PublicProfile>(reply.profiles.map((r:unknown)=>{const p=this.profileReply(r,allowed);return [p.username,p] as const;}));
-      for(const name of wanted)this.rememberProfile(name,{at:now,profile:found.get(name)??null});
+      for(const name of wanted)this.rememberProfile(name,{at:now,profile:found.get(name)??null},order);
     }
     const visible=names.map(n=>this.profileCache.get(n)?.profile).filter((p):p is PublicProfile=>Boolean(p));
-    return {supported:true,profiles:await Promise.all(visible.map(p=>this.shown(p)))};
+    const profiles=await Promise.all(visible.map(p=>this.shown(p)));
+    await this.checkProfileViewer(s);
+    return {supported:true,profiles};
   }
   async saveProfileLook(input:{color:unknown;bio:unknown}){return this.exclusive(async()=>{
     if(!input||typeof input!=='object'||Object.keys(input).sort().join(',')!=='bio,color')throw new Error('Invalid profile');
     const color=profileColor(input.color),bio=profileBio(input.bio);
     const s=await this.load();if(!s||!this.client)throw new Error('Sign in first');
     if(!(await this.profileSupport()))throw new Error(OLD_DIRECTORY);
-    const profile=this.profileReply(await this.call('profile-set',{color,bio}));
+    // Never resolve the target again via call() after delayed capability discovery.
+    await this.checkProfileViewer(s);
+    const profile=this.profileReply(await this.client.call('profile-set',{token:s.token,color,bio}));
+    await this.checkProfileViewer(s);
     if(profile.username!==s.username||profile.color!==color||profile.bio!==bio)throw new Error('Your profile could not be confirmed. Open it again to check.');
     this.rememberProfile(profile.username,{at:Date.now(),profile});
-    return {supported:true,profile:await this.shown(profile)};
+    const shown=await this.shown(profile);
+    await this.checkProfileViewer(s);
+    return {supported:true,profile:shown};
   });}
   /** `data` is a base64 PNG or WebP already cropped and shrunk by the app; null removes the photo. */
   async setProfilePhoto(data:string|null){return this.exclusive(async()=>{
@@ -374,13 +477,15 @@ export class AccountIntegration {
     }
     const s=await this.load();if(!s||!this.client)throw new Error('Sign in first');
     if(!(await this.profileSupport()))throw new Error(OLD_DIRECTORY);
-    const reply=bytes?await this.client.call('profile-photo-set',{token:s.token,size:bytes.length},bytes):await this.call('profile-photo-remove');
+    await this.checkProfileViewer(s);
+    const reply=bytes?await this.client.call('profile-photo-set',{token:s.token,size:bytes.length},bytes):await this.client.call('profile-photo-remove',{token:s.token});
+    await this.checkProfileViewer(s);
     this.socialObject(reply,'photo');
     const hash=bytes?createHash('sha256').update(bytes).digest('hex'):null;
     if(reply.photo!==hash)throw new Error('Your photo could not be confirmed. Open your profile again to check.');
     if(bytes&&hash&&photoType)this.rememberPhoto(hash,`data:image/${photoType};base64,${data}`);
     const [profile]=(await this.profiles([s.username],{fresh:true})).profiles;
-    if(!profile||(profile.photo===null)!==(hash===null))throw new Error('Your photo could not be confirmed. Open your profile again to check.');
+    if(!profile||profile.photo!==(data?`data:image/${photoType};base64,${data}`:null))throw new Error('Your photo could not be confirmed. Open your profile again to check.');
     return {supported:true,profile};
   });}
   async logout(){return this.exclusive(async()=>{
@@ -391,17 +496,24 @@ export class AccountIntegration {
     try{await this.call('logout');}
     catch(e){
       if(e instanceof AccountOperationError){if(e.message!=='Sign in again')throw e;}
-      else if(/^Sign in first$/.test((e as Error)?.message))throw e;
+      // Nothing saved here. A session the directory already refused is still saved, and is removed below.
+      else if(/^Sign in first$/.test((e as Error)?.message)){if(this.sessionCache?.session!==null)throw e;}
       else unreachable=true;
     }
-    this.sessionCache=undefined;
     await rm(this.file,{force:true});
+    this.sessionRevision++;this.sessionCache=undefined;this.profileCache.clear();
     const status=await this.status();
     return unreachable?{...status,detail:'Signed out on this PC. The account service could not be reached, so this PC’s old session stays valid there until it expires.'}:status;
   });}
   async send(username:string,group:{fingerprint:string;serverId:string|null}){return this.exclusive(async()=>{
     if(!group||typeof group!=='object'||!fingerprintOK(group.fingerprint)||!(group.serverId===null||typeof group.serverId==='string'))throw new Error('Invalid hosting group');
-    const found=await this.call('lookup',{username:accountUsername(username)});
+    const work=this.sendToGroup(username,group);
+    this.sending={group:group.fingerprint,settled:work.then(()=>{},()=>{})};
+    try{return await work;}finally{this.sending=undefined;}
+  });}
+  private async sendToGroup(username:string,group:{fingerprint:string;serverId:string|null}){
+    const session=await this.load();if(!session)throw new Error('Sign in first');
+    const found=await this.call('lookup',{username:accountUsername(username)},session);
     if(found.username!==accountUsername(username)||!Array.isArray(found.devices)||!found.devices.length||found.devices.length>8||!found.devices.every((v:unknown)=>fingerprintOK(v)))throw new Error('Invalid account lookup reply');
     // Directories from 0.9 say which version each PC reports (null: an app too old to report one). Older ones say nothing.
     const versionKnown=Array.isArray(found.versions)&&found.versions.length===found.devices.length;
@@ -413,8 +525,10 @@ export class AccountIntegration {
     const delivered:string[]=[];let refused:unknown;
     for(const [i,fingerprint] of (found.devices as string[]).entries()){
       try{
+        await this.confirmAccount(session);
+        this.checkInviteActive();
         const invite=await this.app.createInviteForGroup(group.fingerprint,fingerprint,group.serverId);
-        const sent=await this.call('send',{username:found.username,fingerprint,code:invite.code});
+        const sent=await this.call('send',{username:found.username,fingerprint,code:invite.code},session);
         if(typeof sent.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(sent.id))throw new Error('Invalid invitation reply');
         // The version shown is that of the most recently used PC that was invited.
         if(!delivered.length&&versionKnown&&validAppVersion(found.versions[i]))friendVersion=found.versions[i];
@@ -422,14 +536,14 @@ export class AccountIntegration {
       }catch(error){refused??=error;} // One PC may be in the group already; the others are still invited.
     }
     if(!delivered.length)throw refused;
-    const inbox=await this.call('sent');
+    const inbox=await this.call('sent',{},session);
     if(!Array.isArray(inbox.ids)||!delivered.some(id=>inbox.ids.includes(id)))throw new Error('Invitation delivery could not be verified');
     const name='@'+found.username;
     const versionWarning=!versionKnown||!tooOldForGroups(friendVersion)?null
       :(friendVersion?`${name} has SeedHost ${friendVersion}, which is older than ${GROUP_MIN_LABEL}.`:`${name}’s SeedHost is older than ${GROUP_MIN_LABEL}.`)
         +` Older versions may not be able to accept your invitation or host with your group. Ask them to update SeedHost (Settings → App → Updates), then accept.`;
     return {username:found.username,group:group.fingerprint,friendVersion,versionWarning};
-  });}
+  }
   private validateRequest(r:any){
     if(!r||typeof r.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(r.id)||accountUsername(r.from)!==r.from||typeof r.code!=='string'||r.code.length>1500||!Number.isSafeInteger(r.expiresAt))throw new Error('Invalid friend request reply');
     const invite=decodeInvite(r.code);if(invite.expiresAt*1000!==r.expiresAt)throw new Error('Invalid friend request expiry');
@@ -440,8 +554,8 @@ export class AccountIntegration {
       // The sender's SeedHost version, when the directory knows (null: too old to report one; absent: unknown).
       ...('fromVersion' in r?{fromVersion:validAppVersion(r.fromVersion)?r.fromVersion as string:null}:{})};
   }
-  async requests(){
-    const reply=await this.call('inbox');if(!Array.isArray(reply.requests)||reply.requests.length>100)throw new Error('Invalid invitation inbox');
+  async requests(session?:Session){
+    const reply=await this.call('inbox',{},session);if(!Array.isArray(reply.requests)||reply.requests.length>100)throw new Error('Invalid invitation inbox');
     // Newest first, whatever order the directory used (directories before this version list the oldest first).
     return reply.requests.map((r:any)=>this.validateRequest(r)).sort((a:InvitationPreview,b:InvitationPreview)=>b.expiresAt-a.expiresAt);
   }
@@ -452,12 +566,14 @@ export class AccountIntegration {
     return this.acceptInvitation(id,ctx).catch((error:unknown)=>{throw acceptFailureError(error,ctx);});
   }
   private async acceptInvitation(id:string,ctx:AcceptContext){return this.exclusive(async()=>{
-    const r=await this.call('request',{id});const preview=this.validateRequest(r);if(r.id!==id)throw new Error('Invalid friend request');
+    const s=await this.load();if(!s)throw new Error('Sign in first');
+    const r=await this.call('request',{id},s);const preview=this.validateRequest(r);if(r.id!==id)throw new Error('Invalid friend request');
     Object.assign(ctx,{from:preview.from,group:preview.group,endpoint:preview.controlEndpoint,...('fromVersion' in preview?{fromVersion:preview.fromVersion}:{})});
     const invitation=decodeInvite(r.code);
-    const s=(await this.load())!;
     // Per-server hosting: without a serverId this records membership only — bound to the selected world when one
     // exists, otherwise as a separate pending group. No world is created, downloaded or started here.
+    await this.confirmAccount(s);
+    this.checkInviteActive();
     const joined=await this.app.joinHostingGroup({code:r.code,name:s.username}).catch(async(error:unknown)=>{
       if((error as {code?:unknown})?.code==='PEER_AUTHORIZATION_DENIED')throw await this.refusedInvitation({id:r.id,from:r.from,expiresAt:r.expiresAt});
       throw error;
@@ -472,7 +588,7 @@ export class AccountIntegration {
     // …and the relay itself must independently confirm this device's membership before the invitation is dismissed.
     const relayPeer=state.peers.find((peer:any)=>peer.fingerprint===joined.fingerprint);
     if(!relayPeer||!inviteRoutes(invitation).includes(relayPeer.host)||relayPeer.port!==invitation.port||!(await relayFriends(this.identity,relayPeer)).members.some((m)=>m.you&&m.fingerprint===this.identity.fingerprint))throw new Error('Group membership could not be verified. Any durably saved membership was retained; refresh Friends before retrying.');
-    await this.dismissRequest(id);return {joined:true,group:joined.relayName,fingerprint:joined.fingerprint,serverId:joined.serverId,requestId:id};
+    await this.dismissRequest(id,s);return {joined:true,group:joined.relayName,fingerprint:joined.fingerprint,serverId:joined.serverId,requestId:id};
   });}
   /** The invitation's pinned relay refused admission outright. A relay does that only when its group was disbanded, or
    *  it holds no pending invitation or receipt for anyone, so this invitation can never be accepted: remove it from
@@ -491,17 +607,57 @@ export class AccountIntegration {
       :others.some(r=>r.expiresAt>request.expiresAt)?`Accept the newer invitation from ${sender}.`:`Accept the other invitation from ${sender}.`;
     return new Error(`That invitation was for a group ${sender} has since closed, so it was removed. ${next}`);
   }
-  private async dismissRequest(id:string):Promise<InvitationPreview[]>{
+  private async dismissRequest(id:string,joinedSession?:Session):Promise<InvitationPreview[]>{
     let uncertain:unknown;
-    try{await this.call('dismiss',{id});}
-    catch(error){if(!isRetryablePeerError(error))throw error;uncertain=error;}
+    try{await this.call('dismiss',{id},joinedSession);}
+    catch(error){
+      // A friend may have removed the request *after* local and relay enrollment
+      // were both confirmed. Keep Decline and initial request lookup strict.
+      const withdrawn=joinedSession&&error instanceof AccountOperationError&&error.message==='Invitation not found';
+      if(!withdrawn&&!isRetryablePeerError(error))throw error;
+      uncertain=error;
+    }
     // A lost reply does not mean the directory failed to commit. Read the exact recipient/device
     // inbox before reporting success; never replay authentication or discard an unverified request.
-    const remaining=await this.requests();
+    const remaining=await this.requests(joinedSession);
     if(remaining.some((r:InvitationPreview)=>r.id===id))throw uncertain ?? new Error('Invitation dismissal could not be verified');
     return remaining;
   }
   async decline(id:string){return this.exclusive(async()=>{await this.dismissRequest(id);});}
+  /** Directory cleanup is optional. Neither a slow inbox nor an offline directory
+   * can veto leaving a group. A late reply cannot decide which invites to dismiss. */
+  private async leaveStep<T>(work:Promise<T>):Promise<T|null>{
+    let timer:NodeJS.Timeout|undefined;
+    try{return await Promise.race([work.catch(()=>null),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1000);})]);}
+    finally{clearTimeout(timer);}
+  }
+  private async prepareLeave(fingerprint:string){
+    const snapshot=await this.leaveStep((async()=>{
+      const session=await this.load();if(!session)return null;
+      const inbox=await this.call('inbox',{},session);
+      if(!Array.isArray(inbox.requests)||inbox.requests.length>100)return null;
+      const ids:string[]=[];
+      for(const request of inbox.requests){
+        const preview=this.validateRequest(request);
+        if(decodeInvite(request.code).relayFingerprint===fingerprint)ids.push(preview.id);
+      }
+      return {session,ids};
+    })());
+    if(!snapshot?.ids.length)return null;
+    return async()=>{
+      const deadline=Date.now()+1000;
+      const cleaned=await this.leaveStep((async()=>{
+        for(const id of snapshot.ids){
+          if(Date.now()>=deadline)return false;
+          try{await this.call('dismiss',{id},snapshot.session);}
+          catch(error){if(!(error instanceof AccountOperationError&&error.message==='Invitation not found'))throw error;}
+        }
+        const left=await this.requests(snapshot.session);
+        return !left.some((r:InvitationPreview)=>snapshot.ids.includes(r.id));
+      })());
+      if(!cleaned)throw new Error('An old invitation may still be in Friends. Decline it there if needed.');
+    };
+  }
   /**
    * Best effort and never throws: withdraw the invitations this account already delivered for hosting groups that
    * were disbanded or replaced, so friends never see them again. The first failure ends the sweep (a directory from
@@ -509,7 +665,7 @@ export class AccountIntegration {
    * friend's app then removes such an invitation itself when its closed group refuses it.
    */
   async retractClosedGroups(fingerprints:Iterable<string>):Promise<{fingerprint:string;retracted:number|null}[]>{
-    const candidates=[...new Set([...fingerprints].filter(fp=>fingerprintOK(fp)&&!this.retracted.has(fp)))];
+    const candidates=[...new Set([...fingerprints].filter(fp=>fingerprintOK(fp)))];
     if(!candidates.length||!this.client)return [];
     let session:Session|null;
     try{session=await this.load();}catch{return [];}
@@ -518,14 +674,17 @@ export class AccountIntegration {
     // repeating the same groups forever. A closed group can never get new invitations, so once is enough.
     const owner=this.client.endpoint.fingerprint+':'+session.username;
     const done=await this.withdrawnGroups(owner);
-    const wanted=candidates.filter(fp=>!done.has(fp)).slice(0,MAX_RETRACT);
+    const wanted=candidates.filter(fp=>!done.has(fp)&&!this.retracted.has(owner+':'+fp)).slice(0,MAX_RETRACT);
     const results:{fingerprint:string;retracted:number|null}[]=[];
     for(const fingerprint of wanted){
       if(results.some(r=>r.retracted===null)){results.push({fingerprint,retracted:null});continue;}
       try{
-        const reply=await this.client.call('retract',{token:session.token,relayFingerprint:fingerprint});
+        // A send begun before disband may still be waiting for directory delivery.
+        // Drain just that group before permanently marking this owner’s sweep done.
+        if(this.sending?.group===fingerprint)await this.sending.settled;
+        const reply=await this.call('retract',{relayFingerprint:fingerprint},session);
         if(!reply||Object.keys(reply).join(',')!=='retracted'||!Number.isSafeInteger(reply.retracted)||reply.retracted<0)throw new Error('Invalid account service reply');
-        this.retracted.add(fingerprint);done.add(fingerprint);results.push({fingerprint,retracted:reply.retracted});
+        this.retracted.add(owner+':'+fingerprint);done.add(fingerprint);results.push({fingerprint,retracted:reply.retracted});
       }catch{results.push({fingerprint,retracted:null});}
     }
     if(results.some(r=>r.retracted!==null))await this.rememberWithdrawn(owner,done).catch(()=>undefined);
@@ -553,5 +712,5 @@ export class AccountIntegration {
     clearTimeout(timer);
     return result;
   }
-  close(){this.sessionCache=undefined;this.client?.close();}
+  close(){this.closed=true;this.detachLeave?.();this.sessionCache=undefined;this.client?.close();}
 }

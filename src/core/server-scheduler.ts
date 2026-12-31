@@ -1,7 +1,8 @@
 import { constants } from 'node:fs';
-import { lstat, open, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { isOrdinaryFolder } from './atomic-fs.js';
 import { isServerId, newServerId } from './saved-state.js';
 import { syncDirectory } from './snapshots.js';
 
@@ -105,10 +106,17 @@ function validateSavedSchedule(value: unknown): ServerSchedule {
   return { ...input, id: record.id, serverId: record.serverId, nextRunAt: record.nextRunAt, lastRunAt: record.lastRunAt, lastOutcome: record.lastOutcome };
 }
 
+const MAX_SCHEDULE_BYTES = 512 * 1024;
+
+function validateJobs(input: unknown[]): ServerSchedule[] {
+  const jobs = input.map(validateSavedSchedule);
+  if (new Set(jobs.map(job => job.id)).size !== jobs.length) throw new Error('Duplicate schedule identities');
+  return jobs;
+}
+
 async function ordinaryMetadata(root: string, file: string) {
-  const base = await lstat(root);
-  if (!base.isDirectory() || base.isSymbolicLink() || path.resolve(await realpath(root)).toLowerCase() !== path.resolve(root).toLowerCase()) throw new Error('Schedule profile directory is not ordinary');
-  try { const stat = await lstat(file); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 512 * 1024) throw new Error('Schedule metadata must be a bounded ordinary file'); }
+  if (!await isOrdinaryFolder(root)) throw new Error('Schedule profile directory is not ordinary');
+  try { const stat = await lstat(file); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SCHEDULE_BYTES) throw new Error('Schedule metadata must be a bounded ordinary file'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
@@ -120,17 +128,24 @@ export async function readScheduleSnapshot(root: string): Promise<{ jobs: Server
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { jobs: [], revision: null }; throw error; }
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > 512 * 1024) throw new Error('Schedule metadata is oversized');
-    const buffer = Buffer.alloc(512 * 1024 + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > 512 * 1024 || bytesRead !== stat.size) throw new Error('Schedule metadata changed or is oversized');
+    if (!stat.isFile() || stat.size > MAX_SCHEDULE_BYTES) throw new Error('Schedule metadata is oversized');
+    const buffer = Buffer.alloc(stat.size + 1);
+    // A short positional read does not imply EOF. Finish the same bounded
+    // snapshot, then verify the revision as usual before running any job.
+    let bytesRead = 0;
+    while (bytesRead < stat.size) {
+      const chunk = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+      if (chunk.bytesRead === 0) break;
+      bytesRead += chunk.bytesRead;
+    }
+    if (bytesRead > MAX_SCHEDULE_BYTES || bytesRead !== stat.size) throw new Error('Schedule metadata changed or is oversized');
     await ordinaryMetadata(root, file);
     const current = await lstat(file);
     if (current.ino !== stat.ino || current.dev !== stat.dev || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) throw new Error('Schedule metadata changed while reading');
-    const saved = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'));
+    // Replacement characters would silently change a scheduled command before replay.
+    const saved = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, bytesRead)));
     if (!saved || saved.version !== 1 || Object.keys(saved).sort().join(',') !== 'jobs,version' || !Array.isArray(saved.jobs) || saved.jobs.length > 1000) throw new Error('Invalid schedule metadata');
-    const jobs = saved.jobs.map(validateSavedSchedule) as ServerSchedule[];
-    if (new Set(jobs.map(job => job.id)).size !== jobs.length) throw new Error('Duplicate schedule identities');
+    const jobs = validateJobs(saved.jobs);
     return { jobs, revision: createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('hex') };
   } finally { await handle.close(); }
 }
@@ -141,16 +156,17 @@ export async function readSchedules(root: string): Promise<ServerSchedule[]> {
 
 export async function writeSchedules(root: string, jobs: ServerSchedule[], expectedRevision?: string | null): Promise<string> {
   if (jobs.length > 1000) throw new Error('Too many server schedules');
-  const validated = jobs.map(validateSavedSchedule);
+  const validated = validateJobs(jobs);
   const previous = await readScheduleSnapshot(root);
   if (expectedRevision !== undefined && previous.revision !== expectedRevision) throw new Error('Schedule metadata changed; scheduler disabled');
   const file = path.join(root, 'schedules.json');
   await ordinaryMetadata(root, file);
   const bytes = JSON.stringify({ version: 1, jobs: validated });
+  if (Buffer.byteLength(bytes) > MAX_SCHEDULE_BYTES) throw new Error('Schedule metadata is oversized');
   const temporary = file + '.' + randomUUID() + '.tmp';
   const handle = await open(temporary, 'wx', 0o600);
-  try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
   try {
+    try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
     if ((await readScheduleSnapshot(root)).revision !== previous.revision) throw new Error('Schedule metadata changed; scheduler disabled');
     await ordinaryMetadata(root, file); await rename(temporary, file); await syncDirectory(root);
     return createHash('sha256').update(bytes).digest('hex');

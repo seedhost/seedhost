@@ -231,6 +231,56 @@ test('a pre-commit claim failure is retried to one durable ownership application
   await assert.rejects(bob.claimFromRelay(), /already holds|nothing to claim/i, 'a second claim never re-applies the offer');
 });
 
+// Retrying a first download must still perform the original ownership transaction.
+// A download alone is not permission to run or install the server.
+for (const via of ['Start', 'changed revision', 'occupied folder']) test(`first group download interrupted before acceptance: ${via}`, async t => {
+  const root = await workspace(t, 'claim-before-authority-');
+  const { relay, bob } = await parkedGroup(t, root, 'retry-start');
+  const pin = relay.identity.fingerprint;
+  const fault = { injected: false };
+  const restore = injectAcceptTransferFailure(bob.identity.fingerprint, fault);
+  try { await assert.rejects(bob.claimPendingGroup(pin), /Claim did not complete/); }
+  finally { restore(); }
+  await relay.settled();
+  assert.equal(fault.injected, true);
+  const entry = bob.activeServer();
+  const pending = await relay.ledger().status();
+  assert.equal(pending.state, 'offered');
+  assert.equal(pending.offer.target, bob.identity.fingerprint);
+  assert.equal(pending.offer.snapshotId, entry.snapshotId);
+  await assert.rejects(bob.finishPendingInstall(), /not confirmed/);
+  await assert.rejects(readFile(path.join(entry.serverDir, 'world.bin')), { code: 'ENOENT' });
+  const priorRow = JSON.parse(await readFile(path.join(bob.root, 'state.json'), 'utf8'));
+  if (via !== 'Start') {
+    if (via === 'changed revision') entry.snapshotId = 'c'.repeat(64);
+    else {
+      await mkdir(entry.serverDir, { recursive: true });
+      await writeFile(path.join(entry.serverDir, 'mine.txt'), 'player edit');
+    }
+    await assert.rejects(bob.claimFromRelay(), /not confirmed|changed|original|different/i);
+    await relay.settled();
+    assert.deepEqual(await relay.ledger().status(), pending);
+    assert.equal(await bob.ledger().statusOrNull(), undefined);
+    assert.deepEqual(JSON.parse(await readFile(path.join(bob.root, 'state.json'), 'utf8')), priorRow);
+    if (via === 'occupied folder') assert.equal(await readFile(path.join(entry.serverDir, 'mine.txt'), 'utf8'), 'player edit');
+    return;
+  }
+  let observed;
+  bob.options.resolveGroupLaunchProfile = async dir => {
+    observed = { marker: await readFile(path.join(dir, 'world.bin'), 'utf8'), ownership: await bob.ledger().status() };
+    throw new Error('fixture: stopped before resolving a game runtime');
+  };
+  await assert.rejects(bob.startGroupWithApproval(pin, async () => assert.fail('do not launch')), /stopped before resolving/);
+  assert.equal(observed.marker, 'alpha v1');
+  assert.equal(observed.ownership.state, 'owned');
+  assert.equal(observed.ownership.acceptedOfferId, pending.offer.id);
+  assert.equal(observed.ownership.generation, pending.offer.generation);
+  const state = await bob.getState();
+  assert.equal(state.servers.length, 1);
+  assert.equal(state.server.id, entry.id);
+  assert.equal(JSON.parse(await readFile(path.join(bob.root, 'state.json'), 'utf8')).activation, null);
+});
+
 test('an interrupted claim that survived a restart rolls back to the pending group and downloads again', async (t) => {
   const root = await workspace(t, 'claim-rollback-');
   const { relay, bob } = await parkedGroup(t, root, 'rollback');

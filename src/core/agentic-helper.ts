@@ -1,15 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import { freemem } from 'node:os';
-import { readFile } from 'node:fs/promises';
+import { lstat, open, readFile } from 'node:fs/promises';
+import { isModName, modsDirectory, ordinaryDirectory } from './mods.js';
+import { isProjectKey } from './modrinth.js';
 import path from 'node:path';
 import type { SeedHostApplication } from './application.js';
 import type { AiBudgetQuotaView, PremiumClient } from './premium-client.js';
 import type { AgentChatMessage, AgentToolCall, AgentToolSpec } from '../premium/deepseek.js';
 import { listCrashReports, readCrashReport } from './crash-reports.js';
 import { readRustConfig, readRustServerCfgRaw, redactRustConfigForUi, sanitizeRustLogLine } from './rust-config.js';
-import { listRustPlugins, readRustPluginConfig } from './rust-plugins.js';
-import { patchServerProperties } from './server-properties.js';
+import { listRustPlugins, normalizeRustPluginName, pluginConfigHash, readRustPluginConfig, rustPluginVersions } from './rust-plugins.js';
 import { adviseMemory } from './memory-advice.js';
+import { patchServerProperties, readServerProperties, SERVER_PROPERTY_KEYS, type ServerPropertyPatch } from './server-properties.js';
 
 export type AgentActionRisk = 'safe' | 'moderate' | 'destructive';
 export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed';
@@ -17,6 +20,7 @@ export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed';
 export interface AgentActionProposal {
   id: string;
   serverId: string;
+  serverName: string;
   tool: string;
   title: string;
   summary: string;
@@ -80,6 +84,8 @@ const REQUIRES_STOPPED_TOOLS = new Set([
   'edit_server_properties_batch',
   'set_minecraft_memory',
   'edit_rust_config',
+  'remove_rust_plugin',
+  'edit_rust_plugin_config',
   'remove_minecraft_mod',
   'install_modrinth_mod',
   'update_all_mods',
@@ -479,19 +485,71 @@ function messagesToSend(conversation: readonly AgentChatMessage[]): AgentChatMes
   return [system, ...(question ? [question] : []), ...work];
 }
 
+type AgentServer = NonNullable<Awaited<ReturnType<SeedHostApplication['getState']>>['server']>;
+type AgentTarget = Pick<AgentServer, 'id' | 'snapshotId' | 'serverDir' | 'profile'> & {
+  properties: ServerPropertyPatch | null;
+  rustSettings: string | null;
+  rustPlugins: Map<string, string> | null;
+  projects: Map<string, { projectId: string; slug: string; title: string }>;
+};
+
+// A mod can be replaced under the same name without advancing the world's snapshot.
+async function removalIdentity(server: AgentServer, filename: string): Promise<string | null> {
+  if (!isModName(filename) || !server.mods?.server.some(mod => mod.name === filename)) return null;
+  const directory = modsDirectory(server.serverDir, 'server', server.modTarget?.loader);
+  if (!await ordinaryDirectory(directory, false)) return null;
+  const file = path.join(directory, filename);
+  const stat = await lstat(file, { bigint: true });
+  if (!stat.isFile() || stat.size > 512n * 1024n ** 2n) return null;
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const hash = createHash('sha512');
+    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    const end = await handle.stat({ bigint: true });
+    if (stat.dev !== end.dev || stat.ino !== end.ino || stat.ctimeNs !== end.ctimeNs || stat.size !== end.size) return null;
+    return JSON.stringify([directory, filename, hash.digest('hex')]);
+  } finally { await handle.close(); }
+}
+
+// A restore keeps the library ID but replaces the world the user asked about.
+function matchesTarget(server: AgentServer | null, target: AgentTarget | null): boolean {
+  return server?.id === target?.id && server?.serverDir === target?.serverDir && server?.snapshotId === target?.snapshotId;
+}
+
 export class AgenticHelper {
   private readonly conversation: AgentChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   private readonly uiMessages: AgentUiMessage[] = [];
   private readonly proposals = new Map<string, AgentActionProposal>();
+  private readonly approvals = new WeakMap<AgentActionProposal, Promise<AgentActionProposal>>();
+  private readonly proposalTargets = new WeakMap<AgentActionProposal, AgentTarget>();
+  private readonly removalTargets = new WeakMap<AgentActionProposal, string | null>();
   private autoApproveSafe = false;
   private latestQuota: AgentQuotaView | null = null;
+  private accountGeneration: number;
+  private conversationGeneration = 0;
 
   constructor(
     private readonly app: SeedHostApplication,
     private readonly premium: PremiumClient,
-  ) {}
+  ) { this.accountGeneration = premium.accountGeneration; }
+
+  // One helper lives for the whole desktop session, including sign-out and sign-in on a shared PC.
+  private currentConversation(): number {
+    if (this.accountGeneration !== this.premium.accountGeneration) {
+      this.accountGeneration = this.premium.accountGeneration;
+      this.resetConversation();
+      this.autoApproveSafe = false;
+      this.latestQuota = null;
+    }
+    return this.conversationGeneration;
+  }
+
+  private checkConversation(generation: number): void {
+    if (generation !== this.currentConversation()) throw new Error('The account or conversation changed. Send your request again.');
+  }
 
   getState() {
+    this.currentConversation();
     return {
       autoApproveSafeFixes: this.autoApproveSafe,
       quota: this.latestQuota,
@@ -501,19 +559,20 @@ export class AgenticHelper {
   }
 
   setAutoApproveSafeFixes(enabled: boolean): { autoApproveSafeFixes: boolean } {
+    this.currentConversation();
     this.autoApproveSafe = Boolean(enabled);
     return { autoApproveSafeFixes: this.autoApproveSafe };
   }
 
   resetConversation(): void {
+    this.conversationGeneration++;
     this.conversation.length = 1; // keep system prompt
     this.uiMessages.length = 0;
     this.proposals.clear();
   }
 
-  private async buildLiveContextHeader(): Promise<string> {
+  private async buildLiveContextHeader(state: Awaited<ReturnType<SeedHostApplication['getState']>>): Promise<string> {
     try {
-      const state = await this.app.getState();
       const s = state.server;
       if (!s) return '[Active server: none selected yet]';
       const bits: string[] = [
@@ -550,6 +609,7 @@ export class AgenticHelper {
       throw new Error('Enter a message between 1 and 4000 characters');
     }
 
+    const generation = this.currentConversation();
     const userMsg: AgentUiMessage = {
       id: randomUUID(),
       role: 'user',
@@ -558,7 +618,19 @@ export class AgenticHelper {
     };
     this.uiMessages.push(userMsg);
 
-    const contextHeader = await this.buildLiveContextHeader();
+    const initial = await this.app.getState();
+    // Settings and launch profile saves do not advance the world's snapshot revision.
+    const properties = initial.server?.game === 'minecraft'
+      ? await this.app.readServerFile(initial.server.id, 'server.properties').then(file => readServerProperties(file.text)).catch(() => null)
+      : null;
+    const target = initial.server ? {
+      id: initial.server.id, snapshotId: initial.server.snapshotId, serverDir: initial.server.serverDir,
+      profile: initial.server.profile, properties, projects: new Map<string, { projectId: string; slug: string; title: string }>(),
+      rustSettings: initial.server.rust?.config ? JSON.stringify(initial.server.rust.config) : null,
+      rustPlugins: initial.server.game === 'rust' ? await rustPluginVersions(initial.server.serverDir).catch(() => null) : null,
+    } : null;
+    const contextHeader = await this.buildLiveContextHeader(initial);
+    this.checkConversation(generation);
     this.conversation.push({
       role: 'user',
       content: contextHeader ? `${contextHeader}\n${prompt}` : prompt,
@@ -576,6 +648,10 @@ export class AgenticHelper {
         tools: AGENT_TOOL_SPECS,
         countTurn: step === 0,
       });
+      if (!matchesTarget((await this.app.getState()).server, target)) {
+        throw new Error('The selected world changed. Send your request again on the intended world.');
+      }
+      this.checkConversation(generation);
       finalModel = response.model;
       this.latestQuota = response.quota;
 
@@ -601,7 +677,8 @@ export class AgenticHelper {
         const args = safeJsonParse(call.function.arguments);
         const friendly = TOOL_TRACE_LABELS[call.function.name] || `Inspected ${call.function.name.replace(/_/g, ' ')}`;
         try {
-          const output = await this.executeReadOnlyTool(call.function.name, args);
+          const output = await this.executeReadOnlyTool(call.function.name, args, target);
+          this.checkConversation(generation);
           trace.push({ tool: call.function.name, summary: friendly, ok: true });
           this.conversation.push({
             role: 'tool',
@@ -610,6 +687,7 @@ export class AgenticHelper {
             content: output.slice(0, 12_000),
           });
         } catch (error) {
+          this.checkConversation(generation);
           const msg = String((error as Error).message);
           trace.push({ tool: call.function.name, summary: `${friendly} (${msg})`, ok: false });
           this.conversation.push({
@@ -626,12 +704,16 @@ export class AgenticHelper {
         for (const call of mutationCalls) {
           const args = safeJsonParse(call.function.arguments);
           try {
-            const proposal = await this.buildProposal(call.function.name, args);
+            if (!target) throw new Error('Select a world and ask again.');
+            const proposal = await this.buildProposal(call.function.name, args, target);
+            this.checkConversation(generation);
+            this.proposalTargets.set(proposal, target);
             this.proposals.set(proposal.id, proposal);
             createdProposals.push(proposal);
 
             if (this.autoApproveSafe && proposal.risk === 'safe' && SAFE_AUTO_APPROVE_TOOLS.has(proposal.tool)) {
               await this.approveProposal(proposal.id);
+              this.checkConversation(generation);
               this.conversation.push({
                 role: 'tool',
                 tool_call_id: call.id,
@@ -647,6 +729,7 @@ export class AgenticHelper {
               });
             }
           } catch (error) {
+            this.checkConversation(generation);
             const msg = String((error as Error).message);
             trace.push({ tool: call.function.name, summary: `Could not prepare fix: ${msg}`, ok: false });
             this.conversation.push({
@@ -682,9 +765,10 @@ export class AgenticHelper {
     return { reply, quota: this.latestQuota, autoApproveSafeFixes: this.autoApproveSafe };
   }
 
-  private async executeReadOnlyTool(name: string, args: Record<string, unknown>): Promise<string> {
+  private async executeReadOnlyTool(name: string, args: Record<string, unknown>, target: AgentTarget | null): Promise<string> {
     const state = await this.app.getState();
     const server = state.server;
+    if (!matchesTarget(server, target)) throw new Error('Selected world changed');
     if (!server) return JSON.stringify({ error: 'No active server is currently selected in SeedHost.' });
 
     if (name === 'read_server_summary') {
@@ -813,6 +897,7 @@ export class AgenticHelper {
       const query = String(args.query ?? '').trim();
       if (!query) throw new Error('Provide a search query for Modrinth');
       const res = await this.app.searchMods({ query, offset: 0 });
+      for (const hit of res.hits.slice(0, 8)) target?.projects.set(hit.projectId, hit);
       return JSON.stringify({
         totalHits: res.total,
         hits: res.hits.slice(0, 8).map((h: any) => ({
@@ -845,10 +930,10 @@ export class AgenticHelper {
     throw new Error(`Unknown diagnostic tool: ${name}`);
   }
 
-  private async buildProposal(tool: string, args: Record<string, unknown>): Promise<AgentActionProposal> {
+  private async buildProposal(tool: string, args: Record<string, unknown>, target: AgentTarget): Promise<AgentActionProposal> {
     const state = await this.app.getState();
     const server = state.server;
-    if (!server) throw new Error('No active server selected');
+    if (!server || !matchesTarget(server, target)) throw new Error('No matching active server selected');
 
     const reason = String(args.reason ?? 'Recommended by SeedHost Agentic Server Engineer').slice(0, 300);
     const risk: AgentActionRisk = DESTRUCTIVE_TOOLS.has(tool)
@@ -868,8 +953,7 @@ export class AgenticHelper {
       if (!key || BLOCKED_PROPERTY_KEYS.has(key.toLowerCase())) {
         throw new Error(`Editing "${key}" is blocked by SeedHost safety policy`);
       }
-      const currentRaw = await readFile(path.join(server.serverDir, 'server.properties'), 'utf8').catch(() => '');
-      const oldVal = currentRaw.split(/\r?\n/).find((l: string) => l.startsWith(`${key}=`))?.split('=').slice(1).join('=') ?? '(unset)';
+      const oldVal = target.properties?.[key as keyof ServerPropertyPatch] ?? '(unset)';
       title = `Update server.properties: ${key}`;
       summary = `Change ${key} from ${oldVal} to ${value}`;
       diffPreview = `- ${key}=${oldVal}\n+ ${key}=${value}`;
@@ -886,11 +970,9 @@ export class AgenticHelper {
           throw new Error(`Editing "${k}" is blocked by SeedHost safety policy`);
         }
       }
-      const currentRaw = await readFile(path.join(server.serverDir, 'server.properties'), 'utf8').catch(() => '');
-      const lines = currentRaw.split(/\r?\n/);
       const diffLines: string[] = [];
       for (const [k, v] of entries) {
-        const oldVal = lines.find((l) => l.startsWith(`${k}=`))?.split('=').slice(1).join('=') ?? '(unset)';
+        const oldVal = target.properties?.[k as keyof ServerPropertyPatch] ?? '(unset)';
         diffLines.push(`- ${k}=${oldVal}`);
         diffLines.push(`+ ${k}=${v}`);
       }
@@ -908,9 +990,14 @@ export class AgenticHelper {
       summary = current ? `Change JVM heap from ${current} MiB to ${memoryMiB} MiB` : `Set JVM heap to ${memoryMiB} MiB`;
       diffPreview = `${current ? `- -Xmx${current}M\n` : ''}+ -Xmx${memoryMiB}M`;
     } else if (tool === 'install_modrinth_mod') {
-      const projectId = String(args.projectId ?? '').trim();
-      if (!projectId) throw new Error('Missing Modrinth projectId');
-      const modTitle = String(args.title ?? projectId).trim();
+      const key = String(args.projectId ?? '').trim();
+      if (!isProjectKey(key)) throw new Error('Invalid Modrinth projectId');
+      // Slugs can move to another project. Pin this search's ID and do not let the
+      // model label one project's approval card with a different project's name.
+      const hit = target.projects.get(key) ?? [...target.projects.values()].find(project => project.slug === key);
+      const projectId = hit?.projectId ?? key;
+      const modTitle = hit?.title || projectId;
+      args = { ...args, projectId, title: modTitle };
       title = `Install Modrinth mod: ${modTitle}`;
       summary = `Download and verify ${modTitle} (plus required dependencies) from Modrinth`;
       diffPreview = `+ modrinth:${projectId} (${modTitle})`;
@@ -942,7 +1029,10 @@ export class AgenticHelper {
       diffPreview = '+ create verified snapshot';
     } else if (tool === 'edit_rust_config') {
       const patch = (args.patch && typeof args.patch === 'object' ? args.patch : {}) as Record<string, unknown>;
-      delete patch.rconPassword;
+      const allowed = new Set(['hostname','maxPlayers','worldSize','seed','saveInterval','tickrate','pve','tags','description']);
+      if (!Object.keys(patch).length || Object.keys(patch).some(key => !allowed.has(key))) {
+        throw new Error('Choose a Rust setting. The Engineer cannot change the world identity or framework.');
+      }
       title = 'Update Rust server settings';
       summary = `Update Rust config keys: ${Object.keys(patch).join(', ')}`;
       diffPreview = Object.entries(patch).map(([k, v]) => `+ ${k}: ${JSON.stringify(v)}`).join('\n');
@@ -983,9 +1073,10 @@ export class AgenticHelper {
       diffPreview = mode === 'full' ? '- *.map, *.sav, player.blueprints.*.db' : '- *.map, *.sav (blueprints preserved)';
     }
 
-    return {
+    const proposal: AgentActionProposal = {
       id: randomUUID(),
       serverId: server.id,
+      serverName: server.name,
       tool,
       title,
       summary,
@@ -998,48 +1089,106 @@ export class AgenticHelper {
       resultMessage: null,
       createdAt: Date.now(),
     };
+    if (tool === 'remove_minecraft_mod') {
+      this.removalTargets.set(proposal, await removalIdentity(server, String(args.filename ?? '').trim()));
+    }
+    return proposal;
   }
 
   async approveProposal(
     proposalId: string,
     options: { stopAndRestartIfRunning?: boolean } = {},
   ): Promise<AgentActionProposal> {
+    const generation = this.currentConversation();
     const proposal = this.proposals.get(proposalId);
     if (!proposal) throw new Error('Proposal not found');
     if (proposal.status !== 'pending') return proposal;
+    const running = this.approvals.get(proposal);
+    if (running) return running;
+    const task = this.applyProposal(proposal, options, generation);
+    this.approvals.set(proposal, task);
+    try { return await task; }
+    finally { this.approvals.delete(proposal); }
+  }
 
+  private async applyProposal(proposal: AgentActionProposal, options: { stopAndRestartIfRunning?: boolean }, generation: number): Promise<AgentActionProposal> {
     const state = await this.app.getState();
     const server = state.server;
-    if (!server || server.id !== proposal.serverId) {
+    this.checkConversation(generation);
+    const target = this.proposalTargets.get(proposal);
+    if (!target || !server || !matchesTarget(server, target)) {
       proposal.status = 'failed';
       proposal.resultMessage = 'Active server changed since this fix was proposed.';
       return proposal;
     }
 
+    // Only our own successful saves may advance the shared target of a multi-fix response.
+    const checkTarget = async (afterSave = false) => {
+      const current = (await this.app.getState()).server;
+      this.checkConversation(generation);
+      if (!current || current.id !== target.id || current.serverDir !== target.serverDir || (!afterSave && current.snapshotId !== target.snapshotId)) {
+        throw new Error('Selected world changed. Send the request again.');
+      }
+      if (afterSave) target.snapshotId = current.snapshotId;
+      return current;
+    };
+    const approval = { checkTarget: () => checkTarget(), checkSession: () => this.checkConversation(generation) };
+    const pluginApproval = (name: string) => ({ ...approval, checkPlugin: async () => {
+      const key = normalizeRustPluginName(name);
+      const before = target.rustPlugins?.get(key);
+      if (!before || (await rustPluginVersions(server.serverDir)).get(key) !== before) {
+        throw new Error('The plugin or its settings changed. Send the request again.');
+      }
+      approval.checkSession();
+    } });
+    const backup = async () => {
+      await checkTarget();
+      await this.app.createSnapshot(server.id, approval);
+      await checkTarget(true);
+    };
+    const saveProperties = async (patch: Record<string, string>) => {
+      if (!target.properties) throw new Error('Could not verify the original server settings. Send the request again.');
+      if (!server.group) await backup();
+      const file = await this.app.readServerFile(server.id, 'server.properties');
+      const before = readServerProperties(file.text);
+      const next = patchServerProperties(file.text, patch);
+      const after = readServerProperties(next);
+      // Include implicit changes (e.g. Hardcore locks difficulty and game mode), not unrelated user edits.
+      if (SERVER_PROPERTY_KEYS.some(key => (key in patch || before[key] !== after[key]) && before[key] !== target.properties![key])) {
+        throw new Error('Server settings changed. Send the request again.');
+      }
+      await checkTarget();
+      await this.app.writeServerFile(server.id, 'server.properties', next, file.hash, approval);
+      if (server.group) return; // editGroupWorld publishes the updated snapshot.
+      try { await backup(); }
+      catch (error) {
+        postEditBackupFailed = true;
+        throw new Error(`Settings changed, but the new backup failed: ${(error as Error).message}`, { cause: error });
+      }
+    };
+    const restartTarget = async () => { await checkTarget(); await this.app.startServer(true); };
     const wasRunning = server.state === 'running';
-    let restarted = false, stopped = false, applied = false;
+    let restarted = false, stopped = false, applied = false, postEditBackupFailed = false;
+    let modUpdatesFailed = false;
 
     try {
       if (proposal.requiresStoppedServer && server.state !== 'offline' && server.state !== 'failed') {
         if (options.stopAndRestartIfRunning && wasRunning) {
           await this.app.stopServer();
           stopped = true;
+          await checkTarget(true);
         } else {
           throw new Error('Server is currently running — click "Stop, Apply & Restart" or stop the server first.');
         }
       }
 
+      const current = await checkTarget();
       const args = proposal.args;
       switch (proposal.tool) {
         case 'edit_server_property': {
           const key = String(args.key ?? '').trim();
           const value = String(args.value ?? '').trim();
-          await this.app.createSnapshot();
-          const currentRaw = await readFile(path.join(server.serverDir, 'server.properties'), 'utf8').catch(() => '');
-          const nextText = patchServerProperties(currentRaw, { [key]: value });
-          const { durableWriteFile } = await import('./atomic-fs.js');
-          await durableWriteFile(path.join(server.serverDir, 'server.properties'), nextText);
-          await this.app.createSnapshot();
+          await saveProperties({ [key]: value });
           proposal.resultMessage = `Updated ${key}=${value} in server.properties (pre-edit backup saved).`;
           break;
         }
@@ -1053,17 +1202,13 @@ export class AgenticHelper {
             }
             patch[cleanKey] = String(v ?? '').trim();
           }
-          await this.app.createSnapshot();
-          const currentRaw = await readFile(path.join(server.serverDir, 'server.properties'), 'utf8').catch(() => '');
-          const nextText = patchServerProperties(currentRaw, patch);
-          const { durableWriteFile } = await import('./atomic-fs.js');
-          await durableWriteFile(path.join(server.serverDir, 'server.properties'), nextText);
-          await this.app.createSnapshot();
+          await saveProperties(patch);
           proposal.resultMessage = `Updated ${Object.keys(patch).length} setting(s) in server.properties (pre-edit backup saved).`;
           break;
         }
         case 'set_minecraft_memory': {
           const memoryMiB = Math.round(Number(args.memoryMiB) || 0);
+          if (JSON.stringify(current.profile) !== JSON.stringify(target.profile)) throw new Error('Launch settings changed. Send the request again.');
           if (!server.profile?.executable) throw new Error('Server has no configured Java runtime yet.');
           await this.app.configureSimpleProfile({
             javaExecutable: server.profile.executable,
@@ -1074,7 +1219,8 @@ export class AgenticHelper {
         }
         case 'install_modrinth_mod': {
           const projectId = String(args.projectId ?? '').trim();
-          const out = await this.app.installMod({ projectId });
+          if (!server.group) await backup();
+          const out = await this.app.installMod({ projectId, serverId: server.id }, approval);
           const names = out.installed.map((m) => m.title).join(', ');
           proposal.resultMessage = out.installed.length
             ? `Installed ${names} from Modrinth (backup saved first).`
@@ -1082,10 +1228,14 @@ export class AgenticHelper {
           break;
         }
         case 'update_all_mods': {
-          const out = await this.app.updateAllMods();
+          const out = await this.app.updateAllMods(approval);
           proposal.resultMessage = out.updated.length
             ? `Updated ${out.updated.length} mod(s): ${out.updated.map((u) => u.title).join(', ')}.`
-            : 'All installed mods are already up to date.';
+            : out.failed.length ? 'No mods were updated.' : 'All installed mods are already up to date.';
+          if (out.failed.length) {
+            modUpdatesFailed = true;
+            proposal.resultMessage += ` Not updated: ${out.failed.map(item => item.title).join(', ')}. ${out.failed[0]!.reason}`;
+          }
           break;
         }
         case 'manage_minecraft_player': {
@@ -1100,37 +1250,56 @@ export class AgenticHelper {
           break;
         }
         case 'create_backup_snapshot': {
-          await this.app.createSnapshot();
+          await backup();
           proposal.resultMessage = 'Saved a verified local backup snapshot.';
           break;
         }
         case 'edit_rust_config': {
           const patch = { ...((args.patch as Record<string, unknown>) ?? {}) };
           delete patch.rconPassword;
-          await this.app.updateRustConfig(server.id, patch);
+          const saved = await this.app.updateRustConfig(server.id, patch, { ...approval, settings: target.rustSettings });
+          // The next edit from the same answer builds on this one.
+          target.rustSettings = JSON.stringify(saved.config);
           proposal.resultMessage = 'Updated Rust configuration and saved a snapshot.';
           break;
         }
         case 'edit_rust_plugin_config': {
-          await this.app.writeRustPluginConfig(server.id, String(args.pluginName ?? ''), String(args.jsonContent ?? '{}'));
+          const name = String(args.pluginName ?? '');
+          if (typeof args.jsonContent !== 'string') throw new Error('No plugin settings were supplied.');
+          const expectedHash = pluginConfigHash(await readRustPluginConfig(server.serverDir, name));
+          await this.app.writeRustPluginConfig(server.id, name, args.jsonContent, { snapshotId: target.snapshotId, expectedHash }, pluginApproval(name));
           proposal.resultMessage = `Updated oxide/config/${args.pluginName}.json.`;
           break;
         }
         case 'toggle_rust_plugin': {
           const enabled = Boolean(args.enabled);
-          await this.app.setRustPluginEnabled(server.id, String(args.pluginName ?? ''), enabled);
+          const name = String(args.pluginName ?? '');
+          await this.app.setRustPluginEnabled(server.id, name, enabled, pluginApproval(name));
           proposal.resultMessage = `${enabled ? 'Enabled' : 'Disabled'} Oxide plugin ${args.pluginName}.`;
           break;
         }
         case 'remove_minecraft_mod': {
           const filename = String(args.filename ?? '').trim();
-          await this.app.createSnapshot();
-          await this.app.removeMod('server', filename);
+          const expected = this.removalTargets.get(proposal);
+          if (!expected) throw new Error('That mod isn’t installed or could not be verified. Send the request again.');
+          const verify = async (world: AgentServer) => {
+            if (await removalIdentity(world, filename) !== expected) throw new Error('The mod changed. Review it in Mods and send the request again.');
+          };
+          await verify(current);
+          if (!server.group) await backup();
+          await verify(await checkTarget());
+          await this.app.removeMod('server', filename, { ...approval, checkRemoval: async () => {
+            // The backed-up revision may have advanced, but the bytes at that path must still match.
+            await verify(current);
+            approval.checkSession();
+          } });
           proposal.resultMessage = `Backed up world and removed mod ${filename}.`;
           break;
         }
         case 'remove_rust_plugin': {
-          await this.app.removeRustPlugin(server.id, String(args.pluginName ?? ''));
+          const name = String(args.pluginName ?? '');
+          const result = await this.app.removeRustPlugin(server.id, name, pluginApproval(name));
+          if (!result.removed) throw new Error('That plugin is no longer installed.');
           proposal.resultMessage = `Removed Oxide plugin ${args.pluginName}.`;
           break;
         }
@@ -1144,15 +1313,16 @@ export class AgenticHelper {
         case 'restart_server': {
           if (server.state === 'running') {
             await this.app.stopServer();
+            await checkTarget(true);
           }
-          await this.app.startServer(true);
+          await restartTarget();
           proposal.resultMessage = 'Server restarted cleanly.';
           break;
         }
         case 'wipe_rust_map': {
           const mode = args.mode === 'full' ? 'full' : 'map';
           const seed = typeof args.seed === 'number' ? args.seed : 'random';
-          const res = await this.app.wipeRustServer(server.id, { mode, seed });
+          const res = await this.app.wipeRustServer(server.id, { mode, seed, approval: { ...approval, settings: target.rustSettings } });
           proposal.resultMessage = `Completed Rust ${mode} wipe (pre-wipe backup ${res.safetySnapshotId.slice(0, 8)}, new seed ${res.config.seed}).`;
           break;
         }
@@ -1161,27 +1331,30 @@ export class AgenticHelper {
       }
 
       applied = true;
+      await checkTarget(true);
       if (wasRunning && options.stopAndRestartIfRunning && proposal.requiresStoppedServer && proposal.tool !== 'wipe_rust_map') {
-        await this.app.startServer(true);
+        await restartTarget();
         restarted = true;
       }
       if (restarted && proposal.resultMessage) {
         proposal.resultMessage += ' Server restarted cleanly.';
       }
-      proposal.status = 'applied';
+      proposal.status = modUpdatesFailed ? 'failed' : 'applied';
     } catch (error) {
       proposal.status = 'failed';
       proposal.resultMessage = String((error as Error).message);
       if (stopped && applied) proposal.resultMessage = `The change was made, but the server didn’t start again: ${proposal.resultMessage}`;
       else if (stopped) {
         // It was stopped only for this change, so it doesn't stay off because the change failed.
-        proposal.resultMessage += await this.app.startServer(true).then(() => ' Nothing was changed, and the server is running again.', (again) => ` The server is stopped: ${String((again as Error).message)}`);
+        const success = postEditBackupFailed ? ' The server is running again.' : ' Nothing was changed, and the server is running again.';
+        proposal.resultMessage += await restartTarget().then(() => success, (again) => ` The server is stopped: ${String((again as Error).message)}`);
       }
     }
     return proposal;
   }
 
   rejectProposal(proposalId: string): AgentActionProposal {
+    this.currentConversation();
     const proposal = this.proposals.get(proposalId);
     if (!proposal) throw new Error('Proposal not found');
     if (proposal.status === 'pending') {

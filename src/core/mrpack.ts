@@ -360,11 +360,12 @@ function clientOnlyPath(relativePath: string): string {
   return relativePath === `mods/${base}` && isModName(base) ? `${CLIENT_PACK_DIR}/${base}` : `${CLIENT_FILES_DIR}/${relativePath}`;
 }
 
-async function fileHashes(filePath: string): Promise<{ sha1: string; sha512: string; size: number }> {
+async function fileHashes(filePath: string): Promise<{ sha1: string; sha256: string; sha512: string; size: number }> {
   const st = await lstat(filePath);
   if (!st.isFile() || st.isSymbolicLink()) throw new Error(`Mod file is not an ordinary file: ${filePath}`);
   const handle = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   const sha1 = createHash('sha1');
+  const sha256 = createHash('sha256');
   const sha512 = createHash('sha512');
   let size = 0;
   try {
@@ -375,12 +376,13 @@ async function fileHashes(filePath: string): Promise<{ sha1: string; sha512: str
       const slice = buf.subarray(0, bytesRead);
       size += bytesRead;
       sha1.update(slice);
+      sha256.update(slice);
       sha512.update(slice);
     }
   } finally {
     await handle.close();
   }
-  return { sha1: sha1.digest('hex'), sha512: sha512.digest('hex'), size };
+  return { sha1: sha1.digest('hex'), sha256: sha256.digest('hex'), sha512: sha512.digest('hex'), size };
 }
 
 async function listDirNames(directory: string): Promise<string[]> {
@@ -535,12 +537,22 @@ export async function exportClientMrpack(
       });
       remoteMods++;
     } else {
-      zipEntries.push({ name: `${clientSide === 'unsupported' ? 'server-overrides' : 'overrides'}/mods/${mod.name}`, file: mod.filePath });
+      // The lookup can take time. Embed only the bytes we matched, not a later replacement.
+      zipEntries.push({
+        name: `${clientSide === 'unsupported' ? 'server-overrides' : 'overrides'}/mods/${mod.name}`,
+        file: mod.filePath, expected: { hash: hashes.sha256, size: hashes.size },
+      });
       overrideMods++;
     }
   }
 
-  for (const file of files) zipEntries.push({ name: `client-overrides/${file.name}`, file: file.path });
+  // For a launcher handoff the extra list already includes the pack's first supplied list.
+  // Leave ordinary sharing untouched, and keep rejecting other duplicate archive paths.
+  const mergedList = options.extra?.some(file => file.name.toLowerCase() === 'servers.dat')
+    ? files.find(file => file.name.toLowerCase() === 'servers.dat') : undefined;
+  for (const file of files) {
+    if (file !== mergedList) zipEntries.push({ name: `client-overrides/${file.name}`, file: file.path });
+  }
   for (const file of options.extra ?? []) zipEntries.push({ name: `client-overrides/${file.name}`, data: file.data });
   // Modrinth App shows this as the instance's picture.
   const icon = await readServerIcon(server);

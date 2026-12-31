@@ -315,7 +315,7 @@ export async function tidyEmptyStoreContainer(root: string, storeContainer: stri
 
 // ------------------------------------------------------------------ copying a server folder
 
-export interface FolderScan { files: Array<{ relative: string; size: number; mtimeMs: number }>; dirs: string[]; bytes: number; longest: number }
+export interface FolderScan { files: Array<{ relative: string; size: number; mtimeMs: number; ctimeMs: number }>; dirs: string[]; bytes: number; longest: number }
 
 /** Everything in a server folder. Links and other special files are refused: a server folder never needs them. */
 export async function scanServerFolder(dir: string): Promise<FolderScan> {
@@ -327,7 +327,7 @@ export async function scanServerFolder(dir: string): Promise<FolderScan> {
       scan.longest = Math.max(scan.longest, relative.length);
       if (info.isSymbolicLink()) refuse(`This server’s folder contains a shortcut (${relative.replaceAll('\\', '/')}), so it can’t be moved safely. Remove the shortcut, then try again.`);
       if (info.isDirectory()) { scan.dirs.push(relative); await walk(path.join(current, name), relative); }
-      else if (info.isFile()) { scan.files.push({ relative, size: info.size, mtimeMs: info.mtimeMs }); scan.bytes += info.size; }
+      else if (info.isFile()) { scan.files.push({ relative, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }); scan.bytes += info.size; }
       else refuse(`This server’s folder contains something that isn’t a normal file (${relative.replaceAll('\\', '/')}), so it can’t be moved safely.`);
     }
   }
@@ -340,6 +340,18 @@ async function hashFile(file: string): Promise<{ hash: string; size: number }> {
   let size = 0;
   for await (const chunk of createReadStream(file)) { hash.update(chunk as Buffer); size += (chunk as Buffer).length; }
   return { hash: hash.digest('hex'), size };
+}
+
+/** A final pass must include new files and folders, not just updates to the original file list. */
+export async function assertServerFolderUnchanged(source: string, before: FolderScan): Promise<void> {
+  const now = await scanServerFolder(source);
+  if (now.dirs.length !== before.dirs.length || now.dirs.some((dir, i) => dir !== before.dirs[i]) ||
+      now.files.length !== before.files.length || now.files.some((file, i) => {
+        const original = before.files[i]!;
+        return file.relative !== original.relative || file.size !== original.size || file.mtimeMs !== original.mtimeMs || file.ctimeMs !== original.ctimeMs;
+      })) {
+    refuse('Some of the server’s files changed while they were being moved. Nothing was changed; close anything using the server’s files and try again.');
+  }
 }
 
 export interface CopyProgress { doneBytes: number; doneFiles: number }
@@ -356,22 +368,20 @@ async function runWorkers(count: number, work: () => Promise<void>, stop: () => 
  * hashed again from the destination, and must match in size and content; afterwards the source must be unchanged
  * and the destination must hold exactly the same number of files and bytes. Modification times are kept.
  */
-export async function copyServerFolder(source: string, destination: string, scan: FolderScan, onProgress: (progress: CopyProgress) => void): Promise<void> {
+export async function copyServerFolder(source: string, destination: string, scan: FolderScan, onProgress: (progress: CopyProgress) => void): Promise<FolderScan> {
   const from = path.resolve(source), to = path.resolve(destination);
   await mkdir(to);
   for (const dir of scan.dirs) await mkdir(path.join(to, dir), { recursive: true });
   let doneBytes = 0, doneFiles = 0, next = 0;
+  const hashes = new Map<string, string>();
   const copyOne = async (file: FolderScan['files'][number]): Promise<void> => {
     const input = path.join(from, file.relative), output = path.join(to, file.relative);
     const hash = createHash('sha256');
     let size = 0;
     const meter = new Transform({ transform(chunk: Buffer, _encoding, callback) { hash.update(chunk); size += chunk.length; doneBytes += chunk.length; onProgress({ doneBytes, doneFiles }); callback(null, chunk); } });
     await pipeline(createReadStream(input), meter, createWriteStream(output, { flags: 'wx' }));
-    const sourceHash = hash.digest('hex');
-    const copied = await hashFile(output);
-    if (size !== file.size || copied.size !== size || copied.hash !== sourceHash) {
-      refuse(`A file didn’t copy correctly (${file.relative.replaceAll('\\', '/')}). Nothing was changed; try again.`);
-    }
+    if (size !== file.size) refuse(`A file changed during the copy (${file.relative.replaceAll('\\', '/')}). Nothing was changed; try again.`);
+    hashes.set(file.relative, hash.digest('hex'));
     const info = await lstat(input);
     await utimes(output, info.atime, info.mtime);
     doneFiles++;
@@ -380,17 +390,25 @@ export async function copyServerFolder(source: string, destination: string, scan
   await runWorkers(scan.files.length, async () => {
     while (next < scan.files.length) await copyOne(scan.files[next++]!);
   }, () => { next = scan.files.length; });
-  // Nothing may have changed the original while it was copied (a program still writing to the world).
-  for (const file of scan.files) {
-    const info = await lstat(path.join(from, file.relative)).catch(() => null);
-    if (!info || !info.isFile() || info.size !== file.size || info.mtimeMs !== file.mtimeMs) {
-      refuse(`Some of the server’s files changed while they were being moved (${file.relative.replaceAll('\\', '/')}). Nothing was changed; close anything using the server’s files and try again.`);
-    }
-  }
+  // Take the proof before reading back the finished tree. A per-file check during the
+  // copy followed only by matching totals can certify an earlier file replaced in the meantime.
   const copied = await scanServerFolder(to);
-  if (copied.files.length !== scan.files.length || copied.bytes !== scan.bytes || copied.dirs.length !== scan.dirs.length) {
-    refuse('The copy doesn’t match the original (different number of files or bytes). Nothing was changed; try again.');
+  if (copied.files.length !== scan.files.length || copied.bytes !== scan.bytes || copied.dirs.length !== scan.dirs.length ||
+      copied.dirs.some((dir, i) => dir !== scan.dirs[i]) || copied.files.some(({ relative }) => !hashes.has(relative))) {
+    refuse('The copy doesn’t match the original. Nothing was changed; try again.');
   }
+  next = 0;
+  await runWorkers(copied.files.length, async () => {
+    while (next < copied.files.length) {
+      const { relative, size } = copied.files[next++]!;
+      const actual = await hashFile(path.join(to, relative));
+      if (actual.size !== size || actual.hash !== hashes.get(relative)) {
+        refuse(`A file didn’t copy correctly (${relative.replaceAll('\\', '/')}). Nothing was changed; try again.`);
+      }
+    }
+  }, () => { next = copied.files.length; });
+  await assertServerFolderUnchanged(from, scan);
+  return copied;
 }
 
 // ------------------------------------------------------------------ copying a server's backup store
@@ -411,6 +429,7 @@ export async function scanServerStore(
   storeDir: string,
   rootSnapshotIds: readonly string[],
   dedicated: boolean,
+  verifiedObjects?: ReadonlyMap<string, number>,
 ): Promise<StoreCopyPlan> {
   await assertSafeStore(storeDir);
   const store = path.resolve(storeDir);
@@ -446,6 +465,9 @@ export async function scanServerStore(
         if (!objStat || objStat.isSymbolicLink() || !objStat.isFile() || objStat.size !== file.size) {
           refuse(`A backup file (${file.path}) is missing or damaged in the backup store, so backups can’t be moved safely.`);
         }
+        // Compare the stamps from the verified copy. Only re-read large objects if they changed
+        // or this is crash recovery, when the in-memory proof is no longer available.
+        if (verifiedObjects && verifiedObjects.get(file.hash) !== objStat.ctimeMs && (await hashFile(objectFile)).hash !== file.hash) refuse(MOVE_PENDING);
         objectSizes.set(file.hash, objStat.size);
       }
       cursor = manifest.parentId;
@@ -456,7 +478,8 @@ export async function scanServerStore(
     if (OBJECT_HASH_NAME.test(id)) await collect(id);
   }
   if (dedicated) {
-    const names = await readdir(path.join(store, 'snapshots')).catch(() => [] as string[]);
+    // The entire old store is removed on success; never treat an unreadable listing as empty.
+    const names = await readdir(path.join(store, 'snapshots'));
     for (const name of names.sort()) {
       const id = SNAPSHOT_ID_FILE.exec(name)?.[1];
       if (id && !seen.has(id)) await collect(id);
@@ -478,7 +501,8 @@ export async function copyServerStore(
   plan: StoreCopyPlan,
   offset: CopyProgress,
   onProgress: (progress: CopyProgress) => void,
-): Promise<void> {
+): Promise<Map<string, number>> {
+  const verified = new Map<string, number>();
   const from = path.resolve(sourceStore), to = path.resolve(destinationStore);
   const objectsDir = path.join(to, 'objects'), snapshotsDir = path.join(to, 'snapshots');
   await mkdir(objectsDir, { recursive: true });
@@ -494,10 +518,12 @@ export async function copyServerStore(
     const meter = new Transform({ transform(chunk: Buffer, _encoding, callback) { hash.update(chunk); size += chunk.length; doneBytes += chunk.length; onProgress({ doneBytes, doneFiles }); callback(null, chunk); } });
     await pipeline(createReadStream(input), meter, createWriteStream(output, { flags: 'wx' }));
     const sourceHash = hash.digest('hex');
+    const stamp = (await lstat(output)).ctimeMs;
     const copied = await hashFile(output);
     if (size !== obj.size || sourceHash !== obj.hash || copied.size !== obj.size || copied.hash !== obj.hash) {
       refuse(`A backup file didn’t copy correctly (${obj.hash.slice(0, 8)}). Nothing was changed; try again.`);
     }
+    verified.set(obj.hash, stamp);
     doneFiles++;
     onProgress({ doneBytes, doneFiles });
   };
@@ -534,6 +560,74 @@ export async function copyServerStore(
   }
   await syncDirectory(objectsDir).catch(() => undefined);
   await syncDirectory(snapshotsDir).catch(() => undefined);
+  return verified;
+}
+
+/** A dedicated store will be removed as a unit: include new recovery branches, or stop the move. */
+export async function checkMovedHistory(store: string, known: readonly string[]): Promise<void> {
+  const planned = new Set(known);
+  for (const file of await readdir(path.join(store, 'snapshots'))) {
+    const id = SNAPSHOT_ID_FILE.exec(file)?.[1];
+    if (id && !planned.has(id)) refuse('The backup history changed during the move. Try again when backups have finished.');
+  }
+}
+
+/** No additional journal fields are required: on crash recovery read the bytes again, rather than
+ * trusting that either mounted drive, or its contents, must be what was there before the crash. */
+export interface MoveCheck { original: FolderScan; copied: FolderScan; objects: Map<string, number> }
+export const MOVE_PENDING = 'The move couldn’t be verified. Both copies have been kept. Reconnect the drives, check the files and reopen SeedHost.';
+
+export async function verifyMovedServer(root: string, journal: MoveJournal, profile: string, proof?: MoveCheck): Promise<void> {
+  const { from, to, fromStore, toStore, movedSnapshots } = journal;
+  const checkFolder = async (dir: string) => {
+    const owner = chosenFolderOf(root, dir), container = path.dirname(dir);
+    if (owner === undefined || (owner !== null && !await ownsContainer(container, profile))) refuse(MOVE_PENDING);
+    for (const item of [container, dir]) {
+      const stat = await lstat(item);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) refuse(MOVE_PENDING);
+    }
+  };
+  await checkFolder(to);
+  await scanServerStore(toStore, movedSnapshots, true, proof?.objects ?? new Map());
+  const source = await lstat(from).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  // Cleanup may already have finished in a previous process before the journal could be removed.
+  if (!source && !await readMoveJournal(root)) return;
+  if (source) await checkFolder(from);
+  if (proof) {
+    await assertServerFolderUnchanged(to, proof.copied);
+    if (source) await assertServerFolderUnchanged(from, proof.original);
+  } else {
+    const destination = await scanServerFolder(to);
+    if (source) {
+      const old = await scanServerFolder(from);
+      const folders = new Set(destination.dirs);
+      if (old.dirs.some(dir => !folders.has(dir))) refuse(MOVE_PENDING);
+      const sizes = new Map(destination.files.map(file => [file.relative, file.size]));
+      // Some originals may already have been removed. Every file still present must match.
+      let next = 0;
+      await runWorkers(old.files.length, async () => {
+        while (next < old.files.length) {
+          const { relative, size } = old.files[next++]!;
+          if (sizes.get(relative) !== size) refuse(MOVE_PENDING);
+          const a = await hashFile(path.join(from, relative)), b = await hashFile(path.join(to, relative));
+          if (a.hash !== b.hash || a.size !== size) refuse(MOVE_PENDING);
+        }
+      }, () => { next = old.files.length; });
+      await assertServerFolderUnchanged(from, old);
+      // A restore or sync client may have replaced an already hashed destination file.
+      await assertServerFolderUnchanged(to, destination);
+    }
+  }
+  if (isDedicatedStoreDir(root, fromStore)) {
+    const location = chosenStoreFolderOf(root, fromStore);
+    if (location && !await ownsContainer(serverContainerFor(root, location), profile)) refuse(MOVE_PENDING);
+    await checkMovedHistory(fromStore, movedSnapshots).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error; // old store already cleaned
+    });
+  }
 }
 
 /**

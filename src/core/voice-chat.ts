@@ -95,10 +95,21 @@ export async function saveVoiceSettings(serverDir: string, loader: ModLoader | n
   const file = voiceConfigFile(serverDir, loader), text = await readSmall(file), before = parseVoiceSettings(text);
   const host = endpoint === undefined ? before.host : endpoint ? voiceHostOf(endpoint) : '';
   const theirs = Boolean(before.host) && before.host !== await managedHost(serverDir);
-  // Remembered first: a crash in between can only make SeedHost forget its own value, never claim a typed one.
-  if (!theirs && host && host !== before.host) await durableWriteJson(path.join(serverDir, VOICE_FILE), { version: 1, host }, { mode: 0o644 });
+  const note = path.join(serverDir, VOICE_FILE), changingHost = !theirs && host !== '' && host !== before.host;
   const next = withVoiceSettings(text, { ...(before.port !== port || text === null ? { port } : {}), ...(!theirs && before.host !== host ? { host } : {}) });
-  if (next !== (text ?? '')) await durableWriteFile(file, next, { mode: 0o644, ensureDir: true });
+  if (next === (text ?? '')) return;
+  try {
+    if (changingHost) await durableWriteJson(note, { version: 1, host }, { mode: 0o644 });
+    await durableWriteFile(file, next, { mode: 0o644, ensureDir: true });
+  } catch (error) {
+    // A failed replacement can leave the previous host in the config with the new host's
+    // note. Restore only our own note, and only if the file really did not change.
+    if (changingHost && await readSmall(file).catch(() => undefined) === text && await managedHost(serverDir) === host) {
+      if (before.host) await durableWriteJson(note, { version: 1, host: before.host }, { mode: 0o644 }).catch(() => undefined);
+      else await rm(note, { force: true }).catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 /** Voice chat is turned off: drop the address SeedHost wrote, then its note. One the person typed stays. */

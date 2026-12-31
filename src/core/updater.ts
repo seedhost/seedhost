@@ -15,9 +15,9 @@
 // credentials/ports/queries/hashes, bounded response sizes, manual redirects with every hop re-validated
 // against the allowed hosts, and cryptographic integrity verified before anything is staged. Nothing is
 // replaced while the app is open; the swap happens only after the app has fully exited.
-import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, verify as cryptoVerify } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -147,8 +147,8 @@ export function packageNameFor(version: string, platform: NodeJS.Platform, arch:
 }
 
 function packageFallbackPattern(platform: NodeJS.Platform, arch: string): RegExp | null {
-  if (platform === 'win32' && arch === 'x64') return /^SeedHost-.+-win32-x64\.zip$/;
-  if (platform === 'linux' && arch === 'x64') return /^SeedHost-.+-linux-x64\.tar\.gz$/;
+  if (platform === 'win32' && arch === 'x64') return /^SeedHost-[A-Za-z0-9._+-]+-win32-x64\.zip$/;
+  if (platform === 'linux' && arch === 'x64') return /^SeedHost-[A-Za-z0-9._+-]+-linux-x64\.tar\.gz$/;
   return null;
 }
 
@@ -203,7 +203,7 @@ function parseRelease(raw: unknown, platform: NodeJS.Platform, arch: string, mod
     if (!entry || typeof entry !== 'object') return false;
     const candidate = entry as Record<string, unknown>;
     return typeof candidate.name === 'string' && fallback.test(candidate.name)
-      && (candidate.name.includes(version) || candidate.name.includes(`-${version}-`))
+      && candidate.name.includes(`-${version}-`)
       && typeof candidate.browser_download_url === 'string' && Number.isSafeInteger(candidate.size) && Number(candidate.size) > 0;
   }) as Record<string, unknown> | undefined;
   const asset = ref(expected) ?? (fallbackEntry
@@ -323,7 +323,7 @@ try {
   $leafName = Split-Path -Leaf $targetFull
   if ($parentDir -and $leafName) {
     $backup = Join-Path $parentDir ('.' + $leafName + '.update-backup-' + $WaitPid)
-    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $backup) { throw 'A previous installation backup is still present. It was left untouched.' }
     $null = & $robocopyExe $Target $backup /MIR /R:4 /W:1 /NFL /NDL /NJH /NJS /NP
     $backupCode = $LASTEXITCODE
     Write-Log ("backup robocopy exit " + $backupCode)
@@ -469,18 +469,24 @@ apply_files() {
   base="$(basename "$target_real")"
   staging="$parent/.\${base}.update-new.$$"
   backup="$parent/.\${base}.update-old.$$"
-  rm -rf "$staging" "$backup"
+  if [ -e "$staging" ] || [ -L "$staging" ] || [ -e "$backup" ] || [ -L "$backup" ]; then
+    log "an earlier update folder still exists; leaving it untouched"
+    return 1
+  fi
+  mkdir "$staging" || { log "could not create staging directory"; return 1; }
   if command -v rsync >/dev/null 2>&1; then
-    mkdir -p "$staging" || { log "could not create staging directory"; return 1; }
     rsync -a --delete "$SOURCE/" "$staging/" || { rm -rf "$staging" 2>/dev/null || true; log "rsync failed to copy the update"; return 1; }
   else
-    cp -a "$SOURCE" "$staging" || { rm -rf "$staging" 2>/dev/null || true; log "copying the update failed"; return 1; }
+    cp -a "$SOURCE/." "$staging/" || { rm -rf "$staging" 2>/dev/null || true; log "copying the update failed"; return 1; }
   fi
   mv "$target_real" "$backup" || { rm -rf "$staging" 2>/dev/null || true; log "could not set the old app aside"; return 1; }
   if ! mv "$staging" "$target_real"; then
-    mv "$backup" "$target_real" 2>/dev/null || true
+    if mv "$backup" "$target_real" 2>>"$LOG"; then
+      log "could not move updated app into place; restored previous version"
+    else
+      log "restore failed; previous installation retained at $backup"
+    fi
     rm -rf "$staging" 2>/dev/null || true
-    log "could not move updated app into place; restored previous version"
     return 1
   fi
   rm -rf "$backup" 2>/dev/null || true
@@ -600,6 +606,7 @@ PREV_HEAD="$(git rev-parse HEAD)"
 PREV_BRANCH="$(git symbolic-ref --short -q HEAD || true)"
 DIST_BACKUP=""
 NM_BACKUP=""
+CHECKED_OUT=0
 
 rollback() {
   log "rolling back to \${PREV_BRANCH:-$PREV_HEAD}"
@@ -629,13 +636,19 @@ apply_source() {
     log "refusing update: tag $TAG resolves to $actual_sha, expected $COMMIT_SHA"
     return 1
   fi
+  # Never adopt or discard another attempt's backup on PID reuse.
+  local nm_slot="$SOURCE_ROOT/.seedhost-update-nm-backup.$$" dist_slot="$SOURCE_ROOT/.seedhost-update-dist-backup.$$"
+  if [ -e "$nm_slot" ] || [ -L "$nm_slot" ] || [ -e "$dist_slot" ] || [ -L "$dist_slot" ]; then
+    log "an earlier update backup still exists; leaving it untouched"
+    return 1
+  fi
   # Called from an if, where set -e is off: every step must fail the apply on its own.
   git checkout --quiet "$TAG" >>"$LOG" 2>&1 || { log "git checkout of $TAG failed"; return 1; }
+  CHECKED_OUT=1
   if [ "$NEEDS_NPM" = "1" ]; then
     log "package-lock.json changed; backing up node_modules and running npm ci --ignore-scripts"
     if [ -d "$SOURCE_ROOT/node_modules" ]; then
-      NM_BACKUP="$SOURCE_ROOT/.seedhost-update-nm-backup.$$"
-      rm -rf "$NM_BACKUP" 2>/dev/null || true
+      NM_BACKUP="$nm_slot"
       mv "$SOURCE_ROOT/node_modules" "$NM_BACKUP" || { NM_BACKUP=""; log "could not back up node_modules"; return 1; }
     fi
     npm ci --ignore-scripts >>"$LOG" 2>&1 || { log "npm ci failed"; return 1; }
@@ -645,8 +658,7 @@ apply_source() {
   fi
   log "building TypeScript sources"
   if [ -d "$SOURCE_ROOT/dist" ]; then
-    DIST_BACKUP="$SOURCE_ROOT/.seedhost-update-dist-backup.$$"
-    rm -rf "$DIST_BACKUP" 2>/dev/null || true
+    DIST_BACKUP="$dist_slot"
     mv "$SOURCE_ROOT/dist" "$DIST_BACKUP" || { DIST_BACKUP=""; log "could not back up dist"; return 1; }
   fi
   node node_modules/typescript/bin/tsc -p tsconfig.json >>"$LOG" 2>&1 || { log "tsc build failed"; return 1; }
@@ -662,12 +674,19 @@ if apply_source; then
     rm -rf "$CLEANUP_DIR" 2>/dev/null || true
   fi
 else
-  log "source update failed; restoring previous version"
-  rollback
+  if [ "$CHECKED_OUT" = 1 ]; then
+    log "source update failed; restoring previous version"
+    rollback
+  fi
   relaunch --update-failed || true
   exit 1
 fi
 `.replace(/\r\n/g, '\n');
+
+async function archiveRevision(file: string): Promise<string | null> {
+  const info = await lstat(file, { bigint: true }).catch(() => null);
+  return info?.isFile() ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : null;
+}
 
 function sha256File(file: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -964,9 +983,12 @@ export class Updater {
       await response.body.cancel().catch(() => undefined);
       throw new Error('The update package size does not match the release metadata');
     }
-    await rm(destination, { force: true });
-    const handle = await open(destination, 'wx', 0o600);
     const reader = response.body.getReader();
+    const handle = await open(destination, 'wx', 0o600).catch(async error => {
+      await reader.cancel().catch(() => undefined);
+      throw error;
+    });
+    let finished = false;
     try {
       let received = 0, lastReport = 0;
       for (;;) {
@@ -987,9 +1009,17 @@ export class Updater {
       onProgress(received);
       if (received !== expectedSize) throw new Error('The update package size does not match the release metadata');
       await handle.sync();
+      finished = true;
     } finally {
       await reader.cancel().catch(() => undefined);
+      const partial = !finished && await handle.stat({ bigint: true }).catch(() => null);
       await handle.close();
+      if (partial) {
+        const current = await lstat(destination, { bigint: true }).catch(() => null);
+        if (current?.dev === partial.dev && current.ino === partial.ino && current.size === partial.size) {
+          await rm(destination, { force: true }).catch(() => undefined);
+        }
+      }
     }
   }
 
@@ -1144,8 +1174,9 @@ export class Updater {
       { env, timeoutMs: 15000 },
     ).catch(() => ({ stdout: '' }));
     const needsNpmInstall = lockDiff.trim().length > 0;
-    const directory = path.join(this.options.root, candidate.tag);
-    await mkdir(directory, { recursive: true });
+    const directory = await this.reserveStage(candidate.tag);
+    await this.clearStaged();
+    this.stageStamp = await this.stageRevision(directory);
     this.state.staged = {
       version: candidate.version,
       tag: candidate.tag,
@@ -1158,20 +1189,101 @@ export class Updater {
     await this.pruneOtherStaged(candidate.tag);
   }
 
+  // This profile may already have a package waiting for another process, a custom installation, or a
+  // player's files. A version-looking directory name alone never grants permission to empty it.
+  private async reserveStage(tag: string): Promise<string> {
+    await mkdir(this.options.root, { recursive: true });
+    if (!(await lstat(this.options.root)).isDirectory()) throw new Error('The update folder is linked. Choose a local profile folder.');
+    const directory = path.join(this.options.root, tag);
+    try { await mkdir(directory, { mode: 0o700 }); return directory; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    return mkdtemp(`${directory}.tmp-`);
+  }
+
+  // Old interrupted extractions can leave just staged/ and loose files (no archive, application or
+  // subfolders). Only retire that cache path after successful staging. Keep all the loose files.
+  private async retireLooseStage(tag: string): Promise<void> {
+    const directory = path.join(this.options.root, tag);
+    if ((await lstat(directory)).isDirectory()) {
+      const entries = await readdir(directory, { withFileTypes: true });
+      if (entries.length === 1 && entries[0]?.name === 'staged' && entries[0].isDirectory()) {
+        const old = path.join(directory, 'staged');
+        const files = await readdir(old, { withFileTypes: true });
+        if (files.every(f => f.isFile() && !/^SeedHost(?:\.exe)?$/i.test(f.name))) {
+          await rename(old, path.join(this.options.root, `.previous-${tag}-${randomUUID()}`));
+        }
+      }
+    }
+  }
+
+  private stageStamp: string | null = null;
+  /** Fingerprint the extracted layout before allowing installation or automatic removal. No file contents
+   * are cached. Only the exact installer script a prior attempt wrote may have appeared in the meantime. */
+  private async stageRevision(directory: string, retiring?: { files: [string, string][]; folders: string[] }): Promise<string> {
+    const hash = createHash('sha256');
+    const helpers = new Map([['apply-update.ps1', APPLY_UPDATE_SCRIPT], ['apply-update.sh', APPLY_LINUX_UPDATE_SCRIPT],
+      ['apply-source-update.sh', APPLY_LINUX_SOURCE_UPDATE_SCRIPT]]);
+    const folders = [directory], contents = new Map<string, string[]>();
+    for (const folder of folders) {
+      const stat = await lstat(folder, { bigint: true });
+      if (!stat.isDirectory()) throw new Error('The staged update folder changed. Download the update again.');
+      hash.update(JSON.stringify([folder, String(stat.dev), String(stat.ino)]));
+      const names = (await readdir(folder)).sort();
+      contents.set(folder, names);
+      for (let i = 0; i < names.length; i += 32) {
+        const batch = names.slice(i, i + 32);
+        const entries = await Promise.all(batch.map(name => lstat(path.join(folder, name), { bigint: true })));
+        for (const [j, entry] of entries.entries()) {
+          const name = batch[j]!, file = path.join(folder, name);
+          if (entry.isDirectory()) { folders.push(file); continue; }
+          if (!entry.isFile()) throw new Error('An unexpected link was found in the staged update.');
+          const revision = `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`;
+          retiring?.files.push([file, revision]);
+          const script = folder === directory && helpers.get(name);
+          if (script && entry.nlink === 1n && entry.size === BigInt(Buffer.byteLength(script)) && await readFile(file, 'utf8') === script) continue;
+          hash.update(JSON.stringify([name, revision]));
+        }
+      }
+    }
+    // Revisit the outer directories last. Scanning a large Electron tree can take long enough for
+    // someone to add another file to a directory that was already visited.
+    folders.reverse();
+    for (let i = 0; i < folders.length; i += 32) {
+      await Promise.all(folders.slice(i, i + 32).map(async folder => {
+        const before = contents.get(folder)!, after = (await readdir(folder)).sort();
+        if (before.length !== after.length || before.some((name, j) => name !== after[j])) throw new Error('The staged update changed. Download it again.');
+      }));
+    }
+    if (retiring) retiring.folders = folders;
+    return hash.digest('hex');
+  }
+
   private async clearStaged(): Promise<void> {
-    const staged = this.state.staged;
+    const staged = this.state.staged, stamp = this.stageStamp;
     this.state.staged = null;
-    if (staged) await rm(staged.directory, { recursive: true, force: true }).catch(() => undefined);
+    this.stageStamp = null;
+    const retiring: { files: [string, string][]; folders: string[] } = { files: [], folders: [] };
+    if (!staged || !stamp || await this.stageRevision(staged.directory, retiring).catch(() => null) !== stamp) return;
+    // Never sweep additions made even after the final scan. Empty directories can be removed last.
+    for (let i = 0; i < retiring.files.length; i += 32) {
+      await Promise.all(retiring.files.slice(i, i + 32).map(async ([file, revision]) => {
+        if (await archiveRevision(file) === revision) await rm(file).catch(() => undefined);
+      }));
+    }
+    for (const folder of retiring.folders) await rmdir(folder).catch(() => undefined);
   }
 
   private async pruneOtherStaged(keepTag: string): Promise<void> {
-    let names: string[];
-    try { names = await readdir(this.options.root, { withFileTypes: true }).then((entries) => entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)); }
-    catch { return; }
-    for (const name of names) {
-      if (name === keepTag || name === 'logs') continue;
-      await rm(path.join(this.options.root, name), { recursive: true, force: true }).catch(() => undefined);
+    for (const entry of await readdir(this.options.root, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory() || !SAFE_TAG_RE.test(entry.name)) continue;
+      const order = compareVersions(entry.name.replace(/^v/, ''), keepTag.replace(/^v/, ''));
+      if (order === null || order >= 0) continue;
+      await rmdir(path.join(this.options.root, entry.name)).catch(() => undefined); // empty cache placeholders only
     }
+  }
+
+  private restartPending(): boolean {
+    return Boolean(this.installing && (this.installing.startedAt === null || Date.now() - this.installing.startedAt < 185_000));
   }
 
   async check(): Promise<UpdaterStatus> {
@@ -1189,12 +1301,20 @@ export class Updater {
         mode: this.selectionMode(),
         allowPrerelease: this.options.allowPrerelease,
       });
-      this.state.latest = candidate;
-      this.state.upToDate = !candidate;
-      this.state.checkedAt = new Date().toISOString();
-      if (this.state.staged) {
-        const order = compareVersions(this.state.staged.version, this.options.currentVersion);
-        if (order === null || order <= 0 || !candidate || candidate.version !== this.state.staged.version) await this.clearStaged();
+      // A detached installer may have claimed the staged payload while this check was in flight.
+      if (!this.restartPending()) {
+        const previous = this.state.latest;
+        this.state.latest = candidate;
+        this.state.upToDate = !candidate;
+        this.state.checkedAt = new Date().toISOString();
+        if (this.state.staged) {
+          const order = compareVersions(this.state.staged.version, this.options.currentVersion);
+          const changed = (['asset', 'checksum', 'checksumSignature'] as const).some(key => {
+            const a = previous?.[key], b = candidate?.[key];
+            return a?.name !== b?.name || a?.url !== b?.url || a?.size !== b?.size;
+          });
+          if (order === null || order <= 0 || !candidate || candidate.tag !== this.state.staged.tag || changed) await this.clearStaged();
+        }
       }
     } catch (error) {
       this.state.error = String((error as Error).message ?? error);
@@ -1203,6 +1323,7 @@ export class Updater {
   }
 
   async download(): Promise<UpdaterStatus> {
+    if (this.restartPending()) throw new Error('An update is already waiting for restart.');
     if (this.state.busy) throw new Error('An update operation is already running');
     const candidate = this.state.latest;
     if (!candidate) throw new Error('No update is available to download');
@@ -1221,30 +1342,53 @@ export class Updater {
       this.state.busy = null;
       throw new Error('Automatic updates are not available for this platform');
     }
-    const directory = path.join(this.options.root, candidate.tag);
-    const archive = path.join(directory, candidate.asset.name);
-    const temporary = `${archive}.part`;
+    let temporary: string | undefined, revision: string | null = null, kept: { archive: string; revision: string } | undefined;
     try {
-      await mkdir(directory, { recursive: true });
+      const directory = await this.reserveStage(candidate.tag);
+      const archive = path.join(directory, candidate.asset.name);
+      temporary = `${archive}.part`;
       this.state.downloading = { received: 0, total: candidate.asset.size };
       await this.streamToFile(candidate.asset.url, temporary, candidate.asset.size, (received) => { this.state.downloading = { received, total: candidate.asset!.size }; });
       this.state.downloading = null;
+      revision = await archiveRevision(temporary);
+      if (!revision) throw new Error('The downloaded file changed. Download the update again.');
       const expected = await this.expectedDigest(candidate);
       if (!expected) throw new Error('The release has no usable SHA-256 checksum; refusing to install it');
       const digest = await sha256File(temporary);
       if (digest !== expected) throw new Error('The update package failed its SHA-256 check; nothing was installed');
-      await rm(archive, { force: true });
+      if ((await readdir(directory)).some(name => name !== path.basename(temporary!)) || await archiveRevision(temporary) !== revision) {
+        throw new Error('The update folder changed. Download the update again.');
+      }
       await rename(temporary, archive);
+      // A rename can change ctime. Pin the published archive through extraction and the stage scan.
+      const published = await archiveRevision(archive);
+      if (!published) throw new Error('The update archive changed. Download the update again.');
+      kept = { archive, revision: published };
       const stagedDir = path.join(directory, 'staged');
-      await rm(stagedDir, { recursive: true, force: true });
+      // A retry must not leave Restart enabled for the previous package if extraction fails.
+      await this.clearStaged();
       const payloadRoot = await this.extract(archive, stagedDir);
       if (!payloadRoot) throw new Error('The update package did not contain the app executable');
+      if ((await readdir(directory)).some(name => name !== path.basename(archive) && name !== 'staged')) {
+        throw new Error('The update folder changed during extraction. Download the update again.');
+      }
+      const stamp = await this.stageRevision(directory);
+      if (await archiveRevision(archive) !== published) throw new Error('The update archive changed. Download the update again.');
+      this.stageStamp = stamp;
       this.state.staged = { version: candidate.version, tag: candidate.tag, directory, payloadRoot, mode: 'package' };
+      if (directory !== path.join(this.options.root, candidate.tag)) await this.retireLooseStage(candidate.tag).catch(() => undefined);
       await this.pruneOtherStaged(candidate.tag);
     } catch (error) {
       this.state.downloading = null;
       this.state.error = String((error as Error).message ?? error);
-      await rm(temporary, { force: true }).catch(() => undefined);
+      if (temporary && revision && await archiveRevision(temporary) === revision) await rm(temporary, { force: true }).catch(() => undefined);
+      // Every retry gets a new folder, so a failed one must not leave its archive and half-unpacked files behind.
+      // This attempt made `staged` in a folder that held only its download; anything else there stays.
+      if (kept && this.state.staged?.directory !== path.dirname(kept.archive)) {
+        if (await archiveRevision(kept.archive) === kept.revision) await rm(kept.archive, { force: true }).catch(() => undefined);
+        await rm(path.join(path.dirname(kept.archive), 'staged'), { recursive: true, force: true }).catch(() => undefined);
+        await rmdir(path.dirname(kept.archive)).catch(() => undefined);
+      }
       throw error;
     } finally { this.state.busy = null; }
     return this.status();
@@ -1267,23 +1411,42 @@ export class Updater {
     });
   }
 
-  private installing: { directory: string; startedAt: number; result: ReturnType<Updater['startInstaller']> } | null = null;
+  private installing: { directory: string; startedAt: number | null; result: ReturnType<Updater['startInstaller']> } | null = null;
   /**
    * Start the installer for the staged update, once: it waits up to 180 s for this app to close, and two of them would
    * replace the same folder at the same time. Pressing again reuses it, or waits until it has given up.
    */
   async install(): ReturnType<Updater['startInstaller']> {
+    if (this.state.busy === 'downloading') throw new Error('An update is already downloading.');
     const running = this.installing;
     if (running && this.state.staged?.directory === running.directory) {
+      if (running.startedAt === null) return running.result;
       const age = Date.now() - running.startedAt;
       if (age < 120_000) return running.result;
       if (age < 185_000) await new Promise((resolve) => setTimeout(resolve, 185_000 - age));
       if (this.installing !== running) return this.install();
     }
-    const result = this.startInstaller();
-    const mine = this.installing = { directory: this.state.staged?.directory ?? '', startedAt: Date.now(), result };
-    try { return await result; }
-    catch (error) { if (this.installing === mine) this.installing = null; throw error; }
+    const result = this.startCheckedInstaller();
+    // The helper's exit wait begins at dispatch, not during a slow folder scan or a suspended PC.
+    const mine: NonNullable<typeof this.installing> = { directory: this.state.staged?.directory ?? '', startedAt: null, result };
+    this.installing = mine;
+    try {
+      const dispatched = await result;
+      mine.startedAt = Date.now();
+      return dispatched;
+    } catch (error) { if (this.installing === mine) this.installing = null; throw error; }
+  }
+
+  private async startCheckedInstaller(): ReturnType<Updater['startInstaller']> {
+    const staged = this.state.staged;
+    if (!staged) throw new Error('No verified update is staged');
+    if (!this.stageStamp || await this.stageRevision(staged.directory).catch(() => null) !== this.stageStamp) {
+      this.state.staged = null;
+      this.stageStamp = null;
+      this.state.error = 'The staged update changed. Download the update again.';
+      throw new Error(this.state.error);
+    }
+    return this.startInstaller();
   }
 
   /** Write the apply script and start it as an independent process. The caller quits the app so the swap can proceed. */

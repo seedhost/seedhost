@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import net from 'node:net';
 
 export interface MinecraftStatusSampleEntry {
@@ -61,8 +62,11 @@ function run(port: number, timeoutMs: number): Promise<MinecraftStatusResult> {
       if (receivedBytes > MAX_RESPONSE_BYTES) { finish(unavailable(), true); return; }
       chunks.push(chunk);
       // Fail as soon as the declared frame length proves the peer will overrun its budget.
-      const declared = declaredFrameLength(Buffer.concat(chunks));
-      if (declared !== null && declared > MAX_FRAME_BYTES) finish(unavailable(), true);
+      // A VarInt has at most five bytes. Do not copy the whole accumulated response per fragment.
+      if (receivedBytes - chunk.length < 5) {
+        const declared = declaredFrameLength(Buffer.concat(chunks, Math.min(receivedBytes, 5)));
+        if (declared === null ? receivedBytes >= 5 : declared < 0 || declared > MAX_FRAME_BYTES) finish(unavailable(), true);
+      }
     });
     socket.on('close', () => finish(parseReply(Buffer.concat(chunks)), false));
     socket.on('error', error => {
@@ -77,7 +81,9 @@ function parseReply(buffer: Buffer): MinecraftStatusResult {
     const payload = completeFrame(buffer);
     const cursor = { at: 0 };
     if (readVarInt(payload, cursor) !== 0) throw new Error('Unexpected packet id');
-    const parsed = JSON.parse(readString(payload, cursor)) as { players?: unknown };
+    const text = readString(payload, cursor);
+    if (cursor.at !== payload.length) throw new Error('Trailing status data');
+    const parsed = JSON.parse(text) as { players?: unknown };
     const players = parsed.players as { online?: unknown; max?: unknown; sample?: unknown } | undefined;
     if (!players || typeof players !== 'object') throw new Error('Missing players');
     const online = count(players.online);
@@ -140,6 +146,7 @@ function readVarInt(buffer: Buffer, cursor: { at: number }): number {
   for (let index = 0; index < 5; index++) {
     const byte = buffer[cursor.at++];
     if (byte === undefined) throw new Error('Truncated VarInt');
+    if (index === 4 && (byte & 0xf0)) throw new Error('VarInt overflow');
     value |= (byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) return value;
     shift += 7;
@@ -150,7 +157,9 @@ function readVarInt(buffer: Buffer, cursor: { at: number }): number {
 function readString(buffer: Buffer, cursor: { at: number }): string {
   const length = readVarInt(buffer, cursor);
   if (length < 0 || cursor.at + length > buffer.length) throw new Error('Truncated string');
-  const value = buffer.subarray(cursor.at, cursor.at + length).toString('utf8');
+  const bytes = buffer.subarray(cursor.at, cursor.at + length);
+  if (!isUtf8(bytes)) throw new Error('Invalid UTF-8 in status');
+  const value = bytes.toString('utf8');
   cursor.at += length;
   return value;
 }

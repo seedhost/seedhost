@@ -22,7 +22,7 @@ export interface NotifyCenterDeps {
   /** Shows one Windows notification (`silent` mutes its sound); `onClick` runs when it is clicked. */
   notify(message: { title: string; body: string }, options: { silent: boolean }, onClick: () => void): boolean;
   /** Brings the window back at the place the event is about. */
-  open(target: { destination: NotifyDestination; serverId?: string; fingerprint?: string }): void;
+  open(target: { destination: NotifyDestination; serverId?: string; fingerprint?: string; requestId?: string }): void;
   /** Plays the in-app notification sound in the window (for events the main process reports itself). */
   playSound(): void;
   now?(): number;
@@ -38,10 +38,15 @@ export function createNotifyCenter(deps: NotifyCenterDeps) {
   let settings: NotifySettings = { ...DEFAULTS };
   let seen = new Map<string, number>();
   let writing: Promise<void> = Promise.resolve();
-  const persist = () => {
-    const text = JSON.stringify({ version: 1, settings, seen: [...seen.entries()] });
-    writing = writing.then(() => deps.write(text)).catch(() => { /* Announcing matters more than remembering. */ });
-    return writing;
+  const persist = (next?: NotifySettings) => {
+    // A queued history write must use the last successful settings, not a failed pending edit.
+    const saved = writing.then(async () => {
+      await deps.write(JSON.stringify({ version: 1, settings: next ?? settings, seen: [...seen.entries()] }));
+      if (next) settings = next;
+    });
+    // Keep the queue alive on failure. Background dedup is best effort; explicit saves await the real outcome.
+    writing = saved.catch(() => undefined);
+    return saved;
   };
   const prune = () => {
     const cutoff = now() - DEDUP_MS;
@@ -65,9 +70,9 @@ export function createNotifyCenter(deps: NotifyCenterDeps) {
     async saveSettings(next: unknown): Promise<NotifySettings> {
       const n = next as Record<string, unknown> | null;
       if (!n || typeof n !== 'object' || typeof n.windows !== 'boolean' || typeof n.sound !== 'boolean') throw new Error('Invalid notification settings');
-      settings = { windows: n.windows, sound: n.sound };
-      await persist();
-      return { ...settings };
+      const requested = { windows: n.windows, sound: n.sound };
+      await persist(requested);
+      return { ...requested };
     },
     async post(event: NotifyEvent, options: { push?: boolean } = {}): Promise<NotifyResult> {
       const level = notifyLevel(event.kind);
@@ -80,7 +85,13 @@ export function createNotifyCenter(deps: NotifyCenterDeps) {
       void persist();
       let shown = false;
       if (settings.windows && deps.windowHidden()) {
-        const target = { destination: event.destination, ...(event.serverId ? { serverId: event.serverId } : {}), ...(event.fingerprint ? { fingerprint: event.fingerprint } : {}) };
+        // Only request notifications carry an individual inbox target. Legacy aggregate keys
+        // (sender + world) and the generic tray entry still open the inbox itself.
+        const isRequest = event.kind === 'friend-request' && event.destination === 'friends'
+          || event.kind === 'group-invite' && event.destination === 'hosting';
+        const requestId = isRequest && event.key.startsWith(event.kind + ':') ? event.key.slice(event.kind.length + 1) : '';
+        const exact = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(requestId);
+        const target = { destination: event.destination, ...(exact ? { requestId } : {}), ...(event.serverId ? { serverId: event.serverId } : {}), ...(event.fingerprint ? { fingerprint: event.fingerprint } : {}) };
         // Windows plays the notification's own sound and holds it quietly under Focus Assist.
         try { shown = deps.notify({ title: event.title, body: event.body }, { silent: !settings.sound }, () => deps.open(target)) === true; } catch { shown = false; }
       }
@@ -88,7 +99,7 @@ export function createNotifyCenter(deps: NotifyCenterDeps) {
       if (!shown && settings.sound) {
         let quiet = false;
         try { quiet = await deps.doNotDisturb(); } catch { quiet = false; }
-        sound = !quiet;
+        sound = settings.sound && !quiet;
       }
       if (sound && options.push) deps.playSound();
       return { level, duplicate: false, shown, sound };

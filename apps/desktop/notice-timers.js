@@ -54,6 +54,7 @@
   }
   /** Decide what shows, and run the clock only for what can be seen. */
   function arrange() {
+    const readable = document.visibilityState === 'visible' && !document.querySelector('dialog:modal');
     let shown = 0;
     for (const banner of banners) {
       const show = wanted(banner) && shown < MAX_SHOWN;
@@ -61,14 +62,14 @@
       const state = banner.node.hidden || show ? null : banner.expired ? 'done' : 'waiting';
       if (state === null) { if ('notice' in banner.node.dataset) delete banner.node.dataset.notice; }
       else if (banner.node.dataset.notice !== state) banner.node.dataset.notice = state;
-      const run = show && !banner.leaving && !working(banner) && !held(banner) && document.visibilityState === 'visible';
+      const run = show && !banner.leaving && !working(banner) && !held(banner) && readable;
       if (run && banner.timer === null) { banner.since = performance.now(); banner.timer = setTimeout(expire, banner.left, banner); }
       else if (!run) stop(banner);
     }
   }
   function changed(banner, reopened) {
     if (banner.node.hidden) { stop(banner); banner.news = null; banner.expired = false; banner.leaving = false; banner.node.classList.remove('is-leaving'); return; }
-    const news = `${banner.words.textContent}|${banner.id === 'update-banner' ? banner.node.dataset.state : ''}`;
+    const news = `${banner.words.textContent}|${banner.node.dataset.noticeKey ?? ''}|${banner.id === 'update-banner' ? banner.node.dataset.state : ''}`;
     if (news === banner.news && !reopened) return;
     stop(banner);
     banner.news = news; banner.expired = false; banner.leaving = false; banner.node.classList.remove('is-leaving');
@@ -84,18 +85,43 @@
     const banner = banners.find(item => item.id === 'address-health-banner');
     if (banner?.expired && event.detail?.serverId && event.detail.serverId === addressServer(banner)) reopen(banner.id);
   });
+  // The same buttons serve successive offers. A poll between pointer-down (or Space-down)
+  // and click must not transfer consent to the replacement, even when the wording matches.
+  function guardActions(node) {
+    let pressed;
+    const remember = () => { pressed = node.dataset.noticeKey; };
+    node.addEventListener('pointerdown', remember, true);
+    node.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      if (event.repeat) event.preventDefault();
+      else remember();
+    }, true);
+    node.addEventListener('click', event => {
+      const changed = pressed !== undefined && pressed !== node.dataset.noticeKey;
+      pressed = undefined;
+      if (!changed && event.detail < 2) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (changed) window.seedToast?.('This request changed. Check it before responding.', 'warn');
+    }, true);
+  }
+  if (handoff) guardActions(handoff);
   if (handoff) new MutationObserver(arrange).observe(handoff, { attributes: true, attributeFilter: ['hidden'] });
   for (const banner of banners) {
+    if (banner.asks || banner.id === 'notify-banner') guardActions(banner.node);
     new MutationObserver(records => {
       // Hidden and shown again in one go (the same action failed twice) is news again.
       // Polls rewrite child buttons’ hidden flags even when the banner itself never changed.
       changed(banner, records.some(record => record.target === banner.node && record.attributeName === 'hidden' && record.oldValue !== null));
       arrange();
-    }).observe(banner.node, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true, attributeFilter: ['hidden', 'data-state'] });
+    }).observe(banner.node, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true, attributeFilter: ['hidden', 'data-state', 'data-notice-key'] });
     for (const type of ['mouseenter', 'mouseleave', 'focusin']) banner.node.addEventListener(type, arrange);
     banner.node.addEventListener('focusout', () => queueMicrotask(arrange));
     changed(banner, true);
   }
+  // A modal makes the banners underneath it inert, even though the window is visible.
+  const dialogs = new MutationObserver(arrange);
+  for (const dialog of document.querySelectorAll('dialog')) dialogs.observe(dialog, { attributes: true, attributeFilter: ['open'] });
   document.addEventListener('visibilitychange', arrange);
   arrange();
   window.seedNoticeTimers = Object.freeze({ reopen });

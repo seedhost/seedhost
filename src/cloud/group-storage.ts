@@ -7,8 +7,9 @@ import { createReadStream } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { durableWriteFile } from '../core/atomic-fs.js';
 import type { RelayStorageTier } from '../core/relay.js';
-import { loadManifest, type SnapshotManifest } from '../core/snapshots.js';
+import { loadManifest, parseManifest, type SnapshotManifest } from '../core/snapshots.js';
 import type { CloudObjectStore } from '../premium/storage.js';
 
 interface Revision { id: string; at: number }
@@ -31,6 +32,10 @@ const gib = (n: number) => `${(n / 1024 ** 3).toFixed(n < 1024 ** 3 ? 2 : 1)} GB
 export class GroupStorage implements RelayStorageTier {
   private state: TierState = { version: 1, uploaded: {}, revisions: [], pending: [], problem: null };
   private readonly inUse = new Map<string, number>();
+  private readonly evicting = new Map<string, Promise<void>>();
+  private readers = 0;
+  private retentionDeferred = false;
+  private resuming = false;
   private running: Promise<void> | undefined;
   private timer: NodeJS.Timeout | undefined;
   private closed = false;
@@ -51,14 +56,15 @@ export class GroupStorage implements RelayStorageTier {
       if (saved?.version !== 1) throw new Error('Unknown cloud storage state');
       this.state = { version: 1, uploaded: saved.uploaded ?? {}, revisions: saved.revisions ?? [], pending: saved.pending ?? [], problem: saved.problem ?? null };
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    if (this.state.pending.length) this.kick();
+    if (this.state.pending.length) { this.resuming = true; this.kick(); }
   }
 
   /** Make sure the revision a group rests on is in R2 (also covers a crash between commit and the queued copy). */
   async ensure(snapshotId: string | null | undefined): Promise<void> {
-    if (!snapshotId || this.state.revisions.some(r => r.id === snapshotId) || this.state.pending.includes(snapshotId)) return;
-    this.state.pending.push(snapshotId);
-    await this.save();
+    if (!snapshotId || this.state.revisions.some(r => r.id === snapshotId)) return;
+    if (!this.state.pending.includes(snapshotId)) this.state.pending.push(snapshotId);
+    try { await this.save(); }
+    catch (error) { this.retry(); throw error; }
     this.kick();
   }
 
@@ -68,11 +74,13 @@ export class GroupStorage implements RelayStorageTier {
     const bytes = uniqueBytes([snapshot]);
     const quota = this.options.quota();
     if (bytes <= quota) return null;
-    this.state.problem = quota <= 0
+    // Kept apart from the saved state: another upload can finish, or fail to save, while this answer is on its way.
+    const refusal = quota <= 0
       ? 'Cloud Sync is not active for the group owner, so the world stays on the host\'s PC. The owner can renew Cloud Sync or move the group back to their PC.'
       : `This world (${gib(bytes)}) is larger than the owner's Cloud Sync plan (${gib(quota)}), so it stays on the host's PC. Upgrade the plan or make the world smaller.`;
+    this.state.problem = refusal;
     await this.save();
-    return this.state.problem;
+    return refusal;
   }
 
   committed(_storeDir: string, snapshotId: string): void {
@@ -80,15 +88,20 @@ export class GroupStorage implements RelayStorageTier {
   }
 
   async hydrate(storeDir: string, snapshotId: string): Promise<() => void> {
-    const manifest = await loadManifest(storeDir, snapshotId);
-    const hashes = [...new Set(manifest.files.map(f => f.hash))];
-    for (const h of hashes) this.inUse.set(h, (this.inUse.get(h) ?? 0) + 1);
+    // Pin before the first async read: a newer park can commit during hydration.
+    this.readers++;
+    let hashes: string[] = [];
     let released = false;
     const release = () => {
       if (released) return; released = true;
       for (const h of hashes) { const n = (this.inUse.get(h) ?? 1) - 1; if (n > 0) this.inUse.set(h, n); else this.inUse.delete(h); }
+      this.readers--;
+      if (!this.readers && this.retentionDeferred) this.kick();
     };
     try {
+      const manifest = await loadManifest(storeDir, snapshotId);
+      hashes = [...new Set(manifest.files.map(f => f.hash))];
+      for (const h of hashes) this.inUse.set(h, (this.inUse.get(h) ?? 0) + 1);
       const sizes = new Map(manifest.files.map(f => [f.hash, f.size]));
       for (const hash of hashes) await this.restoreObject(storeDir, hash, sizes.get(hash)!);
       return release;
@@ -111,8 +124,15 @@ export class GroupStorage implements RelayStorageTier {
       const file = path.join(storeDir, 'objects', hash);
       try {
         const stat = await lstat(file);
-        if (!stat.isFile()) continue;
-        await rm(file); freed += stat.size || size;
+        // Older records may say uploaded even when the durable copy is no longer usable.
+        if (!stat.isFile() || !await this.storedObjectMatches(hash)) continue;
+        // A handoff can reserve the file during verification. If removal already started,
+        // the next reader must wait for it before trusting or restoring the cache.
+        if (this.inUse.has(hash) || this.evicting.has(hash) || this.state.uploaded[hash] === undefined) continue;
+        const removing = rm(file);
+        this.evicting.set(hash, removing);
+        try { await removing; freed += stat.size || size; }
+        finally { this.evicting.delete(hash); }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
     return freed;
@@ -122,11 +142,11 @@ export class GroupStorage implements RelayStorageTier {
   async flush(timeoutMs = 60_000): Promise<void> {
     const end = Date.now() + timeoutMs;
     // The queue empties before the retention pass after the last upload ends: wait for the running pass too.
-    while ((this.state.pending.length || this.running) && !this.closed) {
+    while ((this.pendingUpload || this.running || this.timer) && !this.closed) {
       if (Date.now() > end) throw new Error('Timed out waiting for SeedHost Cloud storage');
-      if (this.state.pending.length) this.kick();
-      await (this.running ?? new Promise(r => setTimeout(r, 50)));
-      if (this.state.pending.length && !this.running) await new Promise(r => setTimeout(r, 50));
+      if (this.pendingUpload || this.timer) this.kick();
+      await this.running;
+      if ((this.pendingUpload || this.timer) && !this.running) await new Promise(r => setTimeout(r, 50));
     }
   }
 
@@ -149,13 +169,24 @@ export class GroupStorage implements RelayStorageTier {
 
   // ---- internals ----
 
+  private retry(): void {
+    if (this.closed || this.timer) return;
+    this.timer = setTimeout(() => { this.timer = undefined; this.kick(); }, this.options.retryMs ?? 30_000);
+    this.timer.unref?.();
+  }
+
   private kick(): void {
     if (this.running || this.closed) return;
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
     this.running = this.drain().catch(error => {
+      this.resuming = this.pendingUpload;
       this.options.log?.(`Cloud copy will retry: ${(error as Error).message}`);
-      if (!this.closed) { this.timer = setTimeout(() => this.kick(), this.options.retryMs ?? 30_000); this.timer.unref?.(); }
-    }).finally(() => { this.running = undefined; });
+      this.retry();
+    }).finally(() => {
+      this.running = undefined;
+      // A new park or the last reader can arrive during the previous retention pass.
+      if (this.storeDir && !this.timer && (this.pendingUpload || this.retentionDeferred && !this.readers)) this.kick();
+    });
   }
 
   private async drain(): Promise<void> {
@@ -165,71 +196,180 @@ export class GroupStorage implements RelayStorageTier {
       let manifest: SnapshotManifest;
       try { manifest = await loadManifest(storeDir, id); }
       catch (error) {
-        // Pruned locally before its copy finished: a newer revision replaced it, nothing to keep.
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        // Only skip an already pruned revision if a newer one is actually queued.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.pending.length === 1) throw error;
         this.state.pending.shift(); await this.save(); continue;
       }
-      for (const file of uniqueFiles(manifest)) {
-        if (this.state.uploaded[file.hash] !== undefined || this.closed) continue;
+      const files = uniqueFiles(manifest);
+      const unchanged = await this.unchangedObjects(files);
+      for (const file of files) {
+        if (this.closed) return;
+        if (this.state.uploaded[file.hash] !== undefined) {
+          if (unchanged.has(file.hash) || await this.storedObjectMatches(file.hash)) continue;
+          delete this.state.uploaded[file.hash];
+          await this.save();
+        }
         await this.uploadObject(storeDir, file.hash);
         this.state.uploaded[file.hash] = file.size;
-        await this.save();
+        await this.save('progress');
       }
       if (this.closed) return;
       const body = Buffer.from(JSON.stringify(manifest));
-      await this.options.objectStore.putObject(this.key('snapshots', `${id}.json`), body, 'application/json');
+      const key = this.key('snapshots', `${id}.json`);
+      await this.options.objectStore.putObject(key, body, 'application/json');
+      if (!(await this.options.objectStore.getObject(key))?.equals(body)) throw new Error('The stored world manifest failed verification');
       await writeFile(path.join(this.manifestsDir, `${id}.json`), body, { mode: 0o600 });
-      this.state.revisions = this.state.revisions.filter(r => r.id !== id).concat({ id, at: Date.now() });
+      const { revisions, problem } = this.state;
+      this.state.revisions = revisions.filter(r => r.id !== id).concat({ id, at: Date.now() });
       this.state.pending.shift();
       if (uniqueBytes([manifest]) <= this.options.quota()) this.state.problem = null;
-      await this.save();
-      await this.retain(id);
+      try { await this.save(); }
+      catch (error) {
+        // Do not acknowledge this upload or skip its retry on a failed state write.
+        this.state.pending.unshift(id);
+        this.state.revisions = revisions;
+        if (this.state.problem === null) this.state.problem = problem;
+        throw error;
+      }
     }
+    this.resuming = false;
+    // A later queued revision may reuse an older object whose local copy was evicted.
+    // Never prune that object just because an intermediate revision did not need it.
+    const current = this.state.revisions.at(-1)?.id;
+    if (current && !this.closed) await this.retain(current);
+  }
+
+  /** A restored records backup can name a revision whose local mirror was written after the folder scan.
+   * The verified durable manifest is the authority: copy it back instead of deferring cleanup forever. */
+  private async rebuildManifest(id: string): Promise<SnapshotManifest> {
+    const body = await this.options.objectStore.getObject(this.key('snapshots', `${id}.json`));
+    if (!body) throw Object.assign(new Error('The stored world manifest is missing'), { code: 'ENOENT' });
+    const manifest = parseManifest(JSON.parse(body.toString('utf8')), id);
+    await mkdir(this.manifestsDir, { recursive: true });
+    await writeFile(path.join(this.manifestsDir, `${id}.json`), body, { mode: 0o600 });
+    return manifest;
+  }
+
+  private async savedManifest(id: string): Promise<SnapshotManifest> {
+    const raw = await readFile(path.join(this.manifestsDir, `${id}.json`), 'utf8');
+    return parseManifest(JSON.parse(raw), id);
+  }
+
+  /** An old upload flag alone doesn't prove we can restore a reintroduced file.
+   * At quota, a file missing from any predecessor could make that revision the
+   * last usable one. Verify those dependencies before advancing the queue. Don't
+   * re-download common unchanged game assets on every park. Retry checks all. */
+  private async unchangedObjects(files: Array<{ hash: string; size: number }>): Promise<Set<string>> {
+    const { revisions, uploaded } = this.state;
+    const common = new Set<string>();
+    if (this.resuming || !revisions.length) return common;
+    for (const file of files) if (uploaded[file.hash] === file.size) common.add(file.hash);
+    // A sibling park or plan change may shrink the quota before retention. Exempt only assets
+    // common to every possible fallback, regardless of the budget at the start of the upload.
+    for (const { id } of revisions) {
+      if (!common.size) break;
+      try {
+        const previous = new Set((await this.savedManifest(id)).files.map(file => file.hash));
+        for (const hash of common) if (!previous.has(hash)) common.delete(hash);
+      } catch { common.clear(); } // Unknown history: use the verified, slower path.
+    }
+    return common;
+  }
+
+  // An acknowledged PUT is not enough to retire the previous revision. Check the
+  // durable bytes independently before allowing eviction or advancing the queue.
+  private async storedObjectMatches(hash: string): Promise<boolean> {
+    const stream = await this.options.objectStore.openStream(this.key('objects', hash));
+    if (!stream) return false;
+    const digest = createHash('sha256');
+    await pipeline(stream, digest);
+    return digest.digest('hex') === hash;
   }
 
   private async uploadObject(storeDir: string, hash: string): Promise<void> {
     // Uploads read a private copy: the store may prune or evict while a slow upload runs.
     const temporary = path.join(this.options.dir, `.upload-${randomUUID()}`);
     try {
-      await copyFile(path.join(storeDir, 'objects', hash), temporary);
+      try { await copyFile(path.join(storeDir, 'objects', hash), temporary); }
+      catch (error) {
+        // A records backup can capture the queue just before a successful upload and
+        // the cache just after eviction. Reuse only this group's verified object.
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && await this.storedObjectMatches(hash)) return;
+        throw error;
+      }
       const actual = await hashFileSha256(temporary);
-      if (actual !== hash) throw new Error('A stored world file failed its check before upload');
+      if (actual !== hash) {
+        if (await this.storedObjectMatches(hash)) return;
+        throw new Error('A stored world file failed its check before upload');
+      }
       await this.options.objectStore.putFile(this.key('objects', hash), temporary, hash);
+      if (!await this.storedObjectMatches(hash)) throw new Error('The uploaded world file failed verification');
     } finally { await rm(temporary, { force: true }); }
   }
 
   /** Drop the oldest revisions until R2 fits the plan; the newest (current) revision always stays. */
   private async retain(current: string): Promise<void> {
+    this.retentionDeferred = false;
     const quota = this.options.quota();
     // A paused or ended plan (dispute, lapse) keeps every revision: worlds are always kept. Retention resumes once
     // the plan is active again.
     if (quota <= 0) return;
     const manifests = new Map<string, SnapshotManifest>();
     for (const r of this.state.revisions) {
-      try { manifests.set(r.id, JSON.parse(await readFile(path.join(this.manifestsDir, `${r.id}.json`), 'utf8'))); }
-      catch { return; } // Unreadable bookkeeping: keep everything rather than guess.
+      try {
+        manifests.set(r.id, await this.savedManifest(r.id).catch(error => {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          return this.rebuildManifest(r.id);
+        }));
+      } catch {
+        this.options.log?.('Cloud cleanup deferred: a saved backup record could not be verified.');
+        return;
+      }
     }
     const bytes = (ids: string[]) => uniqueBytes(ids.map(id => manifests.get(id)!));
     let kept = this.state.revisions.map(r => r.id);
     while (kept.length > 1 && bytes(kept) > quota) kept = kept.filter(id => id !== kept.find(k => k !== current));
     const dropped = this.state.revisions.map(r => r.id).filter(id => !kept.includes(id));
-    if (!dropped.length) return;
+    if (!dropped.length || this.pendingUpload) return;
+    if (this.readers) { this.retentionDeferred = true; return; }
     const needed = new Set(kept.flatMap(id => manifests.get(id)!.files.map(f => f.hash)));
     // Bookkeeping first, so a crash never leaves a kept revision pointing at a deleted object.
-    this.state.revisions = this.state.revisions.filter(r => kept.includes(r.id));
-    const gone = Object.keys(this.state.uploaded).filter(h => !needed.has(h));
+    const { revisions, uploaded } = this.state;
+    this.state.revisions = revisions.filter(r => kept.includes(r.id));
+    const gone = Object.keys(uploaded).filter(h => !needed.has(h));
+    this.state.uploaded = { ...uploaded };
     for (const h of gone) delete this.state.uploaded[h];
-    await this.save();
+    try { await this.save(); }
+    catch (error) {
+      this.state.revisions = revisions;
+      this.state.uploaded = uploaded;
+      throw error;
+    }
     for (const id of dropped) {
       await this.options.objectStore.deleteObject(this.key('snapshots', `${id}.json`)).catch(() => undefined);
       await rm(path.join(this.manifestsDir, `${id}.json`), { force: true });
     }
-    for (const h of gone) await this.options.objectStore.deleteObject(this.key('objects', h)).catch(() => undefined);
+    for (const [index, h] of gone.entries()) {
+      // A new park can arrive while saving the prune decision or removing a manifest.
+      // It may need an evicted object. Let the queued upload's retention pass decide
+      // which remaining objects to delete, without reinstating any dropped revision.
+      if (this.pendingUpload) {
+        for (const hash of gone.slice(index)) this.state.uploaded[hash] = uploaded[hash]!;
+        await this.save();
+        return;
+      }
+      await this.options.objectStore.deleteObject(this.key('objects', h)).catch(() => undefined);
+    }
   }
 
   private async restoreObject(storeDir: string, hash: string, size: number): Promise<void> {
     const file = path.join(storeDir, 'objects', hash);
-    try { const stat = await lstat(file); if (stat.isFile() && stat.size === size) return; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const removing = this.evicting.get(hash);
+    if (removing) await removing.catch(() => undefined); // Recheck the actual file even if removal failed.
+    try {
+      const stat = await lstat(file);
+      if (stat.isFile() && stat.size === size && await hashFileSha256(file) === hash) return;
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     if (this.state.uploaded[hash] === undefined) throw new Error('A file of this world is missing from SeedHost Cloud storage. The world was not handed out.');
     const stream = await this.options.objectStore.openStream(this.key('objects', hash));
     if (!stream) throw new Error('A file of this world is missing from SeedHost Cloud storage. The world was not handed out.');
@@ -245,16 +385,25 @@ export class GroupStorage implements RelayStorageTier {
       } finally { await handle.close().catch(() => undefined); }
       if (bytes !== size || digest.digest('hex') !== hash) throw new Error('A file of this world failed its check when restored from SeedHost Cloud storage. The world was not handed out.');
       const sync = await open(temporary, 'r+'); try { await sync.sync(); } finally { await sync.close(); }
+      // The stream check alone cannot see a bad local write.
+      if (await hashFileSha256(temporary) !== hash) throw new Error('The restored world file failed its check on disk. The world was not handed out.');
       await rename(temporary, file);
-    } finally { await rm(temporary, { force: true }); }
+    } finally {
+      // pipeline does not own the download yet if mkdir or open failed.
+      stream.destroy();
+      await rm(temporary, { force: true });
+    }
   }
 
-  private save(): Promise<void> {
+  private save(kind: 'checkpoint' | 'progress' = 'checkpoint'): Promise<void> {
     const next = this.writing.then(async () => {
-      const temporary = `${this.stateFile}.${randomUUID()}.tmp`;
-      const handle = await open(temporary, 'wx', 0o600);
-      try { await handle.writeFile(JSON.stringify(this.state)); await handle.sync(); } finally { await handle.close(); }
-      await rename(temporary, this.stateFile);
+      const text = JSON.stringify(this.state);
+      await durableWriteFile(this.stateFile, text);
+      // Verify the exact serialized checkpoint within the write queue, before
+      // acknowledging the park or allowing a prune. Per-file progress is resumable.
+      if (kind === 'checkpoint' && await readFile(this.stateFile, 'utf8') !== text) {
+        throw new Error('The saved cloud storage state could not be verified');
+      }
     });
     this.writing = next.catch(() => undefined);
     return next;

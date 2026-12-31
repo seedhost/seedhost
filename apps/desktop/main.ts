@@ -2,9 +2,10 @@ import { inPlainWords, keyStoreMissing } from '../../src/core/plain-errors.js';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, session, shell, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { durableWriteJson } from '../../src/core/atomic-fs.js';
 import { loadAccountServiceConfig } from '../../src/core/account-service-config.js';
 import { AccountIntegration } from '../../src/core/account-integration.js';
 import { directoryRouteFallback } from '../../src/core/directory-relay.js';
@@ -13,7 +14,6 @@ import { PlayitIntegration } from '../../src/core/playit.js';
 import { deleteEmptyPlayitAgent, playitApi, probeMinecraft, probeMinecraftDetailed } from '../../src/core/playit-network.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SeedHostApplication } from '../../src/core/application.js';
-import { readServerPort } from '../../src/core/network-info.js';
 import { loadIdentity } from '../../src/core/identity-store.js';
 import { validateCall } from '../../src/core/ipc-policy.js';
 import { buildIssueReportUrl, type IssueReportInput } from '../../src/core/issue-report.js';
@@ -65,9 +65,25 @@ const setupLinks: Record<string,string> = Object.freeze({
 });
 const pickedMrpacks = new Map<string, string>();
 /** Server .zip files the person picked or dropped, by one-time token: the page never sends a path to import. */
-const pickedServerZips = new Map<string, string>();
+type PendingImport = { path: string; stamp: string; selectedFile?: string };
+const pickedServerZips = new Map<string, PendingImport>();
 // Server folders chosen or dropped for import, by one-time token: the page never sees or sends a path back.
-const pickedServerFolders = new Map<string, string>();
+const pickedServerFolders = new Map<string, PendingImport>();
+async function inspectImport(file: string, kind: 'folder' | 'zip', selectedFile?: string): Promise<PendingImport> {
+  const info = await lstat(file, { bigint: true }).catch(() => null);
+  if (!info || !(kind === 'folder' ? info.isDirectory() : info.isFile())) throw new Error('Choose the server ' + (kind === 'zip' ? '.zip' : 'folder') + ' again before importing.');
+  const stamp = [info.dev, info.ino, info.birthtimeNs, info.size, info.mtimeNs, info.ctimeNs];
+  if (selectedFile && selectedFile !== file) {
+    const leaf = await lstat(selectedFile, { bigint: true }).catch(() => null);
+    if (!leaf?.isFile()) throw new Error('Choose the server folder again before importing.');
+    stamp.push(leaf.dev, leaf.ino, leaf.birthtimeNs, leaf.size, leaf.mtimeNs, leaf.ctimeNs);
+  }
+  return { path: file, stamp: stamp.join(':'), selectedFile };
+}
+async function checkedImport(picked: PendingImport | undefined, kind: 'folder' | 'zip') {
+  if (!picked || (await inspectImport(picked.path, kind, picked.selectedFile)).stamp !== picked.stamp) return null;
+  return picked.path;
+}
 const pickedLocations = new Map<string, string>();
 function registerPickedLocation(folder: string): string {
   for (const [existingToken, existingFolder] of pickedLocations.entries()) {
@@ -86,7 +102,7 @@ function resolvePickedLocation(token: string): string {
 let window:BrowserWindow;let tray:Tray;let backend:SeedHostApplication;let helpers:GroupHelpers;let publicAddress:PerServerPublicAddresses;let keepOnline:KeepOnlineService|undefined;
 let premiumClient:PremiumClient;let agentHelper:AgenticHelper;
 /** Signs Premium in as the SeedHost account this PC uses (or out, when the account signs out). Null, or why it could not. */
-let linkPremium:()=>Promise<string|null>=async()=>null;
+let linkPremium:(change?:'login'|'logout',username?:string|null)=>Promise<string|null>=async()=>null;
 /** Requests to keep a group online (banner, badges, notification): the last list read, and a fresh read. */
 let keepOnlineRequests:Awaited<ReturnType<KeepOnlineService['requests']>>=[];let keepOnlineRequestsAt=0;let refreshKeepOnlineRequests:(()=>Promise<typeof keepOnlineRequests>)|undefined;let quitAllowed=false;let quitting=false;
 let appNotice:string|null=null;let appNoticeAction:{notice:string;page:'playit-agents'}|null=null;const incomingHandoff=new InlineHandoffConsent();
@@ -142,8 +158,7 @@ function showPlayitApproval(url:string,options:{onClosed?:()=>void}={}):void{
   // This PC's own address: close its window as soon as its approval step ended (the main window shows the result).
   if(!options.onClosed)entry.watch=setInterval(()=>{
     if(!publicAddress||win.isDestroyed())return;
-    const status=publicAddress.agentStatus();
-    if(status.state!=='approve'||status.approveUrl!==url){if(!win.isDestroyed())win.close();window?.focus();}
+    if(!publicAddress.approvalActive(url)){if(!win.isDestroyed())win.close();window?.focus();}
   },1000);
 }
 /** A flow that opened its own approval window closes it once its approval step ended (approved, declined, failed). */
@@ -226,16 +241,58 @@ function captureGroupDeepLink(rawUrl: string | null | undefined): boolean {
   }
   return true;
 }
-/** The singleplayer world the SeedHost mod last handed over, until it is imported or dismissed. */
-let queuedWorldHandoff: string | null = null;
-async function worldHandoffView(token: string): Promise<{ token: string; name: string; gameVersion: string; mods: number } | { token: string; error: string }> {
-  try {
-    const world = await readWorldHandoff(handoffDir, token);
-    return { token, name: world.worldName, gameVersion: world.gameVersion, mods: world.mods.length };
-  } catch (error) {
-    if (queuedWorldHandoff === token) queuedWorldHandoff = null;
-    return { token, error: String((error as Error).message).slice(0, 300) };
+/** The singleplayer world currently being previewed stays ahead of later links until resolved. */
+const queuedWorldHandoffs = new Map<string, { stamp?: string; busy: boolean }>();
+const retiredWorldHandoffs = new Set<string>();
+const HANDOFF_CHANGED = 'This world changed. In Minecraft, press the SeedHost button again.';
+function notifyWorldHandoff(): void {
+  if (!queuedWorldHandoffs.size || !window || window.isDestroyed() || window.webContents.isDestroyed()) return;
+  try { window.webContents.send('seedhost:event', { type: 'world-handoff' }); }
+  catch { /* The window closed. Its replacement asks for pendingWorldHandoff on startup. */ }
+}
+async function inspectWorldHandoff(token: string) {
+  const world = await readWorldHandoff(handoffDir, token, Date.now(), true);
+  const level = await lstat(path.join(world.worldDir, 'level.dat'), { bigint: true }).catch(() => null);
+  if (!level?.isFile() || !level.size) throw new Error(HANDOFF_CHANGED);
+  const stamp = JSON.stringify(world) + `:${level.dev}:${level.ino}:${level.size}:${level.mtimeNs}:${level.ctimeNs}`;
+  return { world, stamp };
+}
+async function worldHandoffView() {
+  for (const [token, entry] of queuedWorldHandoffs) {
+    if (entry.busy) return null;
+    try {
+      const { world, stamp } = await inspectWorldHandoff(token);
+      if (queuedWorldHandoffs.get(token) !== entry || entry.busy) return null;
+      if (entry.stamp && entry.stamp !== stamp) throw new Error(HANDOFF_CHANGED);
+      entry.stamp = stamp;
+      return { token, name: world.worldName, gameVersion: world.gameVersion, mods: world.mods.length };
+    } catch (error) {
+      if (queuedWorldHandoffs.get(token) !== entry || entry.busy) return null;
+      queuedWorldHandoffs.delete(token);
+      if (!queuedWorldHandoffs.size) return { token, error: String((error as Error).message).slice(0, 300) };
+    }
   }
+  return null;
+}
+async function retireWorldHandoff(token: string) {
+  // Invalidate synchronously: duplicate OS deliveries can arrive while the file is being removed.
+  queuedWorldHandoffs.delete(token);
+  retiredWorldHandoffs.add(token);
+  if (retiredWorldHandoffs.size > 64) retiredWorldHandoffs.delete(retiredWorldHandoffs.values().next().value!);
+  await forgetWorldHandoff(handoffDir, token);
+  notifyWorldHandoff();
+}
+async function importPreviewedWorld(token: string, name: string, eulaAccepted: boolean) {
+  const entry = queuedWorldHandoffs.get(token);
+  if (!entry?.stamp || entry.busy) throw new Error('This world is no longer waiting for import.');
+  entry.busy = true;
+  try {
+    const { world, stamp } = await inspectWorldHandoff(token);
+    if (stamp !== entry.stamp) throw new Error(HANDOFF_CHANGED);
+    const created = await backend.importSingleplayerWorld(world, { name, eulaAccepted });
+    await retireWorldHandoff(token);
+    return created;
+  } finally { entry.busy = false; }
 }
 function captureProtocolDeepLink(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
@@ -248,9 +305,10 @@ function captureProtocolDeepLink(rawUrl: string | null | undefined): boolean {
   }
   const handoff = parseWorldHandoffLink(rawUrl);
   if (handoff) {
-    queuedWorldHandoff = handoff;
-    // The window may still be opening; then the page asks for it with pendingWorldHandoff.
-    if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('seedhost:event', { type: 'world-handoff' });
+    if (retiredWorldHandoffs.has(handoff) || queuedWorldHandoffs.has(handoff)) return true;
+    if (queuedWorldHandoffs.size >= 16) return false;
+    queuedWorldHandoffs.set(handoff, { busy: false });
+    notifyWorldHandoff();
     return true;
   }
   return captureGroupDeepLink(rawUrl);
@@ -433,7 +491,13 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     // Register the seedhost:// protocol only for packaged non-test profiles so dev/test runs never mutate OS registry.
     if(app.isPackaged&&!profileArgument){try{app.setAsDefaultProtocolClient('seedhost');}catch{/* best-effort protocol registration */}}
     // Tells the SeedHost mod that this app understands its links: an older app would open and do nothing.
-    if(app.isPackaged||profileArgument||process.env.SEEDHOST_LAUNCHER)try{mkdirSync(handoffDir,{recursive:true});writeFileSync(path.join(handoffDir,'app.json'),JSON.stringify({format:1,version:app.getVersion()}),'utf8');void forgetWorldHandoff(handoffDir,null);}catch{/* the mod then asks for an update */}
+    if(app.isPackaged||profileArgument||process.env.SEEDHOST_LAUNCHER)try{
+      await mkdir(handoffDir,{recursive:true});
+      if((await lstat(handoffDir)).isDirectory()){
+        await durableWriteJson(path.join(handoffDir,'app.json'),{format:1,version:app.getVersion()});
+        void forgetWorldHandoff(handoffDir,null);
+      }
+    }catch{/* the mod then asks for an update */}
     if(!safeStorage.isEncryptionAvailable())throw new Error(keyStoreMissing(process.platform));
     let publicSelectionEpoch=0;
     const selectionEpochNow=()=>publicSelectionEpoch;
@@ -557,12 +621,16 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     function activeHostedJoin(state:any,helperPorts:number[]):{serverId:string;address:string;verifiedAt:number}|null{
       const entry=state.servers.find((server:any)=>server.state==='running'&&server.group)??null;
       if(!entry)return null;
+      // A world bound to another server-ip is not what a 127.0.0.1 tunnel reaches; never offer that address.
+      if(entry.loopbackUnavailable)return null;
       // A group with its shared address: publish that address once Minecraft answered through it (the hosting
       // banner on members' PCs shows it); never this PC's own address.
       if(entry.sharedGroupAddress){
         const view=backend.cachedGroupAddressStatus(entry.id),record=view?.configured&&view.address?sharedJoinRecord(entry.id,view):null;
         return record?.reachability==='verified'&&typeof view?.verifiedAt==='number'?{serverId:entry.id,address:view.address!,verifiedAt:view.verifiedAt}:null;
       }
+      // Its address was confirmed deleted at the provider: the badge already says so, so friends must not be sent it either.
+      if(typeof addressHealth!=='undefined'&&addressHealth?.isDeleted('own:'+entry.id))return null;
       const pub=publicAddress.status(entry);
       const collision=state.servers.some((other:any)=>other.id!==entry.id&&other.playerPort===entry.playerPort)||helperPorts.includes(entry.playerPort);
       if(collision||typeof pub.joinAddress!=='string'||!pub.joinAddress||typeof pub.verifiedAt!=='number'||!Number.isSafeInteger(pub.verifiedAt)||pub.verifiedAt<=0)return null;
@@ -588,7 +656,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       const latest=await backend.getState();
       const entry=latest.servers.find(server=>server.id===serverId),port=latest.server?.id===serverId?latest.server.bedrock?.port:null;
       if(!entry||entry.sharedGroupAddress||!port)return;
-      if(!await publicAddress.agentApproved())return;
+      if(!await publicAddress.agentApproved(entry.id))return;
       // A failure shows in the app-wide banner through publicAddress.bedrockNotice() (getState), which follows the
       // current Bedrock status: it clears by itself once the address works again (for example on a new playit agent).
       await publicAddress.enableBedrock(entry,port);
@@ -600,8 +668,19 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
     const bootReady=(async()=>{
       identity=await loadIdentity(root,{encrypt:v=>safeStorage.encryptString(v),decrypt:v=>safeStorage.decryptString(v)});
       traceRoot=root;
-      backend=new SeedHostApplication(root,identity,{appVersion:app.getVersion(),beforeServerStart:async server=>{
+      backend=new SeedHostApplication(root,identity,{appVersion:app.getVersion(),
+        onCleanStop:async stopped=>{
+          const account=await premiumClient.getSessionInfo();
+          if(account.autoSyncUnverified)throw new Error('Could not confirm which Cloud account is signed in, so this stop was not backed up.');
+          if(!account.signedIn||!account.autoSyncOnStop)return;
+          await uploadServerSnapshotToCloud({client:premiumClient,account,serverId:stopped.id,serverName:stopped.name,
+            game:stopped.game==='rust'?'rust':'minecraft',storeDir:stopped.storeDir,snapshotId:stopped.snapshotId,note:'Auto-sync on server stop'});
+          pushToRenderer({type:'cloud-sync-updated'});
+        },beforeServerStart:async server=>{
         if(!publicAddress)throw new Error('Public route ownership guard is not ready; server launch refused');
+        // Check the final port, after approved recovery and again before spawn. An earlier check in
+        // the approval handlers prevented moving away from our own gateway on Start and auto-start.
+        if((await helpers.runningGamePorts()).includes(server.playerPort))throw new Error('Port '+server.playerPort+' is reserved by SeedHost’s player gateway. Choose another port in Server settings.');
         await publicAddress.assertCanStart(server);
       },chooseServerPort:async(id,occupied)=>{
         if(!publicAddress)throw new Error('Public route ownership guard is not ready; server creation refused');
@@ -615,12 +694,12 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         return shared?.address??(useOwn&&publicAddress?publicAddress.status(entry).reservedAddress:null)??null;
       },confirmIncomingHandoff:async(source,snapshot)=>{
         show();return incomingHandoff.request(source,snapshot.id);
-      },voiceAddress:async(id,port)=>process.env.SEEDHOST_TEST_LOOPBACK==='1'||!publicAddress?null:publicAddress.voiceEndpoint(id,port),onMemberCopyRemoved:async id=>{await publicAddress.release(id);},onServerSpawned:info=>{
+      },voiceAddress:async(id,port)=>process.env.SEEDHOST_TEST_LOOPBACK==='1'||!publicAddress?null:publicAddress.voiceEndpoint(id,port),onMemberCopyRemoved:async id=>{await publicAddress.release(id);},onServerPortMoved:info=>publicAddress?.allowPortMove(info.id,info.playerPort),onServerSpawned:info=>{
         if(process.env.SEEDHOST_TEST_LOOPBACK==='1'||!publicAddress)return;
         // Start this PC's playit agent/tunnel in parallel while Minecraft loads (never opens playit sign-in).
         void (async()=>{
           try{
-            if(!await publicAddress.agentApproved())return;
+            if(!await publicAddress.agentApproved(info.id))return;
             const latest=await backend.getState();
             const entry=latest.servers.find(server=>server.id===info.id)??(latest.server?.id===info.id?latest.server:null);
             if(!entry||entry.sharedGroupAddress)return;
@@ -654,24 +733,47 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       // account directory, so group connections fall back to an end-to-end encrypted splice through it.
       setPeerRouteFallback(accountConfig?directoryRouteFallback(accountConfig):undefined);
       const vault={encrypt:(v:string)=>safeStorage.encryptString(v),decrypt:(v:Buffer)=>safeStorage.decryptString(v)};
-      premiumClient=new PremiumClient(root,{vault});
+      premiumClient=new PremiumClient(root,{vault,directoryUser:()=>accounts.localUsername()});
       // Premium follows the SeedHost account: no second sign-in. A one-time ticket from the account directory proves
       // the account to Premium, so the password never leaves the account sign-in. Concurrent callers share one attempt.
       let premiumLinking:Promise<string|null>|undefined;
-      linkPremium=()=>premiumLinking??=(async()=>{
-        try{
-          const account=await accounts.status().catch(()=>null);
-          const premium=await premiumClient.getSessionInfo();
-          if(account?.signedIn&&account.online&&account.username){
-            if(!premium.signedIn||premium.username!==account.username)await premiumClient.signInWithTicket(await accounts.serviceTicket('premium'));
-          }else if(account?.configured&&!account.signedIn&&premium.signedIn){
-            await premiumClient.signOut();
-          }
-          return null;
-        }catch(error){
-          return (error as Error)?.message||'Could not connect your SeedHost account to Premium';
-        }finally{premiumLinking=undefined;}
-      })();
+      let linkGeneration=0;
+      linkPremium=(change,username)=>{
+        if(change){linkGeneration++;premiumLinking=undefined;}
+        if(change==='logout')return premiumClient.signOut().then(()=>null);
+        if(change==='login'&&username){
+          // Wait for the local identity fence only. Ticket exchange remains independent of directory login.
+          const generation=linkGeneration;
+          return premiumClient.beginDirectoryLogin(username).then(()=>{
+            if(generation===linkGeneration)void linkPremium();
+            return null;
+          },()=>{
+            if(generation===linkGeneration)appNotice='Signed in, but Premium could not switch accounts. Retry Premium.';
+            return 'Could not save the Premium account change.';
+          });
+        }
+        return premiumLinking??=(async()=>{
+          const generation=linkGeneration;
+          try{
+            const account=await accounts.status().catch(()=>null);
+            const premium=await premiumClient.getSessionInfo();
+            if(generation!==linkGeneration)return null;
+            if(account?.signedIn&&account.online&&account.username){
+              if(!premium.signedIn||premium.username!==account.username){
+                const ticket=await accounts.serviceTicket('premium');
+                if(generation!==linkGeneration)return null;
+                await premiumClient.signInWithTicket(ticket,account.username);
+              }
+            }else if(account?.configured&&!account.signedIn&&premium.signedIn){
+              await premiumClient.signOut();
+            }
+            return null;
+          }catch(error){
+            if(generation!==linkGeneration)return null;
+            return (error as Error)?.message||'Could not connect your SeedHost account to Premium';
+          }finally{if(generation===linkGeneration)premiumLinking=undefined;}
+        })();
+      };
       agentHelper=new AgenticHelper(backend,premiumClient);
       helpers=new GroupHelpers(path.join(root,'always-on'),{
         loadIdentity:helperRoot=>loadIdentity(helperRoot,vault),
@@ -690,11 +792,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         api:playitApi,claim:playitClaim,probe:probeMinecraftDetailed,
         openBrowser:async url=>showPlayitApproval(url),closeBrowser:url=>closePlayitApproval(url),trace:traceApproval,
         log:line=>console.log(line.replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300)),
-        onAgentStatusChange:(status)=>{
-          pushToRenderer({type:'playit-agent-status',approved:status.state==='reserved',state:status.state,detail:status.detail,approveUrl:status.approveUrl});
+        onAgentStatusChange:(status,serverId)=>{
+          pushToRenderer({type:'playit-agent-status',serverId,approved:status.state==='reserved',state:status.state,detail:status.detail,approveUrl:status.approveUrl});
         },
-        onAgentApproved:()=>{
-          pushToRenderer({type:'playit-agent-status',approved:true,state:'reserved',detail:'Approved agent ready.',approveUrl:null});
+        onAgentApproved:(serverId)=>{
+          pushToRenderer({type:'playit-agent-status',serverId,approved:true,state:'reserved',detail:'Approved agent ready.',approveUrl:null});
           pushToRenderer({type:'state',state:null});
           // Wake Keep-Online immediately after approval instead of waiting up to 15 s for the next background tick.
           void keepOnline?.tick().catch(()=>undefined);
@@ -781,7 +883,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       // still left is retried every 15 minutes and at the next launch.
       let playitCleanupRun:Promise<void>|null=null;
       const cleanUpPlayit=()=>playitCleanupRun??=(async()=>{
-        const results=await publicAddress.releaseOrphans((await backend.getState()).servers.map(entry=>entry.id));
+        const closed=await helpers.disbandedGroupFingerprints().catch(()=>[]);
+        const results=await publicAddress.releaseOrphans((await backend.getState()).servers.map(entry=>entry.id),closed);
         const failed=results.filter(result=>!result.released);
         if(failed.length)console.log('Public address cleanup: '+failed.length+' leftover address(es) not removed yet; retrying later.');
         // A deleted world's address removed only now: this PC's agent goes too once nothing here uses it any more.
@@ -846,14 +949,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         void (async()=>{
           try{
             if(initialState.server?.id!==autoTarget.id)await backend.selectServer(autoTarget.id);
-            const helperPorts=await helpers.runningGamePorts();
-            await backend.startServerWithApproval(async approval=>{
-              const minecraftPort=await readServerPort(approval.serverDir);
-              if(helperPorts.includes(minecraftPort))throw new Error('Minecraft port '+minecraftPort+' is used by SeedHost’s player gateway.');
+            await backend.startServerWithApproval(async ()=>{
               publicAddress.invalidateVerification(autoTarget.id);
               return true;
             });
-            if(process.env.SEEDHOST_TEST_LOOPBACK!=='1'&&await publicAddress.agentApproved()){
+            if(process.env.SEEDHOST_TEST_LOOPBACK!=='1'&&await publicAddress.agentApproved(autoTarget.id)){
               const latest=await backend.getState();
               const entry=latest.servers.find(server=>server.id===autoTarget.id);
               if(entry)await publicAddress.enable(entry,latest.servers).catch(()=>undefined);
@@ -873,8 +973,10 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       if(typeof bootReady!=='undefined'&&!['getWindowState','windowMinimize','windowToggleMaximize','windowToggleFullscreen','windowClose','quitApp'].includes(method))await bootReady;
       const answer=async()=>{switch(method){
         case 'accountStartGroup':{
+          const epoch=publicSelectionEpoch;
           const a=await accounts.status();if(!a.signedIn||!a.online||!a.username)throw new Error('Sign in first');
           const state=await backend.getState();
+          if(epoch!==publicSelectionEpoch)throw new Error('The selected world changed. Open the world you want to share and try again.');
           if(state.relay)throw new Error('This PC already belongs to a group');
           // A world handed on to another PC lives there: a brand-new group would have no copy of it (and would strand it).
           const custody=state.server?.ownership;
@@ -904,7 +1006,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return host.setControlRoute({host:p.host,port:p.port});
         }
         case 'setGroupMembersCanReset':return backend.setGroupMembersCanReset(p.fingerprint as string,p.enabled as boolean);
-        case 'resetWorld':return backend.resetWorld(p.id as string,{seedMode:p.seedMode as 'random'|'same'|'custom',...(p.customSeed!==undefined?{customSeed:p.customSeed as string}:{})});
+        case 'resetWorld':return backend.resetWorld(p.id as string,{seedMode:p.seedMode as 'random'|'same'|'custom',...(p.expectedLevelName!==undefined?{expectedLevelName:p.expectedLevelName as string}:{}),...(p.customSeed!==undefined?{customSeed:p.customSeed as string}:{})});
         case 'listHostingGroups':return backend.listHostingGroups(helpers.list().flatMap(entry=>entry.host.localGroupFingerprints()));
         case 'sharedInstallLocation':{
           const info=await backend.sharedInstallLocationInfo(p.fingerprint);
@@ -939,8 +1041,6 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const installOptions=p.locationToken===undefined?undefined:p.locationToken===null?{location:null}:{location:resolvePickedLocation(p.locationToken as string)};
           let captured:{id:string;dir:string}|null=null;
           const result=await backend.startGroupWithApproval(p.fingerprint,async approval=>{
-            const helperPorts=await helpers.runningGamePorts(),minecraftPort=await readServerPort(approval.serverDir);
-            if(helperPorts.includes(minecraftPort))throw new Error('Minecraft port is used by the player gateway. Choose a different port in Server settings; no process was launched.');
             const snapshot=await backend.getState(),selected=snapshot.server;
             if(selected&&selected.serverDir===approval.serverDir){captured={id:selected.id,dir:approval.serverDir};publicAddress.invalidateVerification(selected.id);}
             return true;
@@ -954,7 +1054,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               if(latest.server?.id===world.id&&latest.server.serverDir!==world.dir)throw new Error('The selected server changed while starting; its public address was not changed.');
               // Never pops playit's sign-in on start; until this PC is approved the world stays LAN/relay-only.
               // A group with its shared address publishes that one (the backend started it); otherwise this PC's own.
-              if(await publicAddress.agentApproved()){await publicAddress.enable(entry,latest.servers);void publicAddress.probeNow(entry).catch(()=>undefined);}
+              if(await publicAddress.agentApproved(entry.id)){await publicAddress.enable(entry,latest.servers);void publicAddress.probeNow(entry).catch(()=>undefined);}
               void publishBedrock(world.id).catch(()=>undefined);
             }catch(error){
               appNotice='The group start succeeded, but its public address could not be set up: '+String((error as Error)?.message??error).replace(/[a-fA-F0-9]{32,}/g,'[redacted]').slice(0,300);
@@ -970,15 +1070,20 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'respondIncomingHandoff':incomingHandoff.respond(p.id,p.accepted);return {responded:true};
         case 'accountStatus':return accounts.status();
         case 'accountRequests':return accounts.requests();
-        case 'accountUpdateProfile':return accounts.updateProfile(p as {username:string;currentPassword:string;newPassword?:string});
+        case 'accountUpdateProfile':{const r=await accounts.updateProfile(p as {username:string;currentPassword:string;newPassword?:string});await linkPremium('login',r.username);return r;}
         case 'accountProfiles':return accounts.profiles(p.usernames,{fresh:p.fresh});
         case 'accountProfileSave':return accounts.saveProfileLook({color:p.color,bio:p.bio});
         case 'accountProfilePhoto':return accounts.setProfilePhoto(p.data);
-        case 'accountRegister':{const r=await accounts.authenticate('register',p as any);void linkPremium();return r;}
-        case 'accountLogin':{const r=await accounts.authenticate('login',p as any);void linkPremium();return r;}
-        case 'accountRecover':{const r=await accounts.recover(p as any);void linkPremium();return r;}
+        case 'accountRegister':{const r=await accounts.authenticate('register',p as any);await linkPremium('login',r.username);return r;}
+        case 'accountLogin':{const r=await accounts.authenticate('login',p as any);await linkPremium('login',r.username);return r;}
+        case 'accountRecover':{const r=await accounts.recover(p as any);await linkPremium('login',r.username);return r;}
         case 'accountRecoveryCode':return accounts.newRecoveryCode(p.password);
-        case 'accountLogout':{const r=await accounts.logout();await linkPremium();return r;}
+        case 'accountLogout':{
+          const r=await accounts.logout();
+          // Never join an older ticket request. Sign-out fences an already redeemed response, too.
+          await linkPremium('logout');
+          return r;
+        }
         case 'accountSend':return accounts.send(p.username,{fingerprint:p.fingerprint,serverId:p.serverId});
         // A failed acceptance comes back as data (one plain reason plus details to copy), not as a bare error string.
         case 'accountAccept':return accounts.accept(p.id).catch((error:unknown)=>{const failure=(error as {acceptFailure?:unknown})?.acceptFailure;if(failure)return {joined:false,failure};throw error;});
@@ -1016,6 +1121,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           // Verified disband, then a bounded best-effort withdrawal of the invitations already delivered for that group.
           const closed=await accounts.disbandGroup(p.id,p.fingerprint);
           if(!closed.disbanded)return closed;
+          if(typeof publicAddress!=='undefined')await publicAddress.releaseClosedGateway?.(p.fingerprint).catch(()=>undefined);
           // The group's address went from playit.gg with it (or is removed once playit can be reached).
           const notice=typeof playitCleanupNotice==='function'?playitCleanupNotice('The group was closed.',{groupAddress:(closed as any)?.playit?.groupAddress}):null;
           if(notice){appNotice=notice.text;appNoticeAction=notice.agents?{notice:notice.text,page:'playit-agents'}:null;}
@@ -1063,7 +1169,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             ?'This closes the hosting group for everyone. Members lose their copies and backups, including offline members when they reconnect. Your world, its backups and the group’s playit.gg address will also be deleted. This cannot be undone.'
             :handedBack
             ?'This PC leaves the hosting group and deletes its copy of this world, its saved backups and this copy’s playit.gg address. The group keeps the world with every change you handed back, and its own playit.gg address (if the group was closed, this copy is simply removed). This cannot be undone.'
-            :'This permanently deletes this app’s managed copy of that server, its saved backups and its ownership record on this PC. Also removed from playit.gg: its address, this PC’s playit agent once no other world here uses it, and the group’s address if you own the group. Other servers and the folder you originally imported are not touched. This cannot be undone.',ownerDelete?'Disband & delete':'Delete server'))return null;
+            :'This permanently deletes this app’s managed copy of that server, its saved backups and its ownership record on this PC. Also removed from playit.gg: its address and dedicated agent. Older shared agents stay until no other world uses them. Its entry is removed from linked Minecraft server lists. Other servers and the folder you originally imported are not touched. This cannot be undone.',ownerDelete?'Disband & delete':'Delete server'))return null;
           let groupCleanup;
           if(ownerDelete && fp){
             const current=(await backend.getState()).servers.find(entry=>entry.id===p.id);
@@ -1072,6 +1178,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             await backend.checkGroupDisband(p.id,fp);
             const closed=await accounts.disbandGroup(p.id,fp,true);
             if(closed.disbanded!==true)throw new Error('The group has not closed. Your world was kept.');
+            await publicAddress.releaseClosedGateway?.(fp).catch(()=>undefined);
             if('playit' in closed)groupCleanup=closed.playit;
           }
           const deleted=await backend.deleteServer(p.id,ownerDelete?null:fp);
@@ -1080,12 +1187,15 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           // Remove the account agent only after confirmed tunnel cleanup.
           let tunnel:'removed'|'later'='later',agentRetired=false,agentPending=false;
           try{
-            if((await publicAddress.release(p.id)).released){
+            const released=await publicAddress.release(p.id);
+            agentPending=!!released.agentPending;
+            agentRetired=!!released.agentRetired;
+            if(released.released){
               tunnel='removed';
               const remaining=(await backend.getState()).servers.filter(entry=>entry.sharedGroupAddress!==true).map(entry=>entry.id);
               if(!keepOnline?.keepsAGroupOnline()) {
                 const retirement=await publicAddress.retireAgentIfUnused(remaining);
-                agentRetired=retirement.retired; agentPending=!!retirement.pending;
+                agentRetired ||= retirement.retired; agentPending ||= !!retirement.pending;
               }
             }
           }catch{/* kept for the automatic retry */}
@@ -1108,7 +1218,12 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(!state.server||state.server.id!==p.id)throw new Error('The selected server changed. Refresh before continuing.');
 
           if(method==='writeServerFile')return backend.writeServerFile(p.id,p.path,p.text,p.expectedHash);
-          if(method==='saveServerSettings')return backend.saveServerSettings(p.id,p.settings);
+          if(method==='saveServerSettings'){
+            const server=state.server;
+            if(p.revision&&server.snapshotId!==p.revision.snapshotId)throw new Error('The world changed before saving. Review the current settings.');
+            return server.snapshotId ? backend.saveServerSettings(p.id,p.settings,{snapshotId:server.snapshotId,serverDir:server.serverDir,hash:p.revision?.hash})
+              : backend.saveServerSettings(p.id,p.settings);
+          }
           if(method==='saveServerSchedule')return backend.saveServerSchedule(p.id,p.schedule);
           if(method==='deleteServerSchedule')return backend.deleteServerSchedule(p.id,p.scheduleId);
           if(method==='runServerSchedule')return backend.runServerSchedule(p.id,p.scheduleId);
@@ -1125,7 +1240,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const alwaysStatus=await (await helperForSelected()).status();
           const helperPorts=await helpers.runningGamePorts();
           syncHolderEndpoint(state,helperPorts);
-          const publicAgent=await publicAddress.agentApproved();
+          const publicAgent=await publicAddress.agentApproved(state.server?.id);
           const checks=onboardingChecks(state.onboarding,{...state,alwaysOn:alwaysStatus,publicAgent});
           const sharedAddresses=new Map<string,SharedAddressStatus>();
           // Every group world: the read also brings the owner's server name to this PC, even for a world that is not
@@ -1152,6 +1267,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             // A group with its shared address has ONE address for every member, published by whoever hosts right now.
             // It is "verified" only when Minecraft really answered through it (never just because someone hosts).
             const shared=sharedAddresses.get(entry.id);
+            // This launch listens on another server-ip, so an answer through 127.0.0.1 at its port is not this world.
+            if(shared&&(entry as any).loopbackUnavailable)return {publicJoinAddress:null,publicReservedAddress:null};
             if(shared)return {publicJoinAddress:sharedJoinRecord(entry.id,shared),publicReservedAddress:null};
             const pub=publicAddress.status(entry);
             const collision=state.servers.some(other=>other.id!==entry.id&&other.playerPort===entry.playerPort)||helperPorts.includes(entry.playerPort);
@@ -1161,7 +1278,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             const address=typeof pub.reservedAddress==='string'&&pub.reservedAddress?pub.reservedAddress:null;
             // The server's own playit address is always shown once playit created it, with an honest status:
             // "verified" only while Minecraft answered through it recently; broken or changed routes are never shown.
-            const healthy=Boolean(address)&&!collision&&!remote&&!ownDeleted(entry.id)&&pub.state!=='error'&&!['missing-binding','route-changed','agent-failure'].includes(pub.readiness??'');
+            const healthy=Boolean(address)&&!collision&&!remote&&!ownDeleted(entry.id)&&!(entry as any).loopbackUnavailable&&pub.state!=='error'&&!['missing-binding','route-changed','agent-failure'].includes(pub.readiness??'');
             const verified=healthy&&entry.state==='running'&&pub.joinAddress===address;
             const record=healthy?{address:address!,reachability:verified?'verified':'unverified',source:'playit',targetServerId:entry.id,
               numericAddress:typeof pub.numericAddress==='string'?pub.numericAddress:null,nameReady:typeof pub.nameReady==='boolean'?pub.nameReady:null} as const:null;
@@ -1230,20 +1347,23 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return (await helperForSelected()).disable();
         case 'alwaysOnNewCode':return (await helperForSelected()).newCode();
         case 'playitAgentStatus':{
-          const status=publicAddress.agentStatus();
-          return {approved:await publicAddress.agentApproved(),state:status.state,detail:status.detail,approveUrl:status.approveUrl};
+          const worldId=(await backend.getState()).server?.id;
+          const status=publicAddress.agentStatus(worldId);
+          return {approved:await publicAddress.agentApproved(worldId),state:status.state,detail:status.detail,approveUrl:status.approveUrl};
         }
         case 'playitAgentConnect':{
-          if(await publicAddress.agentApproved()){const status=publicAddress.agentStatus();return {approved:true,state:status.state,detail:status.detail,approveUrl:null};}
-          await publicAddress.connectAgent();
-          await openPlayitApprovalWhenReady(()=>publicAddress.agentStatus(),40);
-          const status=publicAddress.agentStatus();
-          return {approved:await publicAddress.agentApproved(),state:status.state,detail:status.detail,approveUrl:status.approveUrl};
+          const worldId=(await backend.getState()).server?.id;
+          if(await publicAddress.agentApproved(worldId)){const status=publicAddress.agentStatus(worldId);return {approved:true,state:status.state,detail:status.detail,approveUrl:null};}
+          await publicAddress.connectAgent(worldId);
+          await openPlayitApprovalWhenReady(()=>publicAddress.agentStatus(worldId),40);
+          const status=publicAddress.agentStatus(worldId);
+          return {approved:await publicAddress.agentApproved(worldId),state:status.state,detail:status.detail,approveUrl:status.approveUrl};
         }
         case 'playitAgentOpenApproval':{
-          const status=publicAddress.agentStatus();
+          const worldId=(await backend.getState()).server?.id;
+          const status=publicAddress.agentStatus(worldId);
           if(status.state==='approve'&&status.approveUrl)showPlayitApproval(status.approveUrl);
-          return {approved:await publicAddress.agentApproved(),state:status.state,detail:status.detail,approveUrl:status.approveUrl};
+          return {approved:await publicAddress.agentApproved(worldId),state:status.state,detail:status.detail,approveUrl:status.approveUrl};
         }
         case 'publicAddressStatus':case 'publicAddressEnable':case 'publicAddressDisable':case 'publicAddressOpenApproval':case 'publicAddressReapprove':case 'publicAddressReplace':{
           const selectionEpoch=publicSelectionEpoch;
@@ -1285,8 +1405,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               throw new Error('This shared world is not held by this PC right now. Its address is set up automatically on whichever PC starts it.');
             const status=await publicAddress.replaceDeleted(selected,latest.servers);
             addressHealth?.forget('own:'+selected.id);
-            if(!await publicAddress.agentApproved())await openPlayitApprovalWhenReady(()=>publicAddress.agentStatus(),40);
-            const agent=publicAddress.agentStatus();
+            if(!await publicAddress.agentApproved(selected.id))await openPlayitApprovalWhenReady(()=>publicAddress.agentStatus(selected.id),40);
+            const agent=publicAddress.agentStatus(selected.id);
             return agent.state==='approve'?{...publicAddress.status(selected),state:'approve',approveUrl:agent.approveUrl,detail:agent.detail}:status;
           }
           if(method==='publicAddressReapprove'){
@@ -1296,8 +1416,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             if(selected.group&&ownership&&!(ownership.owner===(latest as any).deviceId&&['owned','hosting'].includes(ownership.state)))
               throw new Error('This shared world is not held by this PC right now. Its address is set up automatically on whichever PC starts it.');
             await publicAddress.reapprove(selected,latest.servers);
-            await openPlayitApprovalWhenReady(()=>publicAddress.agentStatus(),40);
-            const agent=publicAddress.agentStatus();
+            await openPlayitApprovalWhenReady(()=>publicAddress.agentStatus(selected.id),40);
+            const agent=publicAddress.agentStatus(selected.id);
             return agent.state==='approve'?{...publicAddress.status(selected),state:'approve',approveUrl:agent.approveUrl,detail:agent.detail}:publicAddress.status(selected);
           }
           if(method==='publicAddressEnable'){
@@ -1319,7 +1439,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           }
           if(method==='publicAddressDisable')return publicAddress.disable(selected);
           if(method==='publicAddressStatus'){const status=await publicAddress.refresh(selected);syncHolderEndpoint(latest,helperPorts);return status;}
-          const status=publicAddress.status(selected),url=status.approveUrl??publicAddress.agentStatus().approveUrl;
+          const status=publicAddress.status(selected),url=status.approveUrl??publicAddress.agentStatus(selected.id).approveUrl;
           if(url)showPlayitApproval(url);
           return status;
         }
@@ -1355,7 +1475,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           try{
             const state=await backend.getState(),server=state.servers.find(entry=>entry.id===created.serverId);
             if(server){
-              if(await publicAddress.agentApproved())await publicAddress.enable(server,state.servers);
+              await publicAddress.dedicate?.(server.id);
+              if(await publicAddress.agentApproved(server.id))await publicAddress.enable(server,state.servers);
               else{
                 await publicAddress.markPending(server.id);
                 if(!profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK!=='1')void publicAddress.prefetchBinary().catch(()=>undefined);
@@ -1399,7 +1520,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
             if(!server)throw new Error("The created server is no longer in the library");
             // Public by default: with an approved playit agent the address is reserved right away; otherwise the
             // world waits for the one-time approval (setup guide or its Join address card) and is published then.
-            if(await publicAddress.agentApproved())await publicAddress.enable(server,state.servers);
+            await publicAddress.dedicate?.(server.id);
+            if(await publicAddress.agentApproved(server.id))await publicAddress.enable(server,state.servers);
             else{
               await publicAddress.markPending(server.id);
               if(!profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK!=='1')void publicAddress.prefetchBinary().catch(()=>undefined);
@@ -1451,11 +1573,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const token=randomUUID();
           if(target.kind==='zip'){
             if(pickedServerZips.size>=16){const oldest=pickedServerZips.keys().next().value;if(oldest)pickedServerZips.delete(oldest);}
-            pickedServerZips.set(token,target.path);
+            pickedServerZips.set(token,await inspectImport(target.path,'zip'));
             return {token,filename:target.filename,bytes:target.bytes,kind:'zip'};
           }
           if(pickedServerFolders.size>=16){const oldest=pickedServerFolders.keys().next().value;if(oldest)pickedServerFolders.delete(oldest);}
-          pickedServerFolders.set(token,target.path);
+          pickedServerFolders.set(token,await inspectImport(target.path,'folder',filePath));
           return {token,filename:target.filename,kind:'folder'};
         }
         case 'chooseServerZip':{
@@ -1470,11 +1592,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(!info||!info.isFile()||info.isSymbolicLink()||!/\.zip$/i.test(filePath))throw new Error('Choose a .zip file of a whole server folder.');
           const token=randomUUID();
           if(pickedServerZips.size>=16){const oldest=pickedServerZips.keys().next().value;if(oldest)pickedServerZips.delete(oldest);}
-          pickedServerZips.set(token,filePath);
+          pickedServerZips.set(token,await inspectImport(filePath,'zip'));
           return {token,filename:path.basename(filePath),bytes:info.size};
         }
         case 'importServerZip':{
-          const archive=pickedServerZips.get(p.token as string);
+          const archive=await checkedImport(pickedServerZips.get(p.token as string),'zip');
           if(!archive)throw new Error('Choose the server .zip again before importing.');
           const created=await backend.importServerZip(archive,{name:p.name as string,eulaAccepted:p.eulaAccepted===true});
           pickedServerZips.delete(p.token as string);
@@ -1482,7 +1604,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           try{
             const state=await backend.getState(),server=state.servers.find(entry=>entry.id===created.serverId);
             if(server){
-              if(await publicAddress.agentApproved())await publicAddress.enable(server,state.servers);
+              await publicAddress.dedicate?.(server.id);
+              if(await publicAddress.agentApproved(server.id))await publicAddress.enable(server,state.servers);
               else{
                 await publicAddress.markPending(server.id);
                 if(!profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK!=='1')void publicAddress.prefetchBinary().catch(()=>undefined);
@@ -1503,24 +1626,24 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(!info||!info.isDirectory()||info.isSymbolicLink())throw new Error('Choose a server folder or a .zip of one.');
           const token=randomUUID();
           if(pickedServerFolders.size>=16){const oldest=pickedServerFolders.keys().next().value;if(oldest)pickedServerFolders.delete(oldest);}
-          pickedServerFolders.set(token,folder);
+          pickedServerFolders.set(token,await inspectImport(folder,'folder'));
           return {token,filename:path.basename(folder),kind:'folder'};
         }
-        case 'pendingWorldHandoff':return queuedWorldHandoff?worldHandoffView(queuedWorldHandoff):null;
-        case 'dismissWorldHandoff':
-          if(queuedWorldHandoff===p.token)queuedWorldHandoff=null;
-          await forgetWorldHandoff(handoffDir,p.token as string);
+        case 'pendingWorldHandoff':return worldHandoffView();
+        case 'dismissWorldHandoff':{
+          const token = p.token as string, entry = queuedWorldHandoffs.get(token);
+          if (!entry?.stamp || entry.busy) throw new Error('This world is no longer waiting for import.');
+          await retireWorldHandoff(token);
           return {dismissed:true};
+        }
         case 'importSingleplayerWorld':{
-          const world=await readWorldHandoff(handoffDir,p.token as string);
-          const created=await backend.importSingleplayerWorld(world,{name:p.name as string,eulaAccepted:p.eulaAccepted===true});
-          if(queuedWorldHandoff===p.token)queuedWorldHandoff=null; // Another world may have arrived meanwhile.
-          await forgetWorldHandoff(handoffDir,p.token as string);
+          const created=await importPreviewedWorld(p.token as string,p.name as string,p.eulaAccepted===true);
           // Same as a created server: an approved PC reserves the world's own address right away.
           try{
             const state=await backend.getState(),server=state.servers.find(entry=>entry.id===created.serverId);
             if(server){
-              if(await publicAddress.agentApproved())await publicAddress.enable(server,state.servers);
+              await publicAddress.dedicate?.(server.id);
+              if(await publicAddress.agentApproved(server.id))await publicAddress.enable(server,state.servers);
               else{
                 await publicAddress.markPending(server.id);
                 if(!profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK!=='1')void publicAddress.prefetchBinary().catch(()=>undefined);
@@ -1530,15 +1653,19 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return created;
         }
         case 'importServerFolder':{
-          const folder=pickedServerFolders.get(p.token as string);
-          if(!folder)throw new Error('Choose the server folder again before importing.');
-          const created=await backend.importServerFolder(folder,{name:p.name as string,eulaAccepted:p.eulaAccepted===true});
+          const picked=pickedServerFolders.get(p.token as string);
+          const confirmSelection=async()=>{
+            if(!await checkedImport(picked,'folder'))throw new Error('Choose the server folder again before importing.');
+          };
+          await confirmSelection();
+          const created=await backend.importServerFolder(picked!.path,{name:p.name as string,eulaAccepted:p.eulaAccepted===true},undefined,confirmSelection);
           pickedServerFolders.delete(p.token as string);
           // Same as a created server: an approved PC reserves the imported world's own address right away.
           try{
             const state=await backend.getState(),server=state.servers.find(entry=>entry.id===created.serverId);
             if(server){
-              if(await publicAddress.agentApproved())await publicAddress.enable(server,state.servers);
+              await publicAddress.dedicate?.(server.id);
+              if(await publicAddress.agentApproved(server.id))await publicAddress.enable(server,state.servers);
               else{
                 await publicAddress.markPending(server.id);
                 if(!profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK!=='1')void publicAddress.prefetchBinary().catch(()=>undefined);
@@ -1556,7 +1683,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(before)try{
             const state=await backend.getState(),server=state.servers.find(entry=>!before.has(entry.id));
             if(server){
-              if(await publicAddress.agentApproved())await publicAddress.enable(server,state.servers);
+              await publicAddress.dedicate?.(server.id);
+              if(await publicAddress.agentApproved(server.id))await publicAddress.enable(server,state.servers);
               else{
                 await publicAddress.markPending(server.id);
                 if(!profileArgument&&process.env.SEEDHOST_TEST_LOOPBACK!=='1')void publicAddress.prefetchBinary().catch(()=>undefined);
@@ -1569,9 +1697,6 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'startServer':{
           let captured:{id:string;dir:string}|null=null;
           const result=await backend.startServerWithApproval(async approval=>{
-            // Check the captured server under the backend approval lock, before any hosting ledger mutation.
-            const helperPorts=await helpers.runningGamePorts(),minecraftPort=await readServerPort(approval.serverDir);
-            if(helperPorts.includes(minecraftPort))throw new Error('Minecraft port '+minecraftPort+' is used by SeedHost’s player gateway. Choose a different Minecraft port in Server settings before starting. No server process was launched and ownership was not changed.');
             // Bind the exact world id to the approved server directory now, under the approval gate. A later
             // selection change is never resolved as the started world, and its cached verification is stale.
             const snapshot=await backend.getState(),selected=snapshot.server;
@@ -1589,7 +1714,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               if(!entry)throw new Error('The started world is no longer in the library; its public address was not changed.');
               if(latest.server?.id===world.id&&latest.server.serverDir!==world.dir)throw new Error('The selected server changed while starting; its public address was not changed.');
               // Never pops playit's sign-in on start; until this PC is approved the world stays LAN/relay-only.
-              if(await publicAddress.agentApproved()){
+              if(await publicAddress.agentApproved(entry.id)){
                 if(entry.game==='rust'){
                   void publicAddress.enableRust(entry,entry.playerPort).catch(()=>undefined);
                 }else{
@@ -1611,31 +1736,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           // the renderer drops the copy action at once instead of waiting for the provider poll.
           if(world)publicAddress.invalidateVerification(world.id);
           publishHolderEndpoint(null);
-          // Optional Cloud Sync auto-upload on clean server stop when subscribed & enabled
-          if(world&&typeof premiumClient!=='undefined'&&premiumClient){
-            void (async()=>{
-              const info=await premiumClient.getSessionInfo().catch(()=>null);
-              if(!info?.signedIn||!info.autoSyncOnStop)return;
-              const after=await backend.getState();
-              const stopped=after.server?.id===world.id?after.server:null;
-              if(!stopped)return;
-              await uploadServerSnapshotToCloud({
-                client:premiumClient,
-                serverId:stopped.id,
-                serverName:stopped.name,
-                game:stopped.game==='rust'?'rust':'minecraft',
-                storeDir:stopped.storeDir,
-                snapshotId:stopped.snapshotId,
-                note:'Auto-sync on server stop',
-              });
-              pushToRenderer({type:'cloud-sync-updated'});
-            })().catch(error=>pushToRenderer({type:'backup-failed',serverId:world.id,message:`Cloud Sync: ${String((error as Error)?.message??error).slice(0,180)}`}));
-          }
           return result;
         }
         case 'forceStopServer':return await confirmForceStop(p.serverId,p.attemptId)?true:null;
         case 'createSnapshot':return backend.createSnapshot();
-        case 'sendCommand':return backend.sendCommand(p.command);
+        case 'sendCommand':return backend.sendCommand(p.command,p.id);
         case 'clearConsole':return backend.clearConsole(p.id as string);
         case 'saveSettings':{
           await backend.saveSettings(p as any);
@@ -1663,7 +1768,9 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'pinSnapshot':return backend.pinSnapshot(p.id,p.snapshotId,p.pinned);
         case 'deleteSnapshot':return backend.deleteSnapshot(p.id,p.snapshotId);
         case 'scanStorage':return backend.scanStorage({scope:p.scope});
-        case 'freeUpSpace':return backend.freeUpSpace({scope:p.scope,categories:p.categories});
+        case 'freeUpSpace':
+          if (!p.review) throw new Error('Review space again.');
+          return backend.freeUpSpace({scope:p.scope,categories:p.categories,review:p.review});
         case 'listCrashReports':return backend.listCrashReports(p.id);
         case 'readCrashReport':return backend.readCrashReport(p.id,p.filename);
         case 'probeTickHealth':return backend.probeTickHealth(p.id);
@@ -1752,10 +1859,10 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(picked.canceled||!picked.filePaths.length)return [];
           return backend.addMods(p.kind,picked.filePaths);
         }
-        case 'removeMod':return backend.removeMod(p.kind,p.name);
+        case 'removeMod':return backend.removeMod(p.kind,p.name,undefined,p.revision);
         case 'describeInstalledMods':return backend.describeInstalledMods();
-        case 'updateMod':return backend.updateMod({kind:p.kind,name:p.name});
-        case 'updateAllMods':return backend.updateAllMods();
+        case 'updateMod':return backend.updateMod({kind:p.kind,name:p.name,revision:p.revision});
+        case 'updateAllMods':return backend.updateAllMods(undefined,p.revision);
         case 'exportClientPack':{
           const state=await backend.getState();
           const saved=await dialog.showSaveDialog(window,{title:'Save the client mod pack',buttonLabel:'Save pack',defaultPath:path.join(app.getPath('downloads'),(state.server?.name||'server').replace(/[^\w .-]+/g,'_')+' client mods.zip'),filters:[{name:'Zip archive',extensions:['zip']}]});
@@ -1861,24 +1968,28 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return backend.updateRustServer(p.id as string,(progress)=>{pushToRenderer({type:'rust-progress',serverId:p.id,progress});});
         }
         case 'getRustInfo':return backend.getRustInfo(p.id as string);
-        case 'updateRustConfig':return backend.updateRustConfig(p.id as string,p.patch as any);
+        case 'updateRustConfig':return backend.updateRustConfig(p.id as string,p.patch as any,undefined,'revision' in p?p.revision as string:undefined);
         case 'setRustModFramework':{
           return backend.setRustModFramework(p.id as string,p.framework as 'vanilla'|'oxide',(progress)=>{pushToRenderer({type:'rust-progress',serverId:p.id,progress});});
         }
-        case 'wipeRustServer':return backend.wipeRustServer(p.id as string,{mode:p.mode as 'map'|'full',...('seed' in p?{seed:p.seed}:{}),...('worldSize' in p?{worldSize:p.worldSize}:{})});
+        case 'wipeRustServer':{
+          const result=await backend.wipeRustServer(p.id as string,{mode:p.mode as 'map'|'full',...('seed' in p?{seed:p.seed}:{}),...('worldSize' in p?{worldSize:p.worldSize}:{}),...('revision' in p?{revision:p.revision as string}:{})});
+          const {rconPassword,...config}=result.config;
+          return {...result,config:{...config,hasRconPassword:Boolean(rconPassword)}};
+        }
         case 'listRustPlugins':return backend.listRustPlugins(p.id as string);
         case 'pickInstallRustPlugin':{
+          const revision=backend.rustRevision(p.id as string);
           const picked=await dialog.showOpenDialog(window,{title:'Install Oxide/uMod C# plugin (.cs)',buttonLabel:'Install plugin',filters:[{name:'Oxide C# Plugins',extensions:['cs']}],properties:['openFile','multiSelections']});
           if(picked.canceled||!picked.filePaths.length)return [];
-          const installed=[];
-          for(const file of picked.filePaths){installed.push(await backend.installRustPlugin(p.id as string,{sourceFile:file}));}
-          return installed;
+          return backend.installRustPluginFiles(p.id as string,picked.filePaths,revision);
         }
         case 'installRustPluginSource':return backend.installRustPlugin(p.id as string,{filename:p.filename as string,code:p.code as string});
         case 'setRustPluginEnabled':return backend.setRustPluginEnabled(p.id as string,p.pluginName as string,p.enabled as boolean);
-        case 'removeRustPlugin':return backend.removeRustPlugin(p.id as string,p.pluginName as string);
+        case 'removeRustPlugin':return backend.removeRustPlugin(p.id as string,p.pluginName as string,undefined,'revision' in p?p.revision as string:undefined);
         case 'readRustPluginConfig':return backend.readRustPluginConfig(p.id as string,p.pluginName as string);
-        case 'writeRustPluginConfig':return backend.writeRustPluginConfig(p.id as string,p.pluginName as string,p.content as string);
+        case 'writeRustPluginConfig':return backend.writeRustPluginConfig(p.id as string,p.pluginName as string,p.content as string,
+          'snapshotId' in p?{snapshotId:p.snapshotId as string,expectedHash:p.expectedHash as string|null}:undefined);
         case 'reloadRustPlugin':return backend.reloadRustPlugin(p.id as string,p.pluginName as string);
         case 'rustPlayerList':return backend.rustPlayerList(p.id as string);
         case 'rustAdminAction':return backend.rustAdminAction(p.id as string,p as any);
@@ -1898,21 +2009,23 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         // ---- SeedHost Premium, Cloud Sync & DeepSeek Agentic Server Engineer IPC handlers ----
         case 'premiumStatus':{
           const linkError=await linkPremium();
+          const generation=premiumClient.accountGeneration;
           const account=await accounts.status().catch(()=>null);
           const identity={signedIn:Boolean(account?.signedIn),username:account?.username??null};
           const info=await premiumClient.getSessionInfo();
-          if(linkError||!account?.signedIn||!account.username||account.username!==info.username){
-            return {account:identity,linkError,signedIn:false,subscription:null,autoSyncOnStop:false,
-              baseUrl:info.baseUrl,catalog:premiumClient.getLocalCatalog(),error:null};
-          }
+          const changed=()=>generation!==premiumClient.accountGeneration;
+          const unavailable=()=>({account:changed()?{signedIn:false,username:null}:identity,linkError:changed()?null:linkError,
+            signedIn:false,subscription:null,autoSyncOnStop:false,baseUrl:info.baseUrl,catalog:premiumClient.getLocalCatalog(),error:null});
+          if(changed()||linkError||!account?.signedIn||!account.username||account.username!==info.username)return unavailable();
           const status=await premiumClient.getSubscriptionOrSignedOut(account.online?()=>accounts.serviceTicket('premium'):undefined);
-          return {...status,linkError,account:identity};
+          return changed()?unavailable():{...status,linkError,account:identity};
         }
         case 'cloudGroupStatus':{
           // What the owner's "Keep in SeedHost Cloud" card shows. Signed out or no Cloud Sync is a normal answer, not an error.
-          await linkPremium();
-          const session=await premiumClient.getSessionInfo();
-          if(!session.signedIn)return {signedIn:false,entitled:false,group:null};
+          const linkError=await linkPremium();
+          const generation=premiumClient.accountGeneration;
+          const [session,account]=await Promise.all([premiumClient.getSessionInfo(),accounts.status().catch(()=>null)]);
+          if(linkError||generation!==premiumClient.accountGeneration||!session.signedIn||!account?.signedIn||account.username!==session.username)return {signedIn:false,entitled:false,group:null};
           try{
             const info=await premiumClient.cloudGroups();
             return {signedIn:true,entitled:info.entitled,quotaBytes:info.quotaBytes,usedBytes:info.usedBytes,group:info.groups.find(g=>g.group===p.fingerprint)??null};
@@ -1947,48 +2060,70 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           return res;
         }
         case 'premiumSetAutoSync':return premiumClient.setAutoSyncOnStop(p.enabled as boolean);
-        case 'cloudSyncList':return premiumClient.listCloudSnapshots(p.serverId as string|undefined);
+        case 'cloudSyncList':{
+          const generation=premiumClient.accountGeneration;
+          const [session,account]=await Promise.all([premiumClient.getSessionInfo(),accounts.status().catch(()=>null)]);
+          if(generation!==premiumClient.accountGeneration||!session.signedIn||!account?.signedIn||account.username!==session.username)throw new Error('Check your account and retry Premium.');
+          return premiumClient.listCloudSnapshots(p.serverId as string|undefined);
+        }
         case 'cloudSyncUpload':{
+          // Bind the initiating account before the first world read, including sign-out and back in.
+          const generation = premiumClient.accountGeneration;
+          const check = () => {
+            if (generation !== premiumClient.accountGeneration) throw new Error('Cloud account changed. Try again.');
+          };
+          const account=await premiumClient.getSessionInfo();
+          check();
+          if(!account.signedIn)throw new Error('Sign in to Cloud Sync before uploading.');
+          if(p.username!==undefined&&p.username!==account.username)throw new Error('Cloud account changed. Try again.');
           const state=await backend.getState();
+          check();
           const target=state.server?.id===p.serverId?state.server:null;
           if(!target)throw new Error('Select the server you want to sync to Cloud Storage first');
           if(target.state==='running'||target.state==='starting'||target.state==='stopping')throw new Error('Stop the server before uploading a verified Cloud Sync backup');
-          return uploadServerSnapshotToCloud({
-            client:premiumClient,
-            serverId:target.id,
-            serverName:target.name,
-            game:target.game==='rust'?'rust':'minecraft',
-            storeDir:target.storeDir,
-            snapshotId:target.snapshotId,
-            note:(p.note as string|undefined)??null,
-            passphrase:p.passphrase as string|undefined,
+          return backend.uploadCurrentSnapshot(target.id, saved => {
+            check();
+            return uploadServerSnapshotToCloud({
+              client: premiumClient, account,
+              serverId: saved.id, serverName: saved.name, game: saved.game === 'rust' ? 'rust' : 'minecraft',
+              storeDir: saved.storeDir, snapshotId: saved.snapshotId,
+              note: (p.note as string | undefined) ?? null, passphrase: p.passphrase as string | undefined,
+            });
           });
         }
         case 'cloudSyncRestore':{
+          const generation=premiumClient.accountGeneration;
+          const account = await premiumClient.getSessionInfo();
+          const checkAccount = async () => {
+            const now = await premiumClient.getSessionInfo();
+            if (!account.signedIn || !now.signedIn || generation !== premiumClient.accountGeneration ||
+                account.username !== now.username || account.baseUrl !== now.baseUrl) {
+              throw new Error('Cloud account changed. Try again.');
+            }
+          };
           const staging=await mkdtemp(path.join(os.tmpdir(),'seedhost-cloud-restore-'));
           try{
+            await checkAccount();
             const dl=await downloadCloudSnapshotToFolder({
               client:premiumClient,
               cloudSnapshotId:p.cloudSnapshotId as string,
               destinationDir:staging,
               passphrase:p.passphrase as string|undefined,
             });
+            await checkAccount();
+            const saved = (await premiumClient.listCloudSnapshots()).snapshots.find(snap => snap.id === p.cloudSnapshotId);
+            await checkAccount();
+            // The slow list above is the last network wait. Files unpacked and verified before it must still be exactly those.
+            await dl.verifyUnchanged();
+            if (!saved || saved.sha256 !== dl.sha256 || saved.game !== dl.game) {
+              throw new Error('The selected cloud backup could not be verified. Reopen Cloud backups and try again.');
+            }
             if(dl.game==='minecraft'){
-              const saved=(await premiumClient.listCloudSnapshots()).snapshots.find(snap=>snap.id===p.cloudSnapshotId);
-              const {needsSetup}=await backend.restoreCloudBackup(staging,saved?.serverName??'');
-              return {restored:true,game:'minecraft',fileCount:dl.fileCount,detail:needsSetup?`The world is back in your library, but it needs setting up before it can start: ${needsSetup}`:'The world is back in your library, ready to start.'};
+              const {serverId,needsSetup}=await backend.restoreCloudBackup(staging,saved.serverName,checkAccount,dl.verifyUnchanged);
+              return {restored:true,game:'minecraft',serverId,fileCount:dl.fileCount,detail:needsSetup?`The world is back in your library, but it needs setting up before it can start: ${needsSetup}`:'The world is back in your library, ready to start.'};
             }
-            // Rust save-only restore: create a Rust library entry from the decrypted saves/cfg
-            const cfgPath=path.join(staging,'seedhost-rust.json');
-            const rawCfg=JSON.parse(await readFile(cfgPath,'utf8'));
-            const created=await backend.createRustServer({name:`${String(rawCfg?.config?.hostname||'Restored Rust').slice(0,90)} (Cloud)`,...rawCfg?.config,installNow:false});
-            const after=await backend.getState();
-            const restoredSrv=after.server;
-            if(restoredSrv){
-              await cp(staging,restoredSrv.serverDir,{recursive:true,force:true});
-              await backend.createSnapshot();
-            }
-            return {restored:true,game:'rust',serverId:created.serverId,fileCount:dl.fileCount,detail:'Restored Rust saves & config from Cloud Sync. Press Download Rust files on its Overview before you start it.'};
+            const {serverId,fileCount}=await backend.restoreRustCloudBackup(staging,checkAccount,dl.verifyUnchanged);
+            return {restored:true,game:'rust',serverId,fileCount,detail:'Restored Rust saves & config from Cloud Sync. Press Download Rust files on its Overview before you start it.'};
           }finally{
             await rm(staging,{recursive:true,force:true}).catch(()=>undefined);
           }

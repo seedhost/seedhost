@@ -20,7 +20,8 @@
   // ---- Shared cache: one batched read for everything on screen, refreshed at most once a minute per person ----
   let account = null, supported = null, checkedAt = 0, failedAt = 0, loadError = false;
   const cache = new Map(), queue = new Set();
-  let timer = null, inflight = false, freshWanted = false;
+  let timer = null, inflight = null, freshWanted = false;
+  let generation = 0, photoChoice = 0;
   function want(names, fresh = false) {
     if (!account?.online) return;
     const now = Date.now();
@@ -31,27 +32,34 @@
   }
   async function flush() {
     timer = null;
-    if (inflight) { timer = setTimeout(flush, 200); return; }
+    if (inflight === generation) { timer = setTimeout(flush, 200); return; }
     if (!account || !queue.size) return;
-    const batch = [...queue].slice(0, 100), owner = account.key, fresh = freshWanted;
-    batch.forEach(n => queue.delete(n)); freshWanted = false; inflight = true;
+    const batch = [...queue].slice(0, 100), owner = generation, fresh = freshWanted;
+    const previous = cache.get(account.username);
+    batch.forEach(n => queue.delete(n)); freshWanted = false; inflight = owner;
     try {
       const reply = await window.seedhost.call('accountProfiles', fresh ? { usernames: batch, fresh: true } : { usernames: batch });
-      if (account?.key !== owner) return;
+      if (generation !== owner) return;
       if (!reply || typeof reply !== 'object' || typeof reply.supported !== 'boolean' || !Array.isArray(reply.profiles)) throw new Error('Invalid profile reply');
       supported = reply.supported; checkedAt = Date.now(); loadError = false;
       const found = new Map();
       for (const p of reply.profiles) { const c = clean(p); if (c && batch.includes(c.username)) found.set(c.username, c); }
-      for (const n of batch) cache.set(n, { at: checkedAt, profile: found.get(n) ?? null });
+      for (const n of batch) {
+        // Opening Profile refreshes in the background. Never roll back a save confirmed since that read began.
+        if (n === account.username && cache.get(n) !== previous) continue;
+        cache.set(n, { at: checkedAt, profile: found.get(n) ?? null });
+      }
     } catch {
-      if (account?.key !== owner) return;
+      if (generation !== owner) return;
       failedAt = Date.now(); loadError = true;
       // Keep what was already shown; people simply keep their initials until the next try.
       for (const n of batch) if (!cache.has(n)) cache.set(n, { at: failedAt, profile: null });
     } finally {
-      inflight = false;
-      repaintAll(); renderPage();
-      if (queue.size && !timer) timer = setTimeout(flush, 40);
+      if (owner === generation) {
+        inflight = null;
+        repaintAll(); renderPage();
+        if (queue.size && !timer) timer = setTimeout(flush, 40);
+      }
     }
   }
   const profileOf = name => validName(name) ? cache.get(name)?.profile ?? null : null;
@@ -89,6 +97,7 @@
   function setAccount(status) {
     const next = status?.signedIn && validName(status.username) ? { key: `${status.username}|${status.directoryFingerprint ?? ''}`, username: status.username, online: Boolean(status.online) } : null;
     if ((next?.key ?? '') !== (account?.key ?? '')) {
+      generation++; clearTimeout(timer); timer = null; freshWanted = false;
       cache.clear(); queue.clear(); supported = null; checkedAt = 0; failedAt = 0; loadError = false; draft = null; closeCropper();
       setFeedback('');
     }
@@ -135,9 +144,9 @@
     if (busy) return;
     busy = true; renderPage();
     const done = window.seedLoading?.begin(label);
-    const owner = account?.key;
-    try { await work(() => account?.key === owner); }
-    catch (e) { if (account?.key === owner) setFeedback(message(e)); }
+    const owner = generation;
+    try { await work(() => generation === owner); }
+    catch (e) { if (generation === owner) setFeedback(message(e)); }
     finally { done?.(); busy = false; renderPage(); }
   }
   function accept(result, check) {
@@ -176,6 +185,7 @@
     x.drawImage(crop.bitmap, g.x, g.y, g.w, g.h);
   }
   function closeCropper() {
+    photoChoice++;
     crop?.bitmap?.close?.(); crop = null;
     if ($('profile-cropper')) $('profile-cropper').hidden = true;
   }
@@ -207,10 +217,12 @@
       const input = $('profile-photo-file'), file = input.files?.[0];
       input.value = '';
       if (!file || busy || supported !== true) return;
+      const choice = ++photoChoice;
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) { setFeedback(UNREADABLE); return; }
       if (file.size > 25 * 1024 * 1024) { setFeedback('That picture is too big to open (over 25 MB). Choose a smaller one.'); return; }
       let bitmap;
-      try { bitmap = await createImageBitmap(file); } catch { setFeedback(UNREADABLE); return; }
+      try { bitmap = await createImageBitmap(file); } catch { if (choice === photoChoice) setFeedback(UNREADABLE); return; }
+      if (choice !== photoChoice || busy) { bitmap.close(); return; }
       if (bitmap.width < 16 || bitmap.height < 16) { bitmap.close(); setFeedback('That picture is too small. Choose one at least 16 pixels wide and tall.'); return; }
       closeCropper();
       crop = { bitmap, zoom: 1, x: 0, y: 0 };
@@ -240,6 +252,7 @@
       void run('Saving your profile photo…', async still => {
         setFeedback('Saving your photo…');
         const data = await base64(await encode());
+        if (!still()) return;
         const result = await window.seedhost.call('accountProfilePhoto', { data });
         if (!still()) return;
         accept(result, p => Boolean(p.photo));

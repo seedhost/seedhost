@@ -20,7 +20,15 @@ export function validateDashboardCall(method: string, input: Record<string, unkn
     if (method === 'writeServerFile') { validateServerText(input.path, input.text, input.expectedHash); return { id, path: input.path, text: input.text, expectedHash: input.expectedHash }; }
     return { id, path: input.path };
   }
-  if (method === 'saveServerSettings') { keys(input, 'id,settings'); return { id, settings: validateServerProperties(input.settings) }; }
+  if (method === 'saveServerSettings') {
+    keys(input, 'revision' in input ? 'id,revision,settings' : 'id,settings');
+    const settings = validateServerProperties(input.settings);
+    if (!('revision' in input)) return { id, settings };
+    const revision = input.revision as Record<string, unknown>;
+    if (!revision || typeof revision !== 'object' || Object.keys(revision).sort().join(',') !== 'hash,snapshotId' ||
+        ![revision.hash, revision.snapshotId].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))) throw new Error('Invalid settings revision');
+    return { id, settings, revision: { hash: revision.hash, snapshotId: revision.snapshotId } };
+  }
   if (method === 'saveServerSchedule') { keys(input, 'id,schedule'); return { id, schedule: validateScheduleInput(input.schedule) }; }
   if (method === 'deleteServerSchedule' || method === 'runServerSchedule') {
     keys(input, 'id,scheduleId'); if (!isServerId(input.scheduleId)) throw new Error('Invalid schedule id'); return { id, scheduleId: input.scheduleId };

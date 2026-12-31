@@ -132,6 +132,10 @@ test('the service backs up its records on its own, and --restore-data-backup reb
   const done = await restore(fresh);
   assert.equal(done.code, 0, done.out);
   assert.match(done.out, /Restored \d+ files/);
+  assert.match(done.out, /service records/i);
+  assert.match(done.out, /objects[\\/]/i, 'name the separate backup the operator still has to restore');
+  assert.match(done.out, /verif.*world/i);
+  assert.doesNotMatch(done.out, /start the service normally now/i);
   const again = await restore(fresh);
   assert.notEqual(again.code, 0);
   assert.match(again.out, /already has server data/);

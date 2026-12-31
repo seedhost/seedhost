@@ -706,12 +706,18 @@ export async function pruneBackupHistory(storeDir: string, latest: string, keep:
   const current = manifests.get(latest);
   if (!current) throw Object.assign(new Error(`Latest snapshot is missing: ${latest}`), { code: 'ENOENT' });
   const plan = planBackupHistory(manifests, latest, keep, keepCount, pinned, released);
+  await verifyRetentionReplacements(store, manifests, current, plan.remove);
+  return pruneStoreVerified(store, manifests, { keep: plan.protectedIds, remove: plan.remove });
+}
+
+/** Shared by automatic pruning and Free up space. The caller holds the store lock. */
+export async function verifyRetentionReplacements(store: string, manifests: ReadonlyMap<string, SnapshotManifest>, current: SnapshotManifest, remove: Iterable<string>): Promise<void> {
   // Before discarding old copies, re-read the bytes of every file whose older version is about to go: a changed file
   // whose damaged new copy would otherwise be the only one left. A file that is identical in a removed revision shares
   // the very same object, so deleting that revision loses no alternative copy of it and re-reading it proves nothing.
   // Skipping those keeps a Stop from re-reading the whole world (every unchanged region file and mod) each time.
   const removedVersions = new Map<string, Set<string>>();
-  for (const id of plan.remove) {
+  for (const id of remove) {
     for (const file of manifests.get(id)?.files ?? []) {
       const hashes = removedVersions.get(file.path) ?? new Set<string>();
       hashes.add(file.hash);
@@ -730,7 +736,6 @@ export async function pruneBackupHistory(storeDir: string, latest: string, keep:
     const actual = await hashFile(filename);
     if (actual.hash !== hash || actual.size !== expectedSize) throw new Error('Completed backup object integrity mismatch');
   });
-  return pruneStoreVerified(store, manifests, { keep: plan.protectedIds, remove: plan.remove });
 }
 
 export interface StoreUsage {
@@ -787,7 +792,7 @@ export function unreferencedObjects(usage: StoreUsage, minAgeMs: number, now = D
  * surviving revision ever references a deleted object. Callers hold the store exclusively and have checked that no
  * world, ownership record or pin needs any of `remove`.
  */
-export async function deleteSnapshots(storeDir: string, remove: string[], { unreferencedMinAgeMs }: { unreferencedMinAgeMs?: number } = {}): Promise<PruneResult> {
+export async function deleteSnapshots(storeDir: string, remove: string[], { unreferencedMinAgeMs, reviewed }: { unreferencedMinAgeMs?: number; reviewed?: ReadonlySet<string> } = {}): Promise<PruneResult> {
   for (const id of remove) validateId(id);
   const usage = await readStoreUsage(storeDir);
   const store = path.resolve(storeDir);
@@ -795,7 +800,9 @@ export async function deleteSnapshots(storeDir: string, remove: string[], { unre
   const freed = new Set(objectsFreedBy(usage, gone).names);
   if (unreferencedMinAgeMs !== undefined) {
     // Recomputed against the survivors only: objects the removed revisions shared with nobody are already in `freed`.
-    for (const name of unreferencedObjects(usage, unreferencedMinAgeMs).names) freed.add(name);
+    for (const name of unreferencedObjects(usage, unreferencedMinAgeMs).names) {
+      if (!reviewed || reviewed.has(name)) freed.add(name);
+    }
   }
   const snapshotsDir = path.join(store, 'snapshots'), objectsDir = path.join(store, 'objects');
   await mapLimit(gone, WALK_CONCURRENCY, (id) => rm(path.join(snapshotsDir, `${id}.json`)));
@@ -842,11 +849,7 @@ export async function materializeSnapshot(
       const target = path.join(staging, ...file.path.split('/'));
       const copied = await streamObject(path.join(store, 'objects', file.hash), target);
       if (copied.hash !== file.hash || copied.size !== file.size) {
-        throw new Error(`Snapshot object integrity hash/size mismatch: ${file.path}`);
-      }
-      const verified = await hashFile(target);
-      if (verified.hash !== file.hash || verified.size !== file.size) {
-        throw new Error(`Staged file integrity hash/size mismatch: ${file.path}`);
+        throw Object.assign(new Error(`Snapshot object integrity hash/size mismatch: ${file.path}`), { code: 'SNAPSHOT_OBJECT_DAMAGED' });
       }
       // Bounded async flush queue: set settled mtime and fsync before staging is renamed into place.
       while (pendingFlushes.size >= IO_CONCURRENCY) {
@@ -871,6 +874,20 @@ export async function materializeSnapshot(
       exists = true;
     }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    // Verify after all writes and flushes. Seed only the stamps of the files we actually
+    // hashed, never stamps borrowed from later writes to the published directory.
+    const seededCache: StatCache['entries'] = {};
+    await mapLimit(manifest.files, IO_CONCURRENCY, async (file) => {
+      const target = path.join(staging, ...file.path.split('/'));
+      const before = await lstat(target, { bigint: true });
+      if (!before.isFile()) throw new Error(`Unexpected staged file type: ${file.path}`);
+      const verified = await hashFile(target);
+      const key = contentKey(before);
+      if (verified.hash !== file.hash || verified.size !== file.size || contentKey(await lstat(target, { bigint: true })) !== key) {
+        throw new Error(`Staged file integrity hash/size mismatch: ${file.path}`);
+      }
+      seededCache[file.path] = { key, hash: file.hash, size: file.size };
+    });
     const backup = path.join(parent, `.seedhost-previous-${path.basename(destination)}-${randomUUID()}`);
     if (exists) await renameRetryingWindowsLock(destination, backup);
     try { await renameRetryingWindowsLock(staging, destination); }
@@ -886,14 +903,6 @@ export async function materializeSnapshot(
     try {
       const canonicalDest = await canonicalRoot(destination);
       const cacheFile = await statCacheFile(store, destination);
-      const seededCache: StatCache['entries'] = {};
-      await mapLimit(manifest.files, WALK_CONCURRENCY, async (file) => {
-        const finalPath = path.join(destination, ...file.path.split('/'));
-        const st = await lstat(finalPath, { bigint: true });
-        if (st.isFile() && !st.isSymbolicLink() && st.size === BigInt(file.size)) {
-          seededCache[file.path] = { key: contentKey(st), hash: file.hash, size: file.size };
-        }
-      });
       await writeStatCache(cacheFile, seededCache, canonicalDest);
     } catch { /* Optimization only; a failed cache seed just means a full read next time. */ }
   } finally {
@@ -1063,6 +1072,11 @@ export async function createSnapshot(
           stagedStat = await lstat(temporary, { bigint: true });
         }
         await publish(temporary, path.join(store, 'objects', result.hash), result, stagedStat);
+      }
+      // A stable zero-byte level.dat is still an incomplete world, even on the first live backup
+      // when the last stopped revision has no map yet. Retry it like a concurrent write.
+      if (live && result.size === 0 && /(?:^|\/)level\.dat$/i.test(relative)) {
+        throw new Error(`Source changed while copying: ${relative} is empty`);
       }
       // World files are checked once more after everything is copied; any other file that was just written, here.
       if (live && !WORLD_DATA.test(relative) && Number(stat.mtimeMs) > Date.now() - STAT_CACHE_SETTLE_MS) {

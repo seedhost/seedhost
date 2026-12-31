@@ -138,7 +138,10 @@ export class RelayVoiceGateway {
     const route = await this.route();
     if (!route || route.owner !== source || route.generation !== generation || route.lineage !== lineage) throw new Error('Voice denied: this PC does not hold the group’s world');
     await writeFrame(socket, { type: 'relay-voice-ready', epoch: this.epoch });
-    if (this.closed || socket.destroyed) { socket.destroy(); return; }
+    // Custody can change while the ready frame drains. A late completion must never
+    // evict the new host or carry its audio, even until the next periodic check.
+    const current = await this.route().catch(() => null);
+    if (this.closed || socket.destroyed || !sameRoute(current, route)) { socket.destroy(); return; }
     // The same PC reconnecting replaces its earlier connection.
     this.host?.socket.destroy();
     const send = carry(socket, (session, payload) => {

@@ -1,17 +1,18 @@
 import { mkdir, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { probeJava, type ServerSetupClient } from './server-setup.js';
-import { readModIndex, modTarget, writeModIndex } from './mod-index.js';
+import { readModIndex, modTarget, sourceMatches, writeModIndex } from './mod-index.js';
 import { installMod, ModConflict } from './mod-install.js';
 import type { ModrinthClient, ModLoader } from './modrinth.js';
-import { addMods, modsDirectory } from './mods.js';
+import { addMods, modsDirectory, removeMod } from './mods.js';
 import {
   chooseFabricLoader, compareFabricVersions, describeFabricLoaderNeed, readFabricModRequirements, readInstalledFabricLoader,
   unmetFabricLoaderNeeds, joinNames, isLoaderVersion,
 } from './fabric-loader.js';
 import { checkMods, describeBlockingIssues, rangeSatisfies, readServerMods, type ModPlatform, type PreflightContext, type PreflightIssue } from './mod-preflight.js';
-import { applyFabricLoaderFiles, deleteServerMod, moveModToClient } from './mod-guard.js';
+import { applyFabricLoaderFiles, deleteServerMod, moveModToClient, reviewFabricLoader } from './mod-guard.js';
 import { rm } from 'node:fs/promises';
+import { ModWrites } from './mod-writes.js';
 
 /**
  * The mod check that runs before every Start and after every mod change: read every mod, fix what can be fixed
@@ -66,7 +67,7 @@ export async function preflightContext(serverDir: string, executable: string | n
     try {
       const st = await stat(executable, { bigint: true });
       if (st.isFile()) {
-        const key = `${process.platform === 'win32' ? executable.toLowerCase() : executable}|${st.size}:${st.mtimeNs}`;
+        const key = `${process.platform === 'win32' ? executable.toLowerCase() : executable}|${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
         const cached = javaCache.get(key);
         if (cached !== undefined) javaMajor = cached;
         else {
@@ -116,6 +117,17 @@ export async function runModPreflight(deps: PreflightDeps): Promise<PreflightRep
   const { context, loader } = found;
   if (deps.added) context.added = deps.added;
   const modsDir = modsDirectory(deps.serverDir, 'server', loader);
+  // The caller's directory diff also includes files someone copied during the
+  // download. They aren't in the rollback set; never move or delete them as ours.
+  const writes = ModWrites.current.getStore();
+  const checkAdded = async (name: string) => {
+    const file = path.join(modsDir, name);
+    if (!writes) return;
+    if (writes.jars.has(file)) await writes.checkJar(file);
+    else if (deps.added?.has(name)) {
+      throw new Error(`${name} was added separately. Check Mods and try again.`);
+    }
+  };
   const fixes: string[] = [];
   const failed = new Map<string, PreflightIssue>(); // fixes that were tried and didn't work, by issue key
   const key = issueKey;
@@ -125,11 +137,13 @@ export async function runModPreflight(deps: PreflightDeps): Promise<PreflightRep
     if (!todo.length) break;
     let progressed = false;
     for (const issue of todo.filter((i) => i.kind === 'duplicate')) {
+      await checkAdded(issue.olderFile!);
       await deleteServerMod(deps.serverDir, issue.olderFile!, loader);
       fixes.push(issue.misfit ? `Removed the copy of ${issue.modName} made for another Minecraft version (${issue.olderFile})` : `Removed the older copy of ${issue.modName} (${issue.olderFile})`);
       progressed = true;
     }
     for (const issue of todo.filter((i) => i.kind === 'client-only')) {
+      await checkAdded(issue.file);
       await moveModToClient(deps.serverDir, issue.file, loader);
       fixes.push(`Moved ${issue.modName} to the players' mods: it only runs in the game`);
       progressed = true;
@@ -172,7 +186,8 @@ async function updateFabricLoader(deps: PreflightDeps, context: PreflightContext
   const installed = await readInstalledFabricLoader(deps.serverDir);
   if (installed.layout !== 'seedhost') return { ok: false, message: `${what}. This server’s Fabric files weren’t set up by SeedHost, so it can’t update them by itself` };
   if (!context.gameVersion) return { ok: false, message: `${what}, and this server’s Minecraft version is unknown` };
-  let noneSuits = false;
+  const review = await reviewFabricLoader(deps.serverDir);
+  let noneSuits = false, publishing = false;
   let chosen: string | null = null;
   await mkdir(deps.stagingRoot, { recursive: true });
   try {
@@ -185,11 +200,13 @@ async function updateFabricLoader(deps: PreflightDeps, context: PreflightContext
         return chosen;
       },
     });
-    try { await applyFabricLoaderFiles(deps.serverDir, prepared.sourceDir); }
+    publishing = true;
+    try { await applyFabricLoaderFiles(deps.serverDir, prepared.sourceDir, review); }
     finally { await rm(prepared.sourceDir, { recursive: true, force: true }).catch(() => undefined); }
     deps.log(`Fabric Loader updated to ${prepared.loaderVersion}. Your world, settings and mods are unchanged.`);
     return { ok: true, version: prepared.loaderVersion };
   } catch (error) {
+    if (publishing) throw error; // A local publication failure is not a transient download error.
     if (noneSuits) return { ok: false, message: `${what}, and no Fabric Loader for Minecraft ${context.gameVersion} is that new yet` };
     const reason = String((error as Error)?.message ?? error).slice(0, 200);
     deps.log(`Couldn’t update Fabric Loader${chosen ? ` to ${chosen}` : ''}: ${reason}`);
@@ -216,7 +233,6 @@ async function copyFromPlayersMods(serverDir: string, loader: ModLoader | null, 
 /** Install a missing required mod from Modrinth; keeps it only if it really provides the id. Returns its title. */
 async function installRequired(deps: PreflightDeps, modsDir: string, id: string, onFailure: () => void): Promise<string | null> {
   for (const key of modrinthKeys(id)) {
-    const before = new Set(await readdir(modsDir).catch(() => [] as string[]));
     let installed: Awaited<ReturnType<typeof installMod>>['installed'];
     try { installed = (await installMod(deps.serverDir, deps.stagingRoot, deps.modrinth, { projectId: key, targets: ['server'] })).installed; }
     catch (error) {
@@ -224,11 +240,19 @@ async function installRequired(deps: PreflightDeps, modsDir: string, id: string,
       onFailure(); return null;
     }
     const mods = await readServerMods(modsDir);
-    const added = mods.filter((mod) => !before.has(mod.file));
+    const added = mods.filter(mod => installed.some(item => item.filename === mod.file && item.targets.includes('server')));
     if (added.some((mod) => mod.provides.some((p) => p.id === id || (id === 'fabric' && p.id === 'fabric-api')))) return installed.find((mod) => mod.projectId === key)?.title ?? installed[0]?.title ?? id;
     // Wrong project: take back exactly what this attempt added.
-    const target = await modTarget(deps.serverDir).catch(() => null);
-    for (const file of (await readdir(modsDir).catch(() => [] as string[])).filter((name) => !before.has(name))) await deleteServerMod(deps.serverDir, file, target?.loader ?? null);
+    for (const item of installed) for (const kind of item.targets) {
+      const index = await readModIndex(deps.serverDir);
+      const record = index.mods.find(mod => mod.kind === kind && mod.name === item.filename &&
+        mod.source.projectId === item.projectId && mod.source.versionId === item.versionId);
+      if (!record) throw new Error('The mod list changed during setup. Check Mods before trying again.');
+      await removeMod(deps.serverDir, kind, item.filename, record.source.loader, async () => {
+        if (!await sourceMatches(deps.serverDir, record)) throw new Error(`${item.filename} changed during setup. The new file was kept.`);
+      });
+      await writeModIndex(deps.serverDir, { ...index, mods: index.mods.filter(mod => mod !== record) });
+    }
   }
   return null;
 }

@@ -3,7 +3,7 @@
 // and stored world in its own folder and is served by an ordinary AlwaysOnHost in "Address + hand-offs" mode (the cloud
 // never runs Minecraft). Groups arrive through the same crash-safe home move a member's PC uses.
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile, access } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
 import { AlwaysOnHost } from '../core/always-on.js';
 import type { AccountEndpoint } from '../core/accounts.js';
@@ -141,10 +141,17 @@ export class CloudHome {
       try { custody = (await served?.host.groupRelay?.custody())?.state ?? null; } catch { custody = null; }
       const s = served?.storage;
       out.push({ group: record.group, label: record.label, address: `${record.label}.${this.options.suffix}`, state: served ? 'serving' : 'moving', error: null,
-        custody, cloudBytes: s?.cloudBytes ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: s?.problem ?? null, since: record.since });
+        custody, cloudBytes: s?.cloudBytes ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: this.serviceProblem(record, served), since: record.since });
     }
     for (const job of this.jobs.values()) if (job.owner === owner && !this.records.some(r => r.group === job.group)) out.push(this.statusOf(job));
     return out;
+  }
+
+  private serviceProblem(record: CloudGroupRecord, served?: Served): string | null {
+    // The move has already committed. An unserved record is not permission to start another move.
+    if (served) return served.storage?.problem ?? null;
+    return this.pending.has(`${record.group}:${record.label}`) ? null
+      : 'SeedHost Cloud could not start this group. Keep your copy and contact support.';
   }
 
   private statusOf(job: Job): CloudGroupStatus {
@@ -157,7 +164,6 @@ export class CloudHome {
 
   async open(): Promise<void> {
     await mkdir(this.groupsDir, { recursive: true });
-    await removeStagedHomes(this.groupsDir);
     try {
       const saved = JSON.parse(await readFile(this.recordsFile, 'utf8'));
       if (saved?.version !== 1 || !Array.isArray(saved.groups)) throw new Error('Damaged cloud group list');
@@ -166,6 +172,15 @@ export class CloudHome {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       this.records = [];
     }
+    // Records hold absolute folders. After a disaster restore to a new location they would point at the
+    // old service's copy: it could serve an older or newer world, or purgeDue() could delete the other folder.
+    // Hold everything until the folders are back where the records say, or the group is reconciled.
+    for (const record of this.records) {
+      if (!await this.rootIsHere(record.root)) {
+        throw new Error(`SeedHost Cloud data for ${record.label} was restored to a different folder. Restore it to its original location or reconcile the group before starting. Nothing was served or deleted.`);
+      }
+    }
+    await removeStagedHomes(this.groupsDir);
     for (const record of this.active) {
       try { await this.finishAndServe(record); }
       catch (error) {
@@ -176,6 +191,18 @@ export class CloudHome {
     await this.purgeDue();
     this.purgeTimer = setInterval(() => { void this.purgeDue().catch(error => this.log(`Cleanup will retry: ${clean(error)}`)); }, 60 * 60 * 1000);
     this.purgeTimer.unref?.();
+  }
+
+  private async rootIsHere(root: string): Promise<boolean> {
+    // A group is created as a direct child. Compare the actual parents, so an alias
+    // of the service directory works even when an individual group has been removed.
+    // The group itself can be a link to a larger disk mounted under groups/.
+    const base = await realpath(this.groupsDir);
+    const parent = await realpath(path.dirname(path.resolve(root))).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    return parent !== null && path.relative(base, parent) === '';
   }
 
   /** Where the group's authority listens on this server (members normally find it through the account directory). */
@@ -198,7 +225,7 @@ export class CloudHome {
       try { custody = (await served?.host.groupRelay?.custody())?.state ?? (served ? 'empty' : 'unknown'); } catch { /* unknown */ }
       const s = served?.storage;
       views.push({ group: record.group, label: record.label, owner: record.owner, since: record.since, custody, storedBytes: await folderBytes(path.join(record.root, 'store')), serving: Boolean(served), root: record.root,
-        cloudBytes: s?.cloudBytes ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: s?.problem ?? null });
+        cloudBytes: s?.cloudBytes ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: this.serviceProblem(record, served) });
     }
     return views;
   }
@@ -289,14 +316,17 @@ export class CloudHome {
       await host.restore();
       const gamePort = await host.ensureKeepOnlineListener();
       if (!gamePort) throw new Error('This group is not kept online by SeedHost Cloud');
-      this.served.set(record.group, { record, host, gamePort, ...(storage ? { storage } : {}) });
       // The owner moved the group back to a PC ("Move to this PC", or Cloud Sync ended): stop serving and let go.
       const relay = host.groupRelay;
       if (relay) {
         const previous = relay.onMovedAway;
         relay.onMovedAway = async () => { await previous?.(); await this.release(record.group); };
       }
+      // Only publish the endpoint once the last startup step succeeds. A failed queue write
+      // closes the host below and must not leave the router or the owner's card pointing at it.
       if (storage) await storage.ensure((await host.groupRelay?.custody())?.snapshotId);
+      if (this.closed || record.releasedAt) throw new Error('The cloud host stopped while starting the group.');
+      this.served.set(record.group, { record, host, gamePort, ...(storage ? { storage } : {}) });
     } catch (error) { await host.close().catch(() => undefined); await storage?.close(); throw error; }
   }
 
@@ -304,11 +334,12 @@ export class CloudHome {
   private async release(group: string): Promise<void> {
     const record = this.records.find(r => r.group === group && !r.releasedAt);
     if (!record) return;
+    // First, so a start that is still finishing sees it and doesn't publish a host that is being closed.
+    record.releasedAt = Date.now();
     const served = this.served.get(group);
     this.served.delete(group);
     await served?.host.close().catch(() => undefined);
     await served?.storage?.close().catch(() => undefined);
-    record.releasedAt = Date.now();
     await this.saveRecords();
     this.log(`${record.label} moved back to a member's PC; SeedHost Cloud no longer keeps it online.`);
     await this.purgeDue();
@@ -320,6 +351,7 @@ export class CloudHome {
   }
 
   private async purge(record: CloudGroupRecord): Promise<void> {
+    if (!await this.rootIsHere(record.root)) throw new Error('The group folder moved. Check the storage location before retrying cleanup.');
     if (this.options.objectStore) {
       await new GroupStorage({ objectStore: this.options.objectStore, prefix: `groups/${record.group}/`, dir: record.root, quota: () => 0 }).purge();
     }

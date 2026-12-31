@@ -42,33 +42,51 @@ test('an unreachable group host is reached through the directory with the pinned
   assert.equal(service.rendezvous.stats().hosts, 1);
 
   setPeerRouteFallback(directoryRouteFallback(endpoint));
+  // A networkless machine can reject a TEST-NET address instantly. Accept but
+  // never answer on a private socket to exercise the actual direct timeout.
+  const { createServer } = await import('node:net');
+  let attempts = 0;
+  const silent = createServer(socket => {
+    attempts++;
+    socket.on('error', () => {});
+    socket.setTimeout(12000, () => socket.destroy());
+    socket.resume();
+  });
+  await new Promise((resolve, reject) => {
+    silent.once('error', reject);
+    silent.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => silent.close(resolve)));
+  const directPort = silent.address().port;
   const started = Date.now();
-  const socket = await connectPeer(memberId, groupId.fingerprint, UNREACHABLE, listener.port);
+  const socket = await connectPeer(memberId, groupId.fingerprint, '127.0.0.1', directPort);
   await writeFrame(socket, { hello: 'friend' });
   assert.deepEqual(await readFrame(socket), { echo: { hello: 'friend' }, relayed: true });
   socket.destroy();
   assert.ok(Date.now() - started >= 4000, 'the direct route was tried first');
+  assert.equal(attempts, 1, 'one direct attempt timed out');
   // The next connection goes straight through the directory instead of paying the direct timeout again.
   const quick = Date.now();
-  const again = await connectPeer(memberId, groupId.fingerprint, UNREACHABLE, listener.port);
+  const again = await connectPeer(memberId, groupId.fingerprint, '127.0.0.1', directPort);
   assert.ok(Date.now() - quick < 3000, `remembered relayed route was not reused (${Date.now() - quick} ms)`);
+  assert.equal(attempts, 1, 'the remembered route skipped the silent host');
   again.destroy();
   await waitFor(() => service.rendezvous.stats().splices === 0 && service.rendezvous.stats().pending === 0);
 
   // A refusal travels through the splice unchanged: it is definitive, never retried another way.
-  await assert.rejects(connectPeer(strangerId, groupId.fingerprint, UNREACHABLE, listener.port), error => error.code === 'PEER_AUTHORIZATION_DENIED');
+  await assert.rejects(connectPeer(strangerId, groupId.fingerprint, '127.0.0.1', directPort), error => error.code === 'PEER_AUTHORIZATION_DENIED');
   // The directory cannot impersonate the group: a different pin fails the end-to-end handshake.
-  await assert.rejects(connectPeer(memberId, (await createIdentity()).fingerprint, UNREACHABLE, listener.port), /reach the other PC/i);
+  await assert.rejects(connectPeer(memberId, (await createIdentity()).fingerprint, '127.0.0.1', directPort), /reach the other PC/i);
 
   // Host PC offline: a clear, retryable reason instead of a silent timeout.
   await host.stop();
   await waitFor(() => service.rendezvous.stats().hosts === 0);
-  await assert.rejects(connectPeer(memberId, groupId.fingerprint, UNREACHABLE, listener.port), error => /host PC is offline/.test(error.message) && error.code === 'PEER_HOST_OFFLINE');
+  await assert.rejects(connectPeer(memberId, groupId.fingerprint, '127.0.0.1', directPort), error => /host PC is offline/.test(error.message) && error.code === 'PEER_HOST_OFFLINE');
 
   // It comes back by itself once the host PC reconnects.
   host.start();
   await waitFor(() => host.status().state === 'online');
-  const back = await connectPeer(memberId, groupId.fingerprint, UNREACHABLE, listener.port);
+  const back = await connectPeer(memberId, groupId.fingerprint, '127.0.0.1', directPort);
   await writeFrame(back, { hello: 'again' });
   assert.deepEqual(await readFrame(back), { echo: { hello: 'again' }, relayed: true });
   back.destroy();

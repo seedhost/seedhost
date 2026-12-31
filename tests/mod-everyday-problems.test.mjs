@@ -109,3 +109,30 @@ test('a mod install cut off by a crash can be cleaned up from the Mods tab', asy
   assert.equal((await readdir(dir)).includes('seedhost-mod-install.json'), false);
   await w.app.startServer(true); await w.app.stopServer();
 });
+
+for (const fault of ['integrity','network','healthy']) test('Version switch stops rather than disabling a mod or retrying after '+fault,async t=>{
+  const root=await tmp(t,'switch-failure'), projects=await forSwitch(root);
+  const w=await world(t,root,{projects,install:[{project:'CARPid01'},{project:'FAPIid01'}]});
+  const download=w.mr.client.download.bind(w.mr.client);
+  let tried=0;
+  t.mock.method(w.mr.client,'download',async (file,...args)=>{
+    if(file.filename==='carpet-2.0.0.jar' && ++tried===1 && fault!=='healthy'){
+      throw new Error(fault==='network'?'connection reset':'File integrity check failed');
+    }
+    return download(file,...args);
+  });
+  const before=await w.ls();
+  const out=await toNew(w).catch(e=>e);
+  const now=await w.ls();
+  t.diagnostic(JSON.stringify({fault,tried,before,now,ok:!(out instanceof Error),error:out.message,disabled:out.modsTurnedOff}));
+  assert.equal(tried,1);
+  if(fault==='healthy') {
+    assert.deepEqual(now,['carpet-2.0.0.jar','fabric-api-2.0.0.jar']);
+    return;
+  }
+  assert.ok(out instanceof Error);
+  assert.deepEqual(now,before);
+  assert.equal((await w.index()).target.gameVersion,'26.3');
+  assert.deepEqual((await toNew(w)).modsTurnedOff,[]);
+  assert.deepEqual(await w.ls(),['carpet-2.0.0.jar','fabric-api-2.0.0.jar']);
+});

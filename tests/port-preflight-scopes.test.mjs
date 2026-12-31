@@ -127,7 +127,7 @@ for (const host of ['127.0.0.1', '::1']) {
     const port = server.address().port;
     await properties(root, port, host);
     await assert.rejects(ports.preflightMinecraftPort(root), error => {
-      assert.match(error.message, /Minecraft bind port .* is unavailable/);
+      assert.match(error.message, /Minecraft port \d+ is unavailable/);
       assert.equal(error.cause.code, 'EADDRINUSE');
       return true;
     });

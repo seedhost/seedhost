@@ -10,6 +10,8 @@ import type { PlayitApi } from './bedrock-tunnel.js';
  */
 
 export interface UdpEndpoint { address: string; port: number }
+/** An explicit refusal or failed repoint, not a transient lookup error that permits cached reuse. */
+export class UdpTunnelUnavailable extends Error { readonly code = 'UDP_TUNNEL_UNAVAILABLE'; }
 /**
  * A kind of tunnel: `prefix` starts every tunnel name, `label` is what messages call the address. `type` is playit's own
  * name for the software; without one, `description` tells playit what the tunnel is for.
@@ -40,9 +42,16 @@ export function udpEndpoint(tunnel: any): UdpEndpoint | null {
 }
 
 function matches(tunnel: any, kind: UdpTunnelKind, agentId: string, name?: string): boolean {
-  const isUdp = tunnel?.port_type === 'udp' || tunnel?.tunnel_type === 'rust' || tunnel?.tunnel_type === null || tunnel?.tunnel_type === undefined;
+  const isUdp = tunnel?.port_type === 'udp' || tunnel?.tunnel_type === 'rust' || tunnel?.tunnel_type == null || ('type' in kind && tunnel?.tunnel_type === kind.type);
   return uuid(tunnel?.id) && isUdp && tunnel?.origin?.details?.agent_id === agentId
     && (name === undefined ? typeof tunnel?.name === 'string' && tunnel.name.startsWith(kind.prefix) : tunnel?.name === name);
+}
+
+// Older voice reservations can be raw UDP. An explicit different type is
+// never ours to move or delete merely because it uses the same name.
+function compatible(tunnel: any, kind: UdpTunnelKind): boolean {
+  return !('type' in kind) || ((tunnel.port_type == null || tunnel.port_type === 'udp') &&
+    (tunnel.tunnel_type == null || tunnel.tunnel_type === kind.type));
 }
 
 function localPortOf(tunnel: any): number | null {
@@ -54,7 +63,7 @@ function localPortOf(tunnel: any): number | null {
 
 async function list(api: PlayitApi, key: string): Promise<any[]> {
   const data = await api(key, '/v1/tunnels/list');
-  if (!Array.isArray(data?.tunnels) || data.tunnels.length > 1000) throw new Error('Unexpected playit tunnel list');
+  if (!Array.isArray(data?.tunnels) || data.tunnels.length > 1000 || data.tunnels.some((row: any) => !uuid(row?.id))) throw new Error('Unexpected playit tunnel list');
   return data.tunnels;
 }
 
@@ -77,10 +86,13 @@ export async function ensureUdpTunnel(api: PlayitApi, key: string, kind: UdpTunn
     throw new Error(`Invalid ${kind.label} tunnel request`);
   }
   const stillWanted = () => { if (options.cancelled?.()) throw new Error(`The ${kind.label} address is no longer needed on this PC.`); };
-  let tunnels = (await list(api, key)).filter((t) => matches(t, kind, agentId, name));
-  stillWanted();
-  if (tunnels.length > 1) throw new Error(`playit lists more than one ${kind.label} tunnel for this server. Remove the extra one in your playit account.`);
-  let tunnel = tunnels[0];
+  const lookup = async () => {
+    const tunnels = (await list(api, key)).filter(t => matches(t, kind, agentId, name));
+    stillWanted();
+    if (tunnels.length > 1) throw new UdpTunnelUnavailable(`playit lists more than one ${kind.label} tunnel for this server. Remove the extra one in your playit account.`);
+    return tunnels[0];
+  };
+  let tunnel = await lookup();
   if (!tunnel) {
     const request = {
       name, enabled: true,
@@ -90,7 +102,7 @@ export async function ensureUdpTunnel(api: PlayitApi, key: string, kind: UdpTunn
       endpoint: { type: 'region', details: { region: 'global', port: null } },
     };
     const created = await createOnceAgentCheckedIn(() => api(key, '/v1/tunnels/create', request), {
-      waitMs: options.agentReadyMs ?? AGENT_CHECK_IN_MS,
+      waitMs: options.agentReadyMs ?? AGENT_CHECK_IN_MS, guard: stillWanted,
       pollMs: options.pollMs ?? 1500,
       refusal: options.agentLogPath ? () => agentLogRefusal(options.agentLogPath!, AGENT_OVER_LIMIT_HELP) : undefined,
       message: `playit hasn’t seen this PC’s playit agent come online yet, so it can’t make the ${kind.label} address. Try again in a minute.`,
@@ -98,19 +110,29 @@ export async function ensureUdpTunnel(api: PlayitApi, key: string, kind: UdpTunn
     // playit lists a new tunnel a few seconds after acknowledging it.
     const deadline = Date.now() + (options.createVisibleMs ?? 60_000);
     for (;;) {
-      tunnels = (await list(api, key)).filter((t) => matches(t, kind, agentId, name) && (!uuid(created?.id) || t.id === created.id));
-      if (tunnels.length) { tunnel = tunnels[0]; break; }
-      stillWanted();
+      tunnel = await lookup();
+      if (tunnel && (!uuid(created?.id) || tunnel.id === created.id)) break;
       if (Date.now() >= deadline) throw new Error(`playit accepted the ${kind.label} address but has not listed it yet. It is checked again on the next start.`);
       await sleep(Math.max(1, options.pollMs ?? 1500));
     }
   }
+  const requireEnabled = (entry: any) => {
+    if ('type' in kind && (!compatible(entry, kind) || entry.origin?.details?.config_invalid || !portOK(localPortOf(entry)))) {
+      throw new UdpTunnelUnavailable(`The ${kind.label} tunnel route changed. Check its UDP settings on playit.gg.`);
+    }
+    if (entry.user_enabled === false || entry.disabled_by_admin === true) {
+      throw new UdpTunnelUnavailable(`The ${kind.label} tunnel is disabled on playit.gg. Check it in your playit account.`);
+    }
+  };
+  requireEnabled(tunnel);
   if (localPortOf(tunnel) !== localPort) {
     stillWanted();
     // Same tunnel, same public address: only where it forwards to on this PC changes.
     await api(key, '/tunnels/update', { tunnel_id: tunnel.id, local_ip: '127.0.0.1', local_port: localPort, agent_id: agentId, enabled: true });
-    tunnel = (await list(api, key)).find((t) => t?.id === tunnel.id);
-    if (!tunnel || localPortOf(tunnel) !== localPort) throw new Error(`playit did not point the ${kind.label} tunnel at this PC’s ${kind.label} port.`);
+    const id = tunnel.id;
+    tunnel = await lookup();
+    if (tunnel?.id !== id || localPortOf(tunnel) !== localPort) throw new UdpTunnelUnavailable(`playit did not point the ${kind.label} tunnel at this PC’s ${kind.label} port.`);
+    requireEnabled(tunnel);
   }
   return { tunnelId: tunnel.id, endpoint: udpEndpoint(tunnel) };
 }
@@ -118,7 +140,7 @@ export async function ensureUdpTunnel(api: PlayitApi, key: string, kind: UdpTunn
 /** Delete this agent's tunnels of one kind (only the named one when a name is given); confirmed gone before returning. */
 export async function removeUdpTunnels(api: PlayitApi, key: string, kind: UdpTunnelKind, options: { agentId: string; name?: string; pollMs?: number }): Promise<number> {
   if (!uuid(options.agentId)) throw new Error('Invalid playit agent');
-  const mine = async () => (await list(api, key)).filter((t) => matches(t, kind, options.agentId, options.name));
+  const mine = async () => (await list(api, key)).filter(t => matches(t, kind, options.agentId, options.name) && compatible(t, kind));
   let found = await mine();
   const count = found.length;
   for (const tunnel of found) {

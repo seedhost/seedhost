@@ -12,12 +12,12 @@
   let settingsDirty = false;
   let serverKey = null;
   let renderedPeers = null;
-  /** Peer fingerprint whose "take the world back" control is waiting for its confirming second click. */
+  /** Exact direct offer awaiting the second click, never just a peer or a world. */
   let pendingWithdraw = null;
 
   let errorKind = null;
   // Server import (see “Import a server” below): the chosen folder's or .zip's token, and whether it is importing.
-  let zipChoice = null, zipImporting = false, zipDragDepth = 0;
+  let zipChoice = null, zipImporting = false, choosingImport = false, zipDragDepth = 0;
   let settingsCategory = 'appearance';
 
   const busyLabels = {
@@ -324,7 +324,6 @@
   let setupAutoChecked = false;
   let setupReturnFocus = null;
   let setupMetadataLoading = false;
-  let setupMetadataLoaded = false;
   let setupJava = [];
   let setupReleases = [];
   let setupLatest = '';
@@ -503,19 +502,23 @@
     const java = server?.profile?.executable ? setupJava.find(j => j.executable === server.profile.executable) : null;
     const memory = profileMemoryMiB(server);
     const checks = setupChecks();
-    const optional = [checks.friends];
     const rows = [
       [Boolean(server), server ? `Server: ${server.name}` : 'Server: not created yet — go back to “Your server”.'],
       server?.game === 'rust' ? [setupPrepared(), setupPrepared() ? 'Rust server files: installed.' : 'Rust server files: not downloaded yet. Do that on the server’s Overview.'] : [setupPrepared(), setupPrepared() ? `Runs with ${java ? `Java ${java.major}` : 'your chosen Java'}${memory ? ` and ${formatMemory(memory)} of memory` : ''}.` : server?.modInstallError ? `Java & memory: unavailable until this is repaired — ${server.modInstallError}` : 'Java & memory: not set yet.'],
-      server?.game === 'rust' ? [false, 'Join address for friends: turn it on from the server’s Overview (optional).'] : [checks.address === 'complete', checks.address === 'complete' && setupAddressValue() ? `Public address: ${setupAddressValue()}` : checks.address === 'complete' ? 'Public address: playit.gg is connected. New worlds get an address automatically.' : checks.address === 'skipped' ? 'Public address: skipped. Turn it on any time from the server’s Join address card.' : 'Public address: not set up yet (optional).'],
+      server?.game === 'rust' ? [false, 'Join address for friends: turn it on from the server’s Overview (optional).'] : [checks.address === 'complete', checks.address === 'complete' && setupAddressValue() ? `Public address: ${setupAddressValue()}` : checks.address === 'complete' ? 'Public address: playit.gg is connected. New worlds get an address automatically.' : checks.address === 'skipped' ? 'Public address: skipped. Set it up in Sharing → Addresses.' : 'Public address: not set up yet (optional).'],
       [checks.friends === 'complete', setupDraft?.friendsConfigured === 'request-pending' ? 'Friends: request configured — waiting for them to accept.' : setupDraft?.friendsConfigured === 'accepted' ? 'Friends: accepted and confirmed.' : state?.relay ? `Friends: in group “${state.relay.name}”.` : checks.friends === 'skipped' ? 'Friends: skipped — add them any time from the Friends tab.' : 'Friends: not set up yet — finish the step or skip it.'],
 
     ];
-    const signature = JSON.stringify(rows);
+    const advice = checks.ready === 'complete' ? 'Setup is complete. Reopen this guide from the top bar.'
+      : !server ? 'Create or import a server first.'
+      : checks.runtime !== 'complete' ? 'Finish the server setup shown above before starting.'
+      : checks.friends === 'pending' ? 'Multi-host group is optional. Set it up or skip that step.'
+      : 'Select “Go to my server” to finish setup.';
+    const signature = JSON.stringify([rows, advice]);
     if ($('setup-ready-list').dataset.signature === signature) return;
     $('setup-ready-list').dataset.signature = signature;
     $('setup-ready-list').replaceChildren(...rows.map(([done, text]) => { const item = element('li', done ? 'is-done' : '', text); return item; }));
-    $('setup-ready-copy').textContent = setupProgress()?.completed && optional.every(check => check === 'complete' || check === 'skipped') ? 'Setup is complete. You can reopen this guide any time from the top bar.' : server?.game === 'rust' ? 'Send or accept a friend request, or skip Friends, to finish the guide.' : 'Finish your server and memory, then send or accept a friend request, or skip Friends.';
+    $('setup-ready-copy').textContent = advice;
   }
   function renderSetup() {
     const blocked = !bridgeReady || isBusy();
@@ -543,6 +546,7 @@
     $('setup-position').textContent = `Step ${stepIndex + 1} of ${guideSteps().length}${stepNote}`;
     // The sprout beside the steps grows with them: 0 (seed) … 4 (full grown). guide.css maps a stage to its frame.
     const choosingWorld = step === 'server' && !server;
+    renderSetupListError(step, server);
     const titles = { choose: state?.servers?.length ? 'Add a server' : 'Welcome to SeedHost', create: 'Create a new world', modpack: 'Install a modpack', rust: 'Create a Rust server' };
     const stepTitles = { server: 'Your server is ready', address: 'Public address', runtime: 'Memory', friends: 'Multi-host group', ready: 'Start and play' };
     $('setup-title').textContent = choosingWorld ? titles[setupMode] : stepTitles[step];
@@ -573,6 +577,11 @@
     $('setup-existing').textContent = !server ? '' : isRust ? `✓ “${server.name}” is ready on this PC. Its join address is on the server’s Overview.` : `✓ “${server.name}” is ready on this PC. Continue to set up its public address and memory.`;
     $('setup-howto-rust').hidden = !isRust; $('setup-howto-minecraft').hidden = isRust;
     if (isRust) $('setup-howto-rust-connect').textContent = `client.connect 127.0.0.1:${server.playerPort}`;
+    else {
+      const port = server?.playerPort;
+      $('setup-howto-minecraft-connect').textContent = Number.isInteger(port) && port > 0 && port !== 25565 ? `localhost:${port}` : 'localhost';
+      $('setup-howto-minecraft-start').hidden = server?.state === 'running' || server?.state === 'starting';
+    }
     $('setup-versions-retry').hidden = setupMetadataLoading || setupReleases.length > 0; $('setup-versions-retry').disabled = blocked;
     $('setup-import').disabled = blocked || Boolean(server);
     $('setup-choose-create').disabled = blocked || Boolean(server);
@@ -603,7 +612,7 @@
   let playitAgent = null, playitAgentQueried = false, playitAgentBusy = false, playitAgentInFlight = false, playitAgentTimer = null, setupServerPublic = null, setupPublicServerId = '', setupPublicFetchedId = '', setupPublicRequest = 0;
   function syncSetupPublicContext() {
     const id = setupServer()?.id ?? '';
-    if (id !== setupPublicServerId) { setupPublicServerId = id; setupPublicFetchedId = ''; setupServerPublic = null; ++setupPublicRequest; }
+    if (id !== setupPublicServerId) { playitAgent = null; playitAgentQueried = false; setupPublicServerId = id; setupPublicFetchedId = ''; setupServerPublic = null; ++setupPublicRequest; }
     return id;
   }
   function setupAddressValue() {
@@ -689,16 +698,16 @@
     $('setup-address-card').dataset.state = view;
     $('setup-address-title').textContent = {
       ready: 'Your world has a public address', reserving: 'Reserving your world’s address…', approved: 'playit.gg is connected',
-      approve: 'Finish in the playit.gg window', preparing: 'Getting playit ready…', error: overLimit ? 'Your playit.gg account has too many agents' : 'Couldn’t connect playit.gg', off: 'Connect playit.gg once',
+      approve: 'Finish in the playit.gg window', preparing: 'Getting playit ready…', error: overLimit ? 'Your playit.gg account has too many agents' : 'Couldn’t connect playit.gg', off: 'Connect this world to playit.gg',
     }[view];
     $('setup-address-detail').textContent = {
-      ready: 'Done. Every world you create from now on gets its own address automatically.',
+      ready: 'Done. Share this address with your friends.',
       reserving: 'playit is assigning the address. This usually takes under a minute.',
-      approved: server ? (serverState === 'error' ? `This world’s address couldn’t be set up: ${setupServerPublic?.detail || 'unknown error'}` : 'Every new world gets its own address automatically. This world doesn’t have one yet.') : 'Every world you create from now on gets its own address automatically.',
+      approved: server ? (serverState === 'error' ? `This world’s address couldn’t be set up: ${setupServerPublic?.detail || 'unknown error'}` : 'This world doesn’t have an address yet.') : 'Approve each new world separately.',
       approve: 'Sign in or make a free account, then press Approve. The window closes by itself when you’re done.',
       preparing: 'Downloading playit.gg’s official agent (about 6 MB) and checking it. This only happens once.',
       error: overLimit ? agentLimitHelp() : plainDetail(playitAgent?.detail) || 'playit.gg couldn’t be reached. Check your internet connection, then try again.',
-      off: 'Sign in or create a free playit.gg account in the window that opens, then press Approve. After that, every world gets its own public address automatically.',
+      off: 'Sign in or create a free playit.gg account in the window that opens, then press Approve. Each new world needs its own approval.',
     }[view];
     const steps = $('setup-address-steps');
     steps.hidden = !(waiting || preparing || reserving);
@@ -774,7 +783,9 @@
       $('setup-close-unsaved').hidden = true;
       if (saved?.error) { $('setup-error').textContent = saved.error; $('setup-error').hidden = false; }
       $('setup-dialog').showModal();
-      if (!setupMetadataLoaded) void loadSetupMetadata();
+      setupJavaError = '';
+      if (setupServer()) void loadSetupJava();
+      else if (!setupReleases.length) void loadSetupVersions();
     }
     if (step) setupDraft.step = step;
     renderSetup(); $('setup-save-close').focus();
@@ -782,6 +793,7 @@
   function closeSetup() {
     if (isBusy()) return false;
     setupGeneration++;
+    setupJavaLoading = false; setupProgressFor(null);
     clearInterval(playitAgentTimer?.id); playitAgentTimer = null; playitAgentQueried = false;
     $('setup-dialog').close(); setupReturnFocus?.focus();
     return true;
@@ -851,7 +863,7 @@
     // Delete… opens the card's own confirmation (dashboard.js); only its "Delete world" button deletes.
     if (button.dataset.action === 'delete-confirmed') return runAction('deleteServer', { id }, () => { $('server-list').dataset.signature = ''; });
   });
-  $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; if (!setupReleases.length && !setupVersionError) void loadSetupMetadata(); renderSetup(); $('setup-name').focus(); });
+  $('setup-choose-create').addEventListener('click', () => { if ($('setup-choose-create').disabled) return; setupMode = 'create'; if (!setupReleases.length && !setupVersionError) void loadSetupVersions(); renderSetup(); $('setup-name').focus(); });
   $('setup-choose-rust')?.addEventListener('click', () => { if ($('setup-choose-rust').disabled) return; setupMode = 'rust'; renderSetup(); $('setup-rust-name')?.focus(); });
   // Rust is one of the game types, so going back lands on them with the earlier Minecraft choices kept.
   function backToGameTypes() { setupMode = 'create'; renderSetup(); $('setup-choose-rust')?.focus(); }
@@ -956,7 +968,7 @@
     $('zip-import-go').disabled = zipImporting || !chosen || !$('zip-import-name').value.trim();
     $('zip-import-go').textContent = zipImporting ? 'Importing…' : 'Import';
   }
-  const importAllowed = () => bridgeReady && !isBusy() && !zipImporting;
+  const importAllowed = () => bridgeReady && !isBusy() && !zipImporting && !choosingImport;
   /** Open one native file dialog (pick a .zip, or any file inside a server folder), then confirm the name. */
   function openImport() {
     if (!importAllowed()) return;
@@ -965,7 +977,9 @@
   /** Ask the main process to pick or resolve a .zip / server folder (`payload.path` when dropped), then show the name dialog. */
   async function chooseImport(payload = {}) {
     if (!importAllowed()) return;
+    const previous = zipChoice;
     let picked;
+    choosingImport = true;
     try { picked = await trackedCall('chooseServerImport', payload); }
     catch (error) {
       const reason = errorMessage(error);
@@ -973,7 +987,12 @@
       else { showError(reason); window.seedToast?.(reason, 'error'); }
       return;
     }
-    if (!picked || typeof picked.token !== 'string') return;
+    finally {
+      choosingImport = false;
+      if (handoffWaiting && !picked) void checkWorldHandoff();
+    }
+    if (!picked || typeof picked.token !== 'string' || previous !== zipChoice || zipImporting) return;
+    if (previous?.kind === 'world') handoffWaiting = true;
     if ($('setup-dialog').open && !closeSetup()) return;
     const kind = picked.kind === 'folder' ? 'folder' : 'zip';
     zipChoice = { ...picked, kind };
@@ -992,14 +1011,17 @@
   }
   /** A singleplayer world the SeedHost mod handed over from inside Minecraft: same dialog, nothing to pick. */
   let handoffChecking = false, handoffWaiting = false;
+  const handoffBlocked = () => !importAllowed() || Boolean(document.querySelector('dialog[open]:not(#setup-dialog)'));
   async function checkWorldHandoff() {
-    if (handoffChecking) return;
-    handoffWaiting = !importAllowed() || $('zip-import-dialog').open; // Asked again once that is over.
-    if (handoffWaiting) return;
+    handoffWaiting = true;
+    if (handoffChecking || handoffBlocked()) return;
+    handoffWaiting = false;
     handoffChecking = true;
     try {
       const world = await window.seedhost.call('pendingWorldHandoff');
       if (!world || typeof world.token !== 'string') return;
+      // A picker, edited name or other modal opened during the read. Wait rather than replace it.
+      if (handoffBlocked()) { handoffWaiting = true; return; }
       if (world.error) { showError(world.error); window.seedToast?.(world.error, 'error'); return; }
       if ($('setup-dialog').open && !closeSetup()) return;
       zipChoice = { token: world.token, kind: 'world' };
@@ -1009,8 +1031,14 @@
       $('zip-import-name').value = String(world.name || 'My world').slice(0, 100);
       openImportDialog();
     } catch { /* an older bridge without the method */ }
-    finally { handoffChecking = false; }
+    finally {
+      handoffChecking = false;
+      if (handoffWaiting && !handoffBlocked()) void checkWorldHandoff();
+    }
   }
+  document.addEventListener('close', event => {
+    if (event.target.id !== 'zip-import-dialog' && handoffWaiting) void checkWorldHandoff();
+  }, true);
   window.addEventListener('focus', () => void checkWorldHandoff()); // One that arrived while something else was running.
   function closeZipImport() {
     if (zipImporting) return;
@@ -1093,36 +1121,70 @@
   });
   $('setup-import').addEventListener('click', () => { if (!$('setup-import').disabled) openImport(); });
 
-  // What the guide last said about missing versions, so that only this message goes away once they are there.
-  let setupVersionError = null;
-  $('setup-versions-retry').addEventListener('click', () => void loadSetupMetadata());
-  $('setup-version').addEventListener('change', () => clearVersionError());
-  window.addEventListener('online', () => { if ($('setup-dialog').open && !setupReleases.length) void loadSetupMetadata(); });
-  function clearVersionError() {
-    if (!setupVersionError || !$('setup-version').value) return;
-    if ($('setup-error').textContent.includes(setupVersionError)) $('setup-error').hidden = true;
-    $('setup-version').removeAttribute('aria-invalid'); setupVersionError = null;
+  // List failures belong to the field that needs the list. They are not global action failures and
+  // must never replace an error from a deliberate action, such as a draft that could not be saved.
+  let setupVersionError = '', setupJavaError = '', setupListMessage = '';
+  let setupJavaLoading = false, setupListProgress = null;
+  // These optional reads never hold the guide open. A delayed indicator belongs only
+  // to the step that needs it, even if the request outlives the dialog.
+  function setupProgressFor(method) {
+    if (method === setupListProgress?.method) return;
+    setupListProgress?.finish();
+    setupListProgress = method && window.seedLoading ? { method, finish: window.seedLoading.begin(busyLabels[method]) } : null;
   }
-  async function loadSetupMetadata() {
-    if (setupMetadataLoading) return;
-    setupMetadataLoading = true; renderSetup();
-    const results = await Promise.allSettled([trackedCall('listServerVersions'), trackedCall('discoverJava')]);
+  function renderSetupListError(step, server) {
+    setupProgressFor(server && step === 'runtime' && setupJavaLoading ? 'discoverJava' :
+      !server && step === 'server' && setupMode === 'create' && setupMetadataLoading ? 'listServerVersions' : null);
+    const box = $('setup-error');
+    if (!box.hidden && box.textContent !== setupListMessage) return;
+    setupListMessage = server ? setupJavaError : setupVersionError;
+    const relevant = server ? step === 'runtime' : step === 'server' && setupMode === 'create';
+    if (setupListMessage && box.textContent !== setupListMessage) box.textContent = setupListMessage;
+    box.hidden = !setupListMessage || !relevant;
+  }
+  $('setup-versions-retry').addEventListener('click', () => void loadSetupVersions());
+  $('setup-version').addEventListener('change', () => clearVersionError());
+  window.addEventListener('online', () => { if ($('setup-dialog').open && !setupServer() && !setupReleases.length) void loadSetupVersions(); });
+  function clearVersionError() {
+    if (!$('setup-version').value) return;
+    $('setup-version').removeAttribute('aria-invalid');
+    if (setupReleases.length) setupVersionError = '';
+    renderSetup();
+  }
+  async function loadSetupVersions() {
+    if (setupMetadataLoading || setupServer()) return;
+    setupMetadataLoading = true; renderVersions(); renderSetup();
     try {
-      if (results[0].status === 'fulfilled') {
-        const { latest, versions } = results[0].value ?? {};
-        if (!Array.isArray(versions) || versions.some(v => typeof v?.id !== 'string')) throw new Error('Couldn’t load Minecraft versions. Check your internet connection, then try again.');
-        setupReleases = versions; setupLatest = latest;
-      }
-      if (results[1].status === 'fulfilled') {
-        if (!Array.isArray(results[1].value)) throw new Error('Couldn’t check which Java is installed. Try again, or choose Java yourself under Advanced.');
-        setupJava = [...results[1].value].sort((x, y) => y.major - x.major);
-      }
-      setupMetadataLoaded = results.every(r => r.status === 'fulfilled');
-      const failures = results.filter(r => r.status === 'rejected');
-      if (results[0].status === 'rejected') setupVersionError = 'Couldn’t load Minecraft versions';
-      if (failures.length) showError(`Couldn’t load ${results[0].status === 'rejected' ? 'Minecraft versions (check your internet connection)' : 'the Java list'}: ${failures.map(r => errorMessage(r.reason)).join('; ')}.`);
-    } catch (error) { showError(errorMessage(error)); }
-    finally { setupMetadataLoading = false; renderVersions(); clearVersionError(); renderSetupJava(); renderSetup(); }
+      const { latest, versions } = await window.seedhost.call('listServerVersions') ?? {};
+      if (!Array.isArray(versions) || !versions.length || versions.some(v => !v?.id || typeof v.id !== 'string')) throw new Error('Missing version list');
+      setupReleases = versions; setupLatest = latest; setupVersionError = '';
+    } catch {
+      setupVersionError = 'Couldn’t load Minecraft versions. Check your internet connection, then try again.';
+    } finally {
+      setupMetadataLoading = false; renderVersions();
+      if ($('setup-version').value) $('setup-version').removeAttribute('aria-invalid');
+      renderSetup();
+    }
+  }
+  // Creation already selects the right Java. An optional scan for alternatives must not hold up
+  // choosing a version, advancing the guide, or opening an unrelated Rust server.
+  async function loadSetupJava() {
+    const server = setupServer(), generation = setupGeneration;
+    if (!server || server.game === 'rust') return;
+    const current = () => generation === setupGeneration && setupServer()?.id === server.id;
+    setupJavaLoading = true; renderSetup();
+    try {
+      const runtimes = await window.seedhost.call('discoverJava');
+      if (!current()) return;
+      if (!Array.isArray(runtimes)) throw new Error('Missing Java list');
+      setupJava = [...runtimes].sort((x, y) => y.major - x.major);
+      renderSetupJava();
+    } catch {
+      if (!current()) return;
+      setupJavaError = 'Couldn’t check installed Java. You can choose Java under Advanced.';
+    } finally {
+      if (generation === setupGeneration) { setupJavaLoading = false; renderSetup(); }
+    }
   }
   // Java is automatic when creating a world (found on this PC or installed from Mojang's official runtimes).
   // Only the Java & memory step lists runtimes, for imported servers or a deliberate change.
@@ -1137,7 +1199,7 @@
   $('setup-runtime-pick').addEventListener('click', () => runAction('pickJava', undefined, java => {
     if (!java) return;
     setupJava = [...setupJava.filter(item => item.executable !== java.executable), java];
-    renderSetupJava(); $('setup-runtime-java').value = java.executable;
+    setupJavaError = ''; renderSetupJava(); $('setup-runtime-java').value = java.executable;
   }));
   $('setup-runtime-form').addEventListener('submit', event => {
     event.preventDefault(); if (!$('setup-dialog').open || setupDraft?.step !== 'runtime' || $('setup-profile-save').disabled) return;
@@ -1166,10 +1228,11 @@
     const { seed: _seed, worldType: _worldType, difficulty: _difficulty, hardcore: _hardcore, ...draft } = setupPayload().draft;
     if (!$('setup-name').value.trim() || /[\0\r\n]/.test(draft.name)) return invalid('setup-name', 'Give your server a name.');
     if (!draft.gameVersion) {
-      if (!setupReleases.length) void loadSetupMetadata();
+      if (!setupReleases.length) void loadSetupVersions();
       const message = setupReleases.length ? 'Choose a Minecraft version.' : 'The Minecraft versions are still loading. Try again in a moment.';
       setupVersionError = message;
-      return invalid('setup-version', message);
+      $('setup-version').setAttribute('aria-invalid', 'true');
+      renderSetup(); $('setup-version').focus(); return;
     }
     if (!Number.isSafeInteger(draft.memoryMiB) || draft.memoryMiB < 512 || draft.memoryMiB > setupMemoryGuide().max) return invalid('setup-runtime-memory', 'Choose an amount of memory on the Memory step.');
     $('setup-error').hidden = true;
@@ -1191,7 +1254,7 @@
     if (current() && setupServer()) {
       fillMemory('setup-runtime-memory', profileMemoryMiB(setupServer()) ?? draft.memoryMiB);
       $('setup-runtime-feedback').textContent = 'Ready — Java and memory are already set up.';
-      await loadSetupMetadata();
+      void loadSetupJava();
       if (current() && await saveSetup('address', false, false, generation)) await clearCreatedDraft(generation, serverId);
     }
   });
@@ -1422,7 +1485,7 @@
       setupModpackSelected = null;
       fillMemory('setup-runtime-memory', profileMemoryMiB(setupServer()) ?? payload.memoryMiB);
       $('setup-runtime-feedback').textContent = 'Ready — Java, loader, mods, and memory are set up.';
-      await loadSetupMetadata();
+      void loadSetupJava();
       if (current() && await saveSetup('address', false, false, generation)) await clearCreatedDraft(generation, serverId);
     }
   });
@@ -1455,18 +1518,25 @@
   // ---------- Recovery: exact-evidence status for group worlds ----------
   // Read-only evidence only. Nothing here starts, publishes, or recovers automatically: the explicit
   // captured-world click and confirmation stay required, and main rechecks the context before the call.
-  let recoveryStatus = null, recoveryNotice = '', recoveryContext = '', recoveryRequest = 0;
+  let recoveryStatus = null, recoveryNotice = '', recoveryContext = '', recoveryRequest = 0, recoveryLoading = false;
+  function recoveryApplies() {
+    // A live host also has a valid admission. Don't mistake that for an interrupted session.
+    return state?.server?.group && isStopped() && !/^(?:startServer|stopServer|forceStopServer)/.test(state.busy ?? '');
+  }
   function syncRecoveryContext() {
-    // The cached evidence belongs to one selected world of one hosting group; switching either clears it so
-    // another world’s verdict is never shown for this selection.
-    const context = JSON.stringify([state?.server?.id ?? null, state?.server?.group?.fingerprint ?? null]);
-    if (context !== recoveryContext) { recoveryContext = context; ++recoveryRequest; recoveryStatus = null; recoveryNotice = ''; }
+    const server = state?.server;
+    const context = recoveryApplies() ? JSON.stringify([server.id, server.group.fingerprint, server.snapshotId,
+      server.ownership?.owner, server.ownership?.state, server.state, state.deviceId]) : '';
+    if (context !== recoveryContext) {
+      recoveryContext = context; ++recoveryRequest; recoveryLoading = false; recoveryStatus = null; recoveryNotice = '';
+    }
     return context;
   }
   async function refreshGroupRecovery() {
     const context = syncRecoveryContext();
-    if (!bridgeReady || !state?.server?.group) { recoveryStatus = null; recoveryNotice = ''; renderGroupRecovery(); return; }
+    if (!bridgeReady || !context) { recoveryStatus = null; recoveryNotice = ''; renderGroupRecovery(); return; }
     const request = ++recoveryRequest;
+    recoveryLoading = true;
     const current = () => request === recoveryRequest && context === recoveryContext;
     try {
       const result = await window.seedhost.call('groupRecoveryStatus');
@@ -1483,6 +1553,8 @@
     } catch (error) {
       if (!current()) return;
       recoveryStatus = null; recoveryNotice = (typeof errorMessage === 'function' ? errorMessage(error) : String(error?.message ?? error)).slice(0, 300);
+    } finally {
+      if (current()) recoveryLoading = false;
     }
     renderGroupRecovery();
   }
@@ -1493,8 +1565,8 @@
     try { return window.seedHosting?.hostedElsewhere?.(server.id) ?? null; } catch { return null; }
   }
   function renderGroupRecovery() {
-    const el = $('group-recovery-status'), server = state?.server;
-    if (!server?.group) { el.hidden = true; el.textContent = ''; el.dataset.state = 'off'; $('group-recovery-actions').hidden = true; return; }
+    const el = $('group-recovery-status');
+    if (!recoveryApplies()) { el.hidden = true; el.textContent = ''; el.dataset.state = 'off'; $('group-recovery-actions').hidden = true; return; }
     // While someone else hosts, the relay refusing this PC's recovery read is the expected answer, not an error.
     if (hostedElsewhereBy()) { el.hidden = true; el.textContent = ''; el.dataset.state = 'hosted-elsewhere'; $('group-recovery-actions').hidden = true; return; }
     const admission = recoveryStatus?.admission ?? null, observation = recoveryStatus?.remote?.observation ?? null;
@@ -1519,6 +1591,7 @@
   // ---------- Public address: one button on My server ----------
   // Each address belongs to the captured local server. Shared hosting has its own gateway controls.
   let publicStatus = null, publicTimer = null;
+  let publicReading = 0, publicCopyAttempt = 0, addressRefreshQueued = false;
   let publicSelection = '', publicPort = null, publicGeneration = 0, publicRequest = 0, publicBusy = false;
   const PUBLIC_WORKING = ['downloading', 'approve', 'starting', 'creating', 'pending'];
   // playit switches a new agent off when the playit.gg account has more agents than its plan allows (the core reads
@@ -1533,14 +1606,17 @@
     const port = state?.server?.playerPort ?? null;
     if (id !== publicSelection || port !== publicPort) {
       publicSelection = id; publicPort = port; ++publicGeneration; ++publicRequest; publicStatus = null; publicBusy = false;
+      publicReading = 0; ++publicCopyAttempt; $('public-copy').textContent = 'Copy';
       $('public-value').textContent = ''; $('public-live').hidden = true;
     }
     return id;
   }
   async function refreshPublicAddress() {
     const id = syncPublicContext();
-    if (!id || publicBusy) return;
+    // Let a slow read finish even when state polling is faster than the provider.
+    if (!id || publicBusy || publicReading) return;
     const generation = publicGeneration, request = ++publicRequest;
+    publicReading = request;
     try {
       const result = await window.seedhost.call('publicAddressStatus', { id });
       if (syncPublicContext() !== id || generation !== publicGeneration || request !== publicRequest) return;
@@ -1548,6 +1624,8 @@
     } catch (error) {
       if (syncPublicContext() !== id || generation !== publicGeneration || request !== publicRequest) return;
       publicStatus = { state: 'error', address: null, detail: String(error?.message ?? error), approveUrl: null };
+    } finally {
+      if (publicReading === request) publicReading = 0;
     }
     renderPublicCard();
   }
@@ -1619,7 +1697,7 @@
       : groupShared ? sharedDetail()
       : remoteJoin ? `Join at ${remoteJoin} — the address the current host published through the group. It changes when hosting moves to another PC.`
       : own ? ownDetail()
-      : st === 'approve' ? 'Sign in to playit.gg in the window that opened (or make a free account), then press Approve. You only do this once on this PC; every new world gets its address automatically after that.'
+      : st === 'approve' ? 'Sign in to playit.gg in the window that opened (or make a free account), then press Approve. Each new world needs its own approval.'
       : working ? 'This takes about a minute. You don’t need to do anything.'
       : st === 'error' && status?.repairAction === 'approve-new-agent' ? 'playit no longer has this PC’s agent (it was deleted on playit.gg), so this server’s old address is gone too. Press Approve a new playit agent: a playit window opens, and once you approve, this server gets a new address.'
       : overLimit ? agentLimitHelp()
@@ -1636,7 +1714,11 @@
       li.classList.toggle('is-done', order.indexOf(li.dataset.step) < order.indexOf(now));
     }
     $('public-live').hidden = !shownAddress;
-    $('public-value').textContent = shownAddress ?? '';
+    if ($('public-value').textContent !== (shownAddress ?? '')) {
+      ++publicCopyAttempt;
+      $('public-copy').textContent = 'Copy';
+      $('public-value').textContent = shownAddress ?? '';
+    }
     // Second line: playit's number address works even while a brand-new name is still spreading through DNS.
     const showNumeric = Boolean(numeric && status?.nameReady !== true);
     $('public-reserved').hidden = !showNumeric;
@@ -1668,7 +1750,7 @@
     const id = syncPublicContext();
     if (!id || publicBusy || isBusy()) return;
     const generation = publicGeneration, request = ++publicRequest;
-    publicBusy = true; renderPublicCard();
+    publicReading = 0; publicBusy = true; renderPublicCard();
     const finishLoading = window.seedLoading?.begin(busyLabels[method] || 'Opening public-address approval…');
     try {
       const result = await window.seedhost.call(method, { id });
@@ -1700,9 +1782,18 @@
   $('public-copy').addEventListener('click', async () => {
     if ($('public-copy').disabled) return;
     const value = $('public-value').textContent; if (!value) return;
-    // The shown value is this server's own playit address (or the live remote holder's verified one); the card
-    // never renders a stale, broken or other world's address, so what is shown is what is copied.
-    try { await navigator.clipboard.writeText(value); $('public-copy').textContent = 'Copied ✓'; window.seedToast?.('Copied the address', 'success'); setTimeout(() => { $('public-copy').textContent = 'Copy'; }, 2000); } catch { /* text is selectable */ }
+    const attempt = ++publicCopyAttempt;
+    try {
+      await navigator.clipboard.writeText(value);
+      if (attempt !== publicCopyAttempt) return;
+      $('public-copy').textContent = 'Copied ✓';
+      window.seedToast?.('Copied the address', 'success');
+      setTimeout(() => { if (attempt === publicCopyAttempt) $('public-copy').textContent = 'Copy'; }, 2000);
+    } catch {
+      if (attempt !== publicCopyAttempt) return;
+      $('public-copy').textContent = 'Copy';
+      window.seedToast?.('Couldn’t copy the address. Select and copy it manually.', 'error');
+    }
   });
 
   async function refreshAlwaysOn() {
@@ -1776,11 +1867,12 @@
       if (token !== snapshotRequest || context !== snapshotContext) return;
       if (!Array.isArray(result) || result.some(item => typeof item.id !== 'string' || typeof item.current !== 'boolean' || !Number.isSafeInteger(item.fileCount) || !Number.isSafeInteger(item.bytes))) throw new Error('Invalid snapshot history.');
       snapshots = result;
+      const newest = result.reduce((best, row) => !best || (row.savedAt ?? 0) > (best.savedAt ?? 0) ? row : best, null);
       reconcileKeyed($('snapshot-list'), result.map((snapshot, idx) => {
-        const dated = snapshot.current ? 'Latest backup' : `Backup ${result.length - idx}`, title = snapshot.note || dated;
+        const dated = snapshot === newest ? 'Latest backup' : snapshot.current ? 'Current revision' : `Backup ${result.length - idx}`, title = snapshot.note || dated;
         return {
           key: snapshot.id,
-          sig: JSON.stringify([snapshot.id, title, dated, snapshot.current, snapshot.bytes, snapshot.fileCount, Boolean(snapshot.pinned), Boolean(snapshot.manual), Boolean(snapshot.live), snapshot.savedAt ?? null, snapshot.deleteBlock ?? null]),
+          sig: JSON.stringify([snapshot.id, title, dated, snapshot.current, snapshot.canRestoreCurrent, snapshot.bytes, snapshot.fileCount, Boolean(snapshot.pinned), Boolean(snapshot.manual), Boolean(snapshot.live), snapshot.savedAt ?? null, snapshot.deleteBlock ?? null]),
           build: () => {
             const item = element('li', 'snapshot-item' + (snapshot.pinned ? ' is-pinned' : ''));
             const content = element('div');
@@ -1788,7 +1880,7 @@
             const name = element('button', 'snapshot-title', title); name.type = 'button'; name.dataset.renameSnapshot = snapshot.id; name.dataset.name = snapshot.note || ''; name.dataset.placeholder = dated;
             name.dataset.hint = 'Click to rename'; name.setAttribute('aria-label', `Rename ${title}`);
             titleRow.append(name);
-            if (snapshot.note && snapshot.current) titleRow.append(element('span', 'badge snapshot-badge', 'Latest'));
+            if (snapshot.note && snapshot === newest) titleRow.append(element('span', 'badge snapshot-badge', 'Latest'));
             if (snapshot.pinned) titleRow.append(element('span', 'badge is-running snapshot-badge', 'Pinned'));
             if (snapshot.live) titleRow.append(element('span', 'badge snapshot-badge', 'While running'));
             if (snapshot.manual) titleRow.append(element('span', 'badge snapshot-badge', 'Manual'));
@@ -1798,8 +1890,10 @@
             const actions = element('div', 'snapshot-actions');
             const pinBtn = element('button', 'button button-small' + (snapshot.pinned ? ' is-pinned' : ''), snapshot.pinned ? 'Unpin' : 'Pin');
             pinBtn.type = 'button'; pinBtn.dataset.pinSnapshot = snapshot.id; pinBtn.dataset.pinned = String(Boolean(snapshot.pinned));
-            const button = element('button', 'button button-small', snapshot.current ? 'Current' : 'Restore…');
-            button.type = 'button'; button.dataset.snapshot = snapshot.id; button.dataset.current = String(snapshot.current); button.setAttribute('aria-label', snapshot.current ? 'Current backup' : `Restore backup ${snapshot.id}`);
+            // A failed wipe may leave the pre-wipe revision marked current even though files changed.
+            const current = snapshot.current && snapshot.canRestoreCurrent !== true;
+            const button = element('button', 'button button-small', current ? 'Current' : 'Restore…');
+            button.type = 'button'; button.dataset.snapshot = snapshot.id; button.dataset.current = String(current); button.setAttribute('aria-label', current ? 'Current backup' : `Restore backup ${snapshot.id}`);
             const deleteBtn = element('button', 'button button-small button-quiet snapshot-delete', 'Delete');
             deleteBtn.type = 'button'; deleteBtn.dataset.deleteSnapshot = snapshot.id; deleteBtn.setAttribute('aria-label', `Delete ${title.toLowerCase()}`);
             const block = DELETE_BLOCK_HINTS[snapshot.deleteBlock] ? snapshot.deleteBlock : null;
@@ -2305,22 +2399,43 @@
 
   // Installed-mod details (icon, summary, newer compatible version) come from a read-only Modrinth lookup.
   // It runs only while the Mods page is on screen, once per installed set; polls never refetch it.
-  let modDetails = new Map(), modDetailsKey = null, modDetailsState = 'idle', modDetailsError = null, modDetailsToken = 0;
+  let modDetails = new Map(), modDetailsKey = null, modDetailsRevision = null, modDetailsState = 'idle', modDetailsError = null, modDetailsToken = 0;
+  let modDetailFiles = new Map();
+  const modBinding = () => modDetailsRevision ? { revision: modDetailsRevision } : undefined;
   const modsVisible = () => $('mods-details').getClientRects().length > 0;
   function loadModDetails() {
     const server = state?.server, mods = server?.mods;
-    if (!bridgeReady || !server || server.modsError || !mods || !modsVisible()) return;
-    const key = JSON.stringify([server.id, server.modTarget?.loader ?? null, server.modTarget?.gameVersion ?? null,
-      ['server', 'client'].map(kind => (mods[kind] || []).map(mod => [mod.name, mod.size, mod.source?.versionId ?? null]))]);
+    if (!bridgeReady || !server || server.modsError || !mods) {
+      if (modDetailsKey !== null || modDetails.size) {
+        modDetailsToken++; modDetails.clear(); modDetailFiles.clear();
+        modDetailsKey = modDetailsRevision = modDetailsError = null; modDetailsState = 'idle';
+      }
+      return;
+    }
+    const scope = [server.id, server.modTarget?.loader ?? mods.loader, server.modTarget?.gameVersion ?? mods.gameVersion];
+    const entries = ['server', 'client'].flatMap(kind => (mods[kind] || []).map(mod =>
+      [`${kind}/${mod.name}`, mod.size, mod.fileRevision, mod.source?.projectId, mod.source?.versionId, mod.source?.sha512]));
+    const key = JSON.stringify([scope, entries]);
     if (key === modDetailsKey) return;
-    modDetailsKey = key;
+    // Reuse only display facts for unchanged siblings in this world and compatibility
+    // target. Every offer belongs to the entire old set, not merely its own file.
+    const files = new Map(entries.map(row => [row[0], JSON.stringify([scope, row])]));
+    for (const [id, detail] of modDetails) {
+      if (!files.has(id) || files.get(id) !== modDetailFiles.get(id)) modDetails.delete(id);
+      else if (detail.update) modDetails.set(id, { ...detail, update: null });
+    }
+    modDetailFiles = files;
+    modDetailsRevision = modDetailsError = modDetailsKey = null;
     const token = ++modDetailsToken;
+    if (!modsVisible()) { modDetailsState = 'idle'; return; }
+    modDetailsKey = key;
     if (!mods.server.length && !mods.client.length) { modDetails = new Map(); modDetailsState = 'ready'; modDetailsError = null; return; }
     modDetailsState = 'loading';
     Promise.resolve(window.seedhost.call('describeInstalledMods')).then((result) => {
       if (token !== modDetailsToken) return;
       const valid = result && Array.isArray(result.mods) && result.serverId === state?.server?.id;
-      modDetails = new Map(valid ? result.mods.map(mod => [`${mod.kind}/${mod.name}`, mod]) : []);
+      modDetails = new Map(valid ? result.mods.map(mod => [`${mod.kind}/${mod.name}`, mod]).filter(([id]) => files.has(id)) : []);
+      modDetailsRevision = valid ? result.revision ?? null : null;
       modDetailsState = 'ready'; modDetailsError = valid ? result.error || null : null;
       renderedMods = null; renderMods();
     }, (error) => {
@@ -2498,7 +2613,14 @@
         }), () => element('li', 'field-help mod-empty', emptyText));
       }
     }
-    for (const button of document.querySelectorAll('.mod-list button')) button.disabled = !editable;
+    for (const button of document.querySelectorAll('.mod-list button')) {
+      button.disabled = !editable;
+      if (button.classList.contains('mod-remove')) {
+        // Keep keyboard focus on an unchanged card while its inventory is rechecked.
+        if (modDetailsState === 'loading') button.setAttribute('aria-disabled', 'true');
+        else button.removeAttribute('aria-disabled');
+      }
+    }
     const blocker = groupEditBlocker();
     $('group-edit-hint').hidden = !server?.group;
     $('group-edit-hint').textContent = blocker ?? groupHeldNote() ?? (server?.group ? 'Shared with your hosting group.' : '');
@@ -2867,24 +2989,34 @@
       membersCanResetWorld: Boolean(verifiedMember && friends.membersCanResetWorld === true),
       closed: Boolean(groupClosed && !(friendsLoading && !friends) && state?.server?.group) });
   }
-  function openFriendsDestination(destination) {
+  function openFriendsDestination(destination, requestId) {
     window.seedDashboard.selectPage('friends', true);
-    const button = destination === 'hosting'
-      ? $('hosting-request-list')?.querySelector('[data-account-accept]:not(:disabled)')
-      : $('friend-request-list')?.querySelector('[data-friend-accept]:not(:disabled)');
+    const hosting = destination === 'hosting';
+    const buttons = document.querySelectorAll(hosting
+      ? '#hosting-request-list [data-account-accept]:not(:disabled)'
+      : '#friend-request-list [data-friend-accept]:not(:disabled)');
+    const key = hosting ? 'accountAccept' : 'friendAccept';
+    const button = requestId ? [...buttons].find(row => row.dataset[key] === requestId) : buttons[0];
+    // A withdrawn invite (or one still loading) is not consent to focus the next person's Accept.
+    if (requestId && !button) { $('friends-tab')?.focus(); return; }
     const target = button || (!$('friends-inbox')?.hidden ? $('friends-inbox') : $('hosting-groups-card'));
     target?.scrollIntoView?.({ block: 'center' });
     if (button) button.focus();
   }
+  let notificationVisit = 0;
+  window.addEventListener('seedhost-page-changed', () => { notificationVisit++; });
   window.addEventListener('seedhost-notification-open', async event => {
+    const visit = ++notificationVisit;
     if (event.detail?.destination === 'group') { void openKeepOnlineGroup(event.detail.fingerprint ?? null, event.detail.serverId ?? null); return; }
     if (event.detail?.destination === 'home') { window.seedDashboard.selectPage('home', true); return; }
     if (event.detail?.destination !== 'server') {
-      openFriendsDestination(event.detail?.destination === 'hosting' ? 'hosting' : 'friends');
+      openFriendsDestination(event.detail?.destination === 'hosting' ? 'hosting' : 'friends', event.detail?.requestId);
       return;
     }
     const id = event.detail.serverId;
-    if (!state?.servers?.some(s => s.id === id) || !await runAction('selectServer', { id })) return;
+    if (!state?.servers?.some(s => s.id === id)) return;
+    if (state.server?.id !== id && !await runAction('selectServer', { id })) return;
+    if (visit !== notificationVisit || state?.server?.id !== id) return;
     window.seedDashboard.selectPage('operate', true);
   });
   window.addEventListener('seedhost-group-action', async event => {
@@ -3169,7 +3301,8 @@
     return null;
   }
   // ---- Keep in SeedHost Cloud (Premium Cloud Sync; docs/cloud-groups.md). Owner only; one click, no other setup. ----
-  let cloudGroup = null, cloudGroupFor = null, cloudGroupBusy = false, cloudGroupError = '', cloudGroupAt = 0, cloudGroupInFlight = null;
+  const cloudMoves = new Set();
+  let cloudGroup = null, cloudGroupFor = null, cloudGroupError = '', cloudGroupAt = 0, cloudGroupInFlight = null;
   const cloudGb = bytes => `${(Math.max(0, Number(bytes) || 0) / 1024 ** 3).toFixed(bytes < 1024 ** 3 ? 2 : 1)} GB`;
   async function refreshCloudGroup(force = false) {
     const fingerprint = state?.server?.group?.fingerprint ?? null;
@@ -3189,13 +3322,14 @@
     const fingerprint = state?.server?.group?.fingerprint ?? null;
     // Only the owner can move the group; members never see the switch. Rust/Bedrock keep their own addresses.
     // A PC that already keeps the group online does this job: the card would only be an ad. Turning that off brings it back.
+    const cloudGroupBusy = cloudMoves.has(fingerprint);
     const pcKeepsIt = Boolean(k && k.mode !== 'off' && (k.keptByThisPc || k.keptBy)) && !cloudGroupBusy && !['serving', 'moving'].includes(cloudGroup?.group?.state);
-    const show = Boolean(fingerprint && k?.youOwn && k.fingerprint === fingerprint && state?.server?.game !== 'rust' && cloudGroup && !cloudGroup.unavailable && !pcKeepsIt);
+    const show = Boolean(fingerprint && cloudGroupFor === fingerprint && k?.youOwn && k.fingerprint === fingerprint && state?.server?.game !== 'rust' && cloudGroup && !cloudGroup.unavailable && !pcKeepsIt);
     if (card.hidden !== !show) card.hidden = !show;
     if (!show) return;
     const g = cloudGroup.group, serving = g?.state === 'serving', moving = cloudGroupBusy || g?.state === 'moving';
     const button = $('cloud-group-on');
-    button.hidden = serving;
+    button.hidden = serving || Boolean(g?.state === 'moving' && g.problem);
     button.disabled = moving || isBusy();
     setText(button, !cloudGroup.signedIn ? 'Sign in to Premium' : !cloudGroup.entitled ? 'Get Cloud Sync' : moving ? 'Turning on…' : 'Turn on');
     let status;
@@ -3206,9 +3340,9 @@
       status = 'Cloud Sync ended. Friends can still play, but new progress stays on whoever hosted last. Move the group back to your PC.';
     } else if (serving) {
       status = g.problem || `On. The world rests in SeedHost Cloud between hosts${g.pendingUpload ? ' (saving the latest copy…)' : ''}. Cloud Sync: ${cloudGb(cloudGroup.usedBytes)} of ${cloudGb(cloudGroup.quotaBytes)} used.`;
-    } else if (moving) status = 'Moving the group to SeedHost Cloud. Keep SeedHost open; this can take a few minutes for big worlds.';
+    } else if (moving) status = g?.problem || 'Moving the group to SeedHost Cloud. Keep SeedHost open; this can take a few minutes for big worlds.';
     else if (cloudGroupError) status = cloudGroupError;
-    else if (g?.state === 'failed') status = `${g.error || 'SeedHost Cloud could not take over the group.'} Your world is still on your PC.`;
+    else if (g?.state === 'failed') status = cloudMoveMessage(g.error || 'SeedHost Cloud could not confirm the move.');
     else if (!cloudGroup.signedIn) status = 'Included with Cloud Sync in SeedHost Premium.';
     else if (!cloudGroup.entitled) status = 'Add Cloud Sync (from $2.50/mo) to keep this group online without any PC.';
     else status = 'Off. Your world rests on a member’s PC between hosts.';
@@ -3217,19 +3351,26 @@
     $('cloud-group-address-row').hidden = !serving;
     if (serving) setText($('cloud-group-address'), g.address);
   }
+  function cloudMoveMessage(reason) {
+    // Losing the response after approval says nothing about which computer holds the world.
+    if (/Nothing was moved\./i.test(reason)) return `${reason} Your world is still on your PC.`;
+    return /check the group status|contact support/i.test(reason) ? reason : `${reason} Check the group status before trying again.`;
+  }
   $('cloud-group-on')?.addEventListener('click', async () => {
     if (!cloudGroup || $('cloud-group-on').disabled) return;
     if (!cloudGroup.signedIn || !cloudGroup.entitled) { $('premium-tab')?.click(); return; }
     const fingerprint = state?.server?.group?.fingerprint, name = String(state?.server?.name ?? 'world').slice(0, 100);
-    if (!fingerprint) return;
-    cloudGroupBusy = true; cloudGroupError = ''; renderCloudGroup();
+    if (!fingerprint || fingerprint !== cloudGroupFor || cloudMoves.has(fingerprint)) return;
+    cloudMoves.add(fingerprint); cloudGroupError = ''; renderCloudGroup();
     try {
       await window.seedhost.call('cloudKeepGroup', { fingerprint, name });
-      window.seedToast?.('This group now stays online in SeedHost Cloud', 'success');
+      window.seedToast?.(`${name} now stays online in SeedHost Cloud`, 'success');
     } catch (error) {
-      cloudGroupError = `${cleanError(error)} Your world is still on your PC.`;
+      const message = cloudMoveMessage(cleanError(error));
+      if (state?.server?.group?.fingerprint === fingerprint && cloudGroupFor === fingerprint) cloudGroupError = message;
+      else window.seedToast?.(message.startsWith(`${name} `) || message.startsWith(`${name}:`) ? message : `${name}: ${message}`, 'error');
     } finally {
-      cloudGroupBusy = false;
+      cloudMoves.delete(fingerprint);
       await refreshCloudGroup(true);
       void refreshKeepOnline(true);
     }
@@ -3692,8 +3833,12 @@
   function renderPeerList() {
     const peers = state?.peers || [];
     const offer = pendingOffer();
-    if (!offer) pendingWithdraw = null;
     const relayFp = state?.relay?.fingerprint ?? null;
+    const direct = offer && offer.target !== relayFp;
+    const owner = state?.server?.ownership;
+    // Match the ledger's withdrawal rule. A missing phase (an older client) is not evidence of non-delivery.
+    const canWithdraw = direct && offer.id && owner.checkoutPhase === 'streaming' && owner.checkoutCompletions === 0;
+    if (!canWithdraw || pendingWithdraw !== offer.id) pendingWithdraw = null;
     const signature = JSON.stringify([peers, relayFp]);
     $('peers-empty').hidden = peers.length > 0;
     $('peer-count').textContent = peers.length ? `${peers.length} saved` : 'None added';
@@ -3743,22 +3888,33 @@
     const idleStopped = bridgeReady && !isBusy() && isStopped();
     for (const button of $('peer-list').querySelectorAll('button')) {
       const retry = Boolean(offer) && button.dataset.method === 'handoff' && button.dataset.fingerprint === offer.target;
-      if (button.dataset.method === 'handoff') button.textContent = retry ? 'Retry handoff' : 'Hand off';
+      if (button.dataset.method === 'handoff') {
+        const text = retry ? 'Retry handoff' : 'Hand off';
+        if (button.textContent !== text) {
+          const peerName = button.closest('.peer-item').querySelector('.peer-name').textContent;
+          button.textContent = text;
+          button.setAttribute('aria-label', `${retry ? 'Retry handoff' : 'Hand off hosting'} to ${peerName}`);
+        }
+      }
       if (button.dataset.method === 'withdraw') {
-        // Only a DIRECT offer that this PC sent can be released here; a relay hand-off uses its own recovery.
-        const releasable = Boolean(offer) && offer.target !== state?.relay?.fingerprint && button.dataset.fingerprint === offer.target;
+        const releasable = canWithdraw && button.dataset.fingerprint === offer.target;
         button.hidden = !releasable;
-        button.textContent = pendingWithdraw === offer?.target ? 'Confirm: take the world back' : 'Take the world back';
-        button.disabled = !idleStopped;
+        button.disabled = !releasable || !idleStopped;
+        const text = releasable && pendingWithdraw ? 'Confirm: take the world back' : 'Take the world back';
+        if (button.textContent !== text) {
+          button.textContent = text;
+          button.setAttribute('aria-label', `${text} from ${button.closest('.peer-item').querySelector('.peer-name').textContent}`);
+        }
         continue;
       }
       button.disabled = retry ? !idleStopped : !canSnapshot() || !state.server?.snapshotId;
     }
-    const withdrawing = Boolean(offer) && pendingWithdraw === offer.target;
-    $('peer-offer-note').hidden = !withdrawing;
-    $('peer-offer-note').textContent = withdrawing
-      ? 'That PC has not answered this hand-off. Taking the world back releases this PC’s pending offer; nothing is granted to the other PC. You will still use Confirm stopped & recover before hosting here again, and anything it may have received is not verified.'
-      : '';
+    const note = $('peer-offer-note');
+    const text = pendingWithdraw
+      ? 'Taking the world back releases this PC’s pending offer. Check that the other PC isn’t hosting, then use Confirm stopped & recover.'
+      : direct && !canWithdraw ? 'The receiver may already have the world. Reopen SeedHost on the receiving side, then retry this handoff.' : '';
+    if (note.textContent !== text) note.textContent = text;
+    note.hidden = !text;
   }
 
   /** `onResult` gets the answer at once, for work that is finished whether or not the world can be read again. */
@@ -3791,11 +3947,13 @@
     };
     const responding = method === 'respondIncomingHandoff' && payload?.id === state?.incomingHandoff?.id;
     if (!bridgeReady || pendingMethod || (state?.busy && !responding)) return false;
+    const actionServerId = state?.server?.id;
     if (['startServer', 'startGroup', 'createSnapshot'].includes(method) && typeof window.seedDashboard?.flushProperties === 'function') {
-      if (await window.seedDashboard.flushProperties() === false) { showError('Your last settings change could not be saved. Check Settings, then try again.'); return false; }
+      const saved = await window.seedDashboard.flushProperties();
+      if (actionServerId !== state?.server?.id) { showError('The selected world changed. Check the world and try again.'); return false; }
+      if (saved === false) { showError('Check the selected world and its unsaved settings, then try again.'); return false; }
       if (!bridgeReady || pendingMethod || state?.busy) return false;
     }
-    const actionServerId = state?.server?.id;
     const notifyFailure = window.seedNotifications?.captureFailure();
     const modsBefore = ['installMod', 'addMods', 'setServerExtra'].includes(method) ? modSides() : null;
     pendingMethod = method;
@@ -4020,19 +4178,25 @@
       if (update) {
         if (update.disabled) return;
         // Success or not, the mod list is read again so the banner always matches what is installed.
-        return runAction('updateMod', { kind: update.dataset.kind, name: update.dataset.mod }, (result) => {
+        return runAction('updateMod', { kind: update.dataset.kind, name: update.dataset.mod, ...modBinding() }, (result) => {
           modDetailsKey = null; renderMods();
           window.seedToast?.(result?.updated ? `${result.title} updated to ${result.to}` : `${result?.title || 'This mod'} is already up to date`, 'success');
         }, () => { modDetailsKey = null; renderMods(); });
       }
       const button = event.target.closest('button[data-name]');
       if (!button || button.disabled) return;
-      return runAction('removeMod', { kind: button.dataset.kind, name: button.dataset.name });
+      if (modDetailsState === 'loading') {
+        window.seedToast?.('Checking installed files. Try Remove again in a moment.', 'info');
+        return;
+      }
+      // Refused because the list moved on: read it again, or every retry would send the same outdated list.
+      return runAction('removeMod', { kind: button.dataset.kind, name: button.dataset.name, ...modBinding() },
+        undefined, () => { modDetailsKey = null; renderMods(); });
     });
   }
   $('update-all-mods').addEventListener('click', () => {
     if ($('update-all-mods').disabled) return;
-    return runAction('updateAllMods', undefined, (result) => {
+    return runAction('updateAllMods', modBinding(), (result) => {
       modDetailsKey = null; renderMods();
       const updated = Array.isArray(result?.updated) ? result.updated : [], failed = Array.isArray(result?.failed) ? result.failed : [];
       if (updated.length) window.seedToast?.(`Updated ${updated.length} mod${updated.length === 1 ? '' : 's'}`, 'success');
@@ -4085,6 +4249,7 @@
     });
   });
   const commandHistory = [];
+  let commandWorld, commandGeneration = 0;
   let commandHistoryIndex = -1;
   let commandHistoryDraft = '';
   $('server-command').addEventListener('input', () => {
@@ -4094,7 +4259,7 @@
   });
   $('server-command').addEventListener('keydown', (event) => {
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-    if (!commandHistory.length) return;
+    if (!commandHistory.length || (event.key === 'ArrowDown' && commandHistoryIndex === -1)) return;
     const input = $('server-command');
     if (input.disabled) return;
     event.preventDefault();
@@ -4116,6 +4281,15 @@
   });
   function renderConsoleControls(blocked = !bridgeReady || isBusy()) {
     const server = state?.server;
+    if (commandWorld !== server?.id) {
+      commandWorld = server?.id;
+      commandGeneration++;
+      commandHistory.length = 0;
+      commandHistoryIndex = -1;
+      commandHistoryDraft = '';
+      $('server-command').value = '';
+      $('server-command').removeAttribute('aria-invalid');
+    }
     const rc = server ? window.seedDashboard?.remoteConsoleState?.(server.id) : null;
     const localRunning = server?.state === 'running';
     const remoteHosting = Boolean(!localRunning && server?.group && rc && rc.hosting && !rc.holderIsThisPc);
@@ -4135,13 +4309,16 @@
     event.preventDefault();
     if ($('send-command').disabled) return;
     const command = $('server-command').value;
-    if (!command.trim() || /[\0\r\n]/.test(command) || command.length > 4096) return invalid('server-command', 'Enter one command line (up to 4096 characters), without NUL characters or line breaks.');
+    if (!command.trim() || /[\0\r\n]/.test(command)) return invalid('server-command', 'Enter a single command, without line breaks.');
+    if (new TextEncoder().encode(command).length > 1024) return invalid('server-command', 'Shorten the command to 1024 bytes. Some characters use more than one byte.');
     const server = state?.server;
     const rc = server ? window.seedDashboard?.remoteConsoleState?.(server.id) : null;
     const isRemote = Boolean(server && server.state !== 'running' && rc && rc.hosting && !rc.holderIsThisPc && rc.supported !== false);
     const method = isRemote ? 'groupConsoleCommand' : 'sendCommand';
-    const payload = isRemote ? { id: server.id, command } : { command };
-    return runAction(method, payload, () => {
+    if (!server || server.id !== commandWorld) return;
+    const generation = commandGeneration;
+    return runAction(method, { id: server.id, command }, () => {
+      if (generation !== commandGeneration || commandWorld !== server.id) return;
       const trimmed = command.trim();
       if (commandHistory.at(-1) !== trimmed) {
         commandHistory.push(trimmed);
@@ -4478,7 +4655,8 @@
       const scan = await window.seedhost.call('scanStorage', { scope: 'app' });
       const categories = (scan?.categories || []).filter(entry => cacheCategories.includes(entry.id) && entry.bytes > 0).map(entry => entry.id);
       if (!categories.length) { window.seedToast?.('Cache is already clear', 'info'); return; }
-      const result = await window.seedhost.call('freeUpSpace', { scope: 'app', categories });
+      const result = await window.seedhost.call('freeUpSpace', { scope: 'app', categories, ...(scan?.review ? { review:scan.review } : {}) });
+      if (result?.changed) { window.seedToast?.('Files changed. Review space again.', 'info'); return; }
       const freed = Number(result?.freedBytes) || 0;
       const label = freed >= 1073741824 ? `${(freed / 1073741824).toFixed(1)} GB` : freed >= 1048576 ? `${(freed / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(freed / 1024))} KB`;
       window.seedToast?.(freed ? `Cleared ${label} of cache` : 'Nothing cleared — files may be in use', freed ? 'success' : 'info');
@@ -4544,7 +4722,9 @@
     if (!peer) return;
     if (button.dataset.method === 'withdraw') {
       // Two-step, in-app: the first click explains the consequence, the second executes it.
-      if (pendingWithdraw !== peer.fingerprint) { pendingWithdraw = peer.fingerprint; renderPeerList(); return; }
+      const offer = pendingOffer();
+      if (button.hidden || !offer?.id || offer.target !== peer.fingerprint) return;
+      if (pendingWithdraw !== offer.id) { pendingWithdraw = offer.id; renderPeerList(); return; }
       pendingWithdraw = null;
       return runAction('withdrawDirectHandoff', { confirmed: true });
     }
@@ -4599,9 +4779,8 @@
         bridgeReady = true;
         const activeJoin = state.servers?.find((s) => s.id === state.server?.id)?.publicJoinAddress;
         if (!publicStatus || (activeJoin?.reachability === 'verified' && !publicStatus.joinAddress)) void refreshPublicAddress();
-        // The evidence cache is keyed to the selected world and group; a key change clears it before this check.
-        syncRecoveryContext();
-        if (!recoveryStatus) void refreshGroupRecovery();
+        // Don't supersede a slow relay read with every state poll, or its verdict can never arrive.
+        if (syncRecoveryContext() && !recoveryStatus && !recoveryLoading) void refreshGroupRecovery();
         if (errorKind === 'state') { $('error-banner').hidden = true; errorKind = null; }
         render();
         if (state.relay && Date.now() - friendCheckedAt > 10000 && !isBusy()) void refreshFriends();
@@ -4649,16 +4828,30 @@
       // The main process found an important event itself (someone started or stopped hosting a group world).
       if (msg.type === 'notify' && msg.event && typeof msg.event === 'object') { window.seedNotifications?.post?.(msg.event); return; }
       if (msg.type === 'notify-sound') { window.seedSounds?.notify?.(); return; }
-      if (msg.type === 'open-notification') { window.dispatchEvent(new CustomEvent('seedhost-notification-open', { detail: { destination: msg.destination, serverId: msg.serverId, fingerprint: msg.fingerprint } })); return; }
+      if (msg.type === 'open-notification') { window.dispatchEvent(new CustomEvent('seedhost-notification-open', { detail: { destination: msg.destination, serverId: msg.serverId, fingerprint: msg.fingerprint, requestId: msg.requestId } })); return; }
       if (msg.type === 'open-keep-online') { void openKeepOnlineGroup(msg.fingerprint ?? null, msg.serverId ?? null); return; }
       if (msg.type === 'playit-agent-status' && typeof msg.state === 'string') {
+        if (msg.serverId && msg.serverId !== state?.server?.id) return;
         playitAgent = { approved: Boolean(msg.approved), state: msg.state, detail: typeof msg.detail === 'string' ? msg.detail : '', approveUrl: typeof msg.approveUrl === 'string' ? msg.approveUrl : null };
         if ($('setup-dialog').open && setupDraft?.step === 'address') renderSetup();
         return;
       }
       if (msg.type === 'public-status' && typeof msg.serverId === 'string' && msg.status) {
-        if (syncPublicContext() === msg.serverId) { publicStatus = msg.status; renderPublicCard(); }
+        if (syncPublicContext() === msg.serverId) {
+          // A pushed update supersedes an older poll, but not the outcome of an explicit action.
+          if (publicReading) { ++publicRequest; publicReading = 0; }
+          const previous = publicStatus;
+          publicStatus = msg.status;
+          renderPublicCard();
+          // Home and the header use the library's verified address record. Re-read it after a
+          // change, not every progress event, including when a state poll was already in flight.
+          if (!addressRefreshQueued && ['address', 'joinAddress', 'readiness'].some(key => previous?.[key] !== msg.status[key])) {
+            addressRefreshQueued = true;
+            void Promise.resolve(refreshInFlight).then(() => { addressRefreshQueued = false; return refresh(); });
+          }
+        }
         if (syncSetupPublicContext() === msg.serverId) {
+          ++setupPublicRequest;
           setupServerPublic = msg.status;
           setupPublicFetchedId = msg.serverId;
           if ($('setup-dialog').open && setupDraft?.step === 'address') renderSetup();
@@ -4681,6 +4874,9 @@
             window.seedDashboard?.notifyCrash?.(ev.serverId, ev.diagnosis);
             // The notification system shows it (banner, red badges, Windows notification), so no extra toast.
             window.seedNotifications?.crash?.(ev.serverId, ev.diagnosis);
+            needsState = true;
+          } else if (ev.type === 'port-moved' && typeof ev.serverId === 'string') {
+            window.seedNotifications?.portMoved?.(ev);
             needsState = true;
           } else if (ev.type === 'backup-failed' && typeof ev.serverId === 'string') {
             window.seedNotifications?.backupFailed?.(ev.serverId, typeof ev.message === 'string' ? ev.message : '');

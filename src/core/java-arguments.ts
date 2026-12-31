@@ -28,20 +28,46 @@ export function validateSimpleProfileInput(value: unknown): SimpleProfileInput {
   return { javaExecutable: input.javaExecutable, memoryMiB: input.memoryMiB,
     ...('customJavaArgs' in input ? { customJavaArgs: validateCustomJavaArgs(input.customJavaArgs) } : {}) };
 }
-/** Stop at the launcher/entrypoint; never interpret Minecraft's program arguments as JVM tuning. */
-function prefixEnd(args: string[]): number {
-  const index = args.findIndex(arg => !arg.startsWith('-') || ['-jar', '-cp', '-classpath', '--class-path', '-p', '--module-path', '-m', '--module', '--'].includes(arg) || /^(?:--class-path|--module-path|--module)=/.test(arg));
-  return index < 0 ? args.length : index;
+// A classpath or module path takes a value, but is not the main class. Flags after it
+// still affect the VM. Do not treat that value (or anything after the entrypoint) as tuning.
+const WITH_VALUE = new Set(['-cp', '-classpath', '--class-path', '-p', '--module-path', '--upgrade-module-path',
+  '--add-modules', '--limit-modules', '--add-reads', '--add-exports', '--add-opens', '--patch-module', '--enable-native-access']);
+/** Inspect only JVM arguments, not similarly named flags sent to the game. An
+ * argument file can supply the entrypoint itself, so do not silently rewrite later options. */
+export function simpleCommand(args: string[]) {
+  const files: string[] = [];
+  let jar: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg.startsWith('@') && !arg.startsWith('@@')) { files.push(arg.slice(1)); continue; }
+    if (arg === '-jar') { jar = args[i + 1]; break; }
+    if (!arg.startsWith('-') || ['-m', '--module', '--'].includes(arg) || arg.startsWith('--module=')) break;
+    if (WITH_VALUE.has(arg)) { i++; continue; }
+    if (files.length && /^-(?:Xm[sx]|XX:(?:InitialHeapSize|MaxHeapSize)=)/.test(arg)) {
+      throw new Error('Use advanced Launch profile: a RAM option follows an argument file.');
+    }
+  }
+  return { jar, files };
+}
+function jvmOptions(args: string[], match: (arg: string) => boolean): Set<number> {
+  const indices = new Set<number>();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!arg.startsWith('-') || ['-jar', '-m', '--module', '--'].includes(arg) || arg.startsWith('--module=')) break;
+    if (WITH_VALUE.has(arg)) { i++; continue; }
+    if (match(arg)) indices.add(i);
+  }
+  return indices;
 }
 export function customJavaArgsFromProfile(args: string[]): string[] {
-  return args.slice(0, prefixEnd(args)).filter(supportedArgument);
+  return [...jvmOptions(args, supportedArgument)].map(index => args[index]!);
 }
 /** Only replace supported options when the user explicitly edits them; preserve imported unknown options. */
 export function withCustomJavaArgs(args: string[], custom: string[]): string[] {
-  const end = prefixEnd(args);
-  return [...validateCustomJavaArgs(custom), ...args.slice(0, end).filter(arg => !supportedArgument(arg)), ...args.slice(end)];
+  const remove = jvmOptions(args, supportedArgument);
+  return [...validateCustomJavaArgs(custom), ...args.filter((_, index) => !remove.has(index))];
 }
 export function withoutJvmHeapArgs(args: string[]): string[] {
-  const end = prefixEnd(args);
-  return [...args.slice(0, end).filter(arg => !/^-Xm[sx]/.test(arg)), ...args.slice(end)];
+  const remove = jvmOptions(args, arg => /^-(?:Xm[sx]|XX:(?:InitialHeapSize|MaxHeapSize)=)/.test(arg));
+  return args.filter((_, index) => !remove.has(index));
 }

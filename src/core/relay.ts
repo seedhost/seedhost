@@ -1570,6 +1570,10 @@ export class RelayNode {
           if (!custody) throw new Error('This group doesn’t store a world yet, so there is nothing to recover');
           if (custody.state !== 'transferred' || custody.owner !== source) throw new Error('Only the exact current holder can inspect recovery status');
           const observation = await this.hostObservation();
+          // A closed reservation from an earlier checkout of this lineage cannot still be running.
+          // Never hide another lineage, newer evidence, or a nonterminal observation.
+          if (observation && observation.lineage === custody.lineage && observation.generation < custody.generation &&
+              (observation.state === 'cancelled' || observation.state === 'stopped')) return { custody, observation: null };
           if (observation && (observation.owner !== source || observation.generation !== custody.generation || observation.snapshotId !== custody.snapshotId || observation.lineage !== custody.lineage)) throw new Error('Recovery observation does not match exact custody');
           return { custody, observation };
         });
@@ -1969,13 +1973,8 @@ export class RelayNode {
   private async receivePark(socket: TLSSocket, source: string, who: string): Promise<void> {
     const ledger = this.ledger();
     let parked: { snapshotId: string; replay: boolean } | undefined;
-    await receiveSnapshot(socket, source, this.store, async (snapshot, authenticated, offer) => {
+    await receiveSnapshot(socket, source, this.store, async (snapshot, authenticated, offer, verifyCopy) => {
       if (!offer) return false;
-      if (this.storageTier) {
-        // Declining (returning false) commits nothing, so the host safely keeps the world.
-        const reason = await this.storageTier.admit(this.store, snapshot);
-        if (reason) { this.log(`Declined park from ${who}: ${reason}`); return false; }
-      }
       // Re-acknowledging an exact durable acceptance is a recovery path, not a new park.
       let replay = false;
       // The membership, lineage and custody decision — including whether an already-accepted offer may be
@@ -2021,13 +2020,23 @@ export class RelayNode {
           this.log(`Declined park from ${who}: relay holds generation ${current?.generation} (${current?.state}); offer was generation ${offer.generation}.`);
           return false;
         }
+        // Only a new park needs admission. A quota change cannot undo an accepted offer:
+        // declining its retry would tell the sender to take ownership back.
+        if (this.storageTier) {
+          const reason = await this.storageTier.admit(this.store, snapshot);
+          if (reason) { this.log(`Declined park from ${who}: ${reason}`); return false; }
+        }
+        // Admission can wait on storage. Revalidate inside the lock before taking custody.
+        await verifyCopy();
         await ledger.acceptTransfer(offer, authenticated, snapshot.id);
         this.ownershipCache = undefined;
+        // Queue the newly accepted head before validation or lock cleanup can fail. The replay
+        // branch above must never enqueue an older revision over the current cloud copy.
+        this.storageTier?.committed(this.store, snapshot.id);
         await this.game?.validate();
         return true;
       });
       if (!accepted) return false;
-      this.storageTier?.committed(this.store, snapshot.id);
       await this.recordParkedHistory(snapshot.id, replay, who);
       // Prune outside withRelayLock (so control RPCs never block on prune I/O), but finish before returning the ACK
       // so callers observing the store right after parkAtRelay() see the bounded history deterministically.

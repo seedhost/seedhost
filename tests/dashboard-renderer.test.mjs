@@ -60,18 +60,26 @@ test('account actions show progress inside the setup modal and clear it after a 
 });
 
 test('overlapping metadata loads keep progress visible until every load settles', async () => {
-  await reset();await page.evaluate(()=>window.dashboardFixture.set({holdCalls:['listServerVersions','discoverJava']}));
+  // Creation no longer runs a Java scan beside the versions request. Use the two
+  // real operations that can overlap on Memory instead: discovery and Choose another.
+  await reset(); const f = await fixture(); f.state.onboarding.step = 'runtime';
+  await set({state:f.state,holdCalls:['pickJava','discoverJava'],cancelMethod:'pickJava'});
   try {
-    await click('#nav-setup');await page.waitForFunction(()=>Object.keys(window.dashboardFixture.read().heldCalls||{}).length===2);
+    await click('#nav-setup');
+    await page.waitForFunction(() => window.dashboardFixture.read().heldCalls?.discoverJava);
+    if (!await page.locator('#setup-runtime').isVisible()) await click('[data-setup-step="runtime"]');
+    await click('#setup-java-advanced summary'); await click('#setup-runtime-pick');
+    await page.waitForFunction(()=>Object.keys(window.dashboardFixture.read().heldCalls||{}).length===2);
+    await page.waitForFunction(()=>document.querySelector('#action-loading').textContent.includes('2 tasks in progress'));
     await page.locator('#setup-dialog [data-loading-context="dialog"]').waitFor({state:'visible',timeout:2000});
     assert.equal(await page.locator('#setup-dialog [data-loading-context="dialog"]').isVisible(),true);
-    await page.evaluate(()=>window.dashboardFixture.releaseCall('listServerVersions'));
-    await page.waitForFunction(()=>!window.dashboardFixture.read().heldCalls?.listServerVersions);
+    await page.evaluate(()=>window.dashboardFixture.releaseCall('pickJava'));
+    await page.waitForFunction(()=>!window.dashboardFixture.read().heldCalls?.pickJava);
     assert.equal(await page.locator('#action-loading').isVisible(),true,'one completed request must not clear another pending request');
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.equal(await page.locator('#action-loading .loading-spinner').evaluate(el=>getComputedStyle(el).animationName),'none');
   } finally {
-    await page.evaluate(()=>{window.dashboardFixture.releaseCall('listServerVersions');window.dashboardFixture.releaseCall('discoverJava');});
+    await page.evaluate(()=>{window.dashboardFixture.releaseCall('pickJava');window.dashboardFixture.releaseCall('discoverJava');});
     await page.emulateMedia({reducedMotion:'no-preference'});
   }
   await page.waitForFunction(()=>document.querySelector('#action-loading').hidden);

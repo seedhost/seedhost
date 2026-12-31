@@ -58,3 +58,65 @@ test('gateway is opt-in and refuses enabling without configured relay',async t=>
  assert.equal((await app.checkGameGateway()).ready,false);
  await app.saveGameGateway({enabled:false,localPort:25566});assert.equal((await app.getState()).gateway.localPort,25566);
 });
+
+for (const kind of ['gateway', 'always-on']) test(`live gateway stream (${kind}) survives idle auto-stop when sampling reports zero`, { timeout: 30000 }, async t => {
+  const { app, relay, localPort, openEcho } = await fixture(t);
+  clearInterval(app.scheduleTimer); // Advance one deterministic occurrence below, never the real clock.
+  await app.scheduleTick;
+  const { server } = await app.getState();
+  await app.saveServerSchedule(server.id, { action: 'idle', enabled: true, name: 'Stop when empty', intervalMinutes: 1 });
+  if (kind === 'gateway') await app.saveGameGateway({ enabled: true, localPort });
+  await app.startServer(true);
+  if (kind === 'always-on') assert.ok(await app.startGroupGameTunnel(app.activeServer(), app.requireRelay(), 'Fixture'));
+  await until(async () => (await app.checkGameGateway()).ready);
+  await openEcho();
+  const socket = connect({ host: '127.0.0.1', port: relay.gameEndpoint.port });
+  socket.on('error', () => {});
+  const exchange = text => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('echo timeout')), 5000);
+    const closed = () => { clearTimeout(timer); reject(new Error('unexpected disconnect')); };
+    socket.once('close', closed);
+    socket.once('data', b => { clearTimeout(timer); socket.off('close', closed); resolve(b.toString()); });
+    socket.write(text);
+  });
+  try {
+    assert.equal(await exchange('before'), 'before');
+    const now = Date.now();
+    let polls = 0;
+    app.samplePlayers = async () => { polls++; return { online: 0, max: 10, sample: [], error: null }; };
+    app.emptySince = now - 65000;
+    await app.tickServerSchedules(now);
+    assert.ok(polls > 0, 'idle rule evaluated');
+    assert.equal(app.process?.state, 'running');
+    assert.equal(await exchange('after'), 'after');
+    assert.equal((await app.checkGameGateway()).ready, true);
+  } finally {
+    socket.destroy();
+    if (kind === 'always-on') await app.closeGroupGameTunnel();
+    if (app.process?.pid) await app.stopServer();
+  }
+});
+
+for (const kind of ['gateway', 'always-on']) test(`${kind} never forwards to another listener on the port of a world bound elsewhere`, { timeout: 30000 }, async t => {
+  const { app, relay, localPort, openEcho } = await fixture(t);
+  const file = path.join(app.activeServer().serverDir, 'server.properties');
+  await writeFile(file, `server-port=${localPort}\nserver-ip=127.0.0.2\n`);
+  if (kind === 'gateway') await app.saveGameGateway({ enabled: true, localPort });
+  await app.startServer(true);
+  try {
+    // A saved edit affects only the *next* launch. The local echo listener isn't this world.
+    await writeFile(file, `server-port=${localPort}\n`);
+    await openEcho();
+    if (kind === 'always-on') await app.startGroupGameTunnel(app.activeServer(), app.requireRelay(), 'Fixture');
+    const state = () => kind === 'gateway' ? app.gatewayState : app.groupTunnelState;
+    await until(async () => state().state === 'error' || (await app.checkGameGateway()).ready);
+    const response = await echoThrough(relay.gameEndpoint.port).catch(() => null);
+    assert.equal(response, null, 'wrong world answered a friend');
+    assert.equal((await app.checkGameGateway()).ready, false);
+    assert.match(state().detail, /server-ip/);
+    assert.equal(app.process.state, 'running');
+  } finally {
+    if (kind === 'always-on') await app.closeGroupGameTunnel();
+    if (app.process?.pid) await app.stopServer();
+  }
+});

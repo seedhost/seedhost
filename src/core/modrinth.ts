@@ -189,6 +189,9 @@ export function chooseModUpdate(versions: Array<Record<string, unknown>>, instal
     .sort((a, b) => time(b) - time(a))[0] ?? null;
 }
 
+/** The published bytes failed verification. Do not offer this build again in this session. */
+export class ModIntegrityError extends Error {}
+
 /**
  * Minimal Modrinth v2 client. Only HTTPS to api.modrinth.com and downloads from Modrinth's CDN are allowed by
  * default; every downloaded file is checked against the SHA-512 published in its version metadata.
@@ -324,7 +327,13 @@ export class ModrinthClient {
       .sort((a, b) => rank(a.version_type) - rank(b.version_type) || publishedTimestamp(b) - publishedTimestamp(a));
     const chosen = ranked.find(v => v.version_type === ranked[0]?.version_type && !excluded?.has(String(v.id)));
     if (!chosen) throw Object.assign(new Error(`${title} has no version for ${target.loader} ${target.gameVersion}`), {code:'NO_MOD_VERSION'});
-    return parseVersion(chosen);
+    const version = parseVersion(chosen);
+    if (version.projectId !== key) {
+      // The list may have been requested by slug. Confirm the alias before accepting another ID.
+      const project = await this.project(key, isPluginLoader(target.loader) ? 'plugin' : 'mod');
+      if (project.slug !== key || project.id !== version.projectId) throw new Error('Modrinth version identity mismatch');
+    }
+    return version;
   }
 
   /**
@@ -340,6 +349,7 @@ export class ModrinthClient {
     if (!Array.isArray(versions)) throw new Error('Modrinth returned an unexpected version list');
     const list = versions.filter((v): v is Record<string, unknown> => Boolean(v) && typeof v === 'object');
     let installed = list.find((v) => v.id === installedVersionId);
+    if (installed && installed.project_id !== projectId) throw new Error('Modrinth installed version identity mismatch');
     if (!installed) {
       const value = await this.json(`/version/${encodeURIComponent(installedVersionId)}`) as Record<string, unknown>;
       if (!value || value.id !== installedVersionId || value.project_id !== projectId) throw new Error('Modrinth returned an unexpected version');
@@ -363,7 +373,11 @@ export class ModrinthClient {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Modrinth returned an unexpected hash lookup');
       for (const hash of chunk) {
         const version = value[hash];
-        if (version && isProjectKey(version.id) && isProjectKey(version.project_id)) out[hash] = { id: version.id, projectId: version.project_id, versionNumber: str(version.version_number, 64) };
+        // The map key alone cannot authorize assigning a project to a manually installed jar.
+        if (version && isProjectKey(version.id) && isProjectKey(version.project_id) && Array.isArray(version.files) &&
+            version.files.some(file => file?.hashes?.sha512 === hash)) {
+          out[hash] = { id: version.id, projectId: version.project_id, versionNumber: str(version.version_number, 64) };
+        }
       }
     }
     return out;
@@ -440,7 +454,9 @@ export class ModrinthClient {
 
   async version(id: string): Promise<ModVersion> {
     if (!isProjectKey(id)) throw new Error('Invalid Modrinth version id');
-    return parseVersion(await this.json(`/version/${encodeURIComponent(id)}`) as Record<string, unknown>);
+    const version = parseVersion(await this.json(`/version/${encodeURIComponent(id)}`) as Record<string, unknown>);
+    if (version.id !== id) throw new Error('Modrinth version identity mismatch');
+    return version;
   }
 
   /** Search Modrinth modpacks (project_type:modpack). */
@@ -547,12 +563,12 @@ export class ModrinthClient {
       } catch (error) {
         const message = (error as Error).message ?? '';
         if (/exceeded allowed size|does not match expected metadata/i.test(message)) {
-          throw new Error(`${file.filename} failed its SHA-512 integrity check and was discarded`, { cause: error });
+          throw new ModIntegrityError(`${file.filename} failed its SHA-512 integrity check and was discarded`, { cause: error });
         }
         throw error;
       }
       if (result.bytes !== file.size || result.hashes.sha512 !== file.sha512) {
-        throw new Error(`${file.filename} failed its SHA-512 integrity check and was discarded`);
+        throw new ModIntegrityError(`${file.filename} failed its SHA-512 integrity check and was discarded`);
       }
       const verified = path.join(directory, 'modpack.mrpack');
       await publishExclusive(temporary, verified);
@@ -593,12 +609,12 @@ export class ModrinthClient {
       } catch (error) {
         const message = (error as Error).message ?? '';
         if (/exceeded allowed size|does not match expected metadata/i.test(message)) {
-          throw new Error(`${file.filename} failed its integrity check (SHA-512 or size mismatch); it was discarded`, { cause: error });
+          throw new ModIntegrityError(`${file.filename} failed its integrity check (SHA-512 or size mismatch); it was discarded`, { cause: error });
         }
         throw error;
       }
       if (result.bytes !== file.size || result.hashes.sha512 !== file.sha512) {
-        throw new Error(`${file.filename} failed its integrity check (SHA-512 or size mismatch); it was discarded`);
+        throw new ModIntegrityError(`${file.filename} failed its integrity check (SHA-512 or size mismatch); it was discarded`);
       }
       const verified = path.join(directory, file.filename);
       await publishExclusive(temporary, verified);

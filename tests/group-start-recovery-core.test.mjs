@@ -81,19 +81,25 @@ async function fixture(t) {
 }
 
 
-test('occupied configured Minecraft bind prevents admission without changing custody or spawning', async t => {
+test('occupied configured Minecraft bind: the member hosts the group world on a free port, and the group keeps it', async t => {
   const { owner, member, relay, pin } = await fixture(t);
+  const spare = createServer(); await new Promise(resolve => spare.listen(0, '127.0.0.1', resolve));
+  const free = spare.address().port; await new Promise(resolve => spare.close(resolve));
+  member.options.chooseServerPort = async () => free;
   const listener = createServer(); await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => listener.close(resolve)));
   const dir = (await owner.getState()).server.serverDir;
   await writeFile(path.join(dir, 'server.properties'), `server-ip=127.0.0.1\nserver-port=${listener.address().port}\n`);
   await owner.parkAtRelay(); await member.claimPendingGroup(pin); await relay.settled();
   await member.saveProfile({ executable: process.execPath, args: [path.resolve('tools/fake-java-server.mjs'), '--lifetime-ms=30000'] });
-  const before = await relay.custody();
-  await assert.rejects(member.startServer(true), /Minecraft.*port.*unavailable/i);
-  assert.deepEqual(await relay.custody(), before);
-  assert.equal((await member.getState()).server.ownership.state, 'owned');
-  assert.equal((await relayStatus(member.identity, {...relay.endpoint, fingerprint: pin})).pendingStart, false);
+  await member.startServer(true);
+  const hosting = (await member.getState()).server;
+  assert.deepEqual([hosting.state, hosting.playerPort], ['running', free]);
+  await member.stopServer(); await relay.settled();
+  // The next host gets the same world, on the port it has now.
+  await owner.startGroup(pin, true);
+  assert.equal((await owner.getState()).server.playerPort, free);
+  await owner.stopServer();
 });
 
 test('explicit recovery after application and relay restart retains child writes and original admission', async t => {

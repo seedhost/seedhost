@@ -37,7 +37,9 @@ export async function keepGroupInCloud(deps: CloudSetupDeps): Promise<CloudGroup
   const step = (s: CloudSetupStep) => deps.onProgress?.(s);
   const mine = async () => {
     const info = await deps.premium.cloudGroups();
-    return { info, current: info.groups.find(g => g.group === deps.group) };
+    const current = info.groups.find(g => g.group === deps.group);
+    if (current?.state === 'moving' && current.problem) throw new CloudSetupError(current.problem);
+    return { info, current };
   };
 
   step('checking');
@@ -58,7 +60,7 @@ export async function keepGroupInCloud(deps: CloudSetupDeps): Promise<CloudGroup
   step('moving');
   let approved = false;
   for (;;) {
-    if (Date.now() > deadline) throw new CloudSetupError('SeedHost Cloud is taking too long. Your world is still on your PC; try again later.');
+    if (Date.now() > deadline) throw new CloudSetupError('The move is taking longer than expected. Check the group status before trying again.');
     if (!approved) {
       try { await deps.approve(device); approved = true; }
       catch (error) { if (!NOT_ASKED_YET.test(String((error as Error)?.message))) throw error; }
@@ -66,7 +68,7 @@ export async function keepGroupInCloud(deps: CloudSetupDeps): Promise<CloudGroup
     ({ current } = await mine());
     if (current?.state === 'serving') { step('serving'); return current; }
     if (!current || current.state === 'failed') {
-      throw new CloudSetupError(current?.error ?? 'SeedHost Cloud could not take over the group. Your world is still on your PC.');
+      throw new CloudSetupError(current?.error ?? 'SeedHost Cloud could not confirm the move. Check the group status before trying again.');
     }
     await wait();
   }
