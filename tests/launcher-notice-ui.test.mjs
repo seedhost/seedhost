@@ -118,7 +118,8 @@ test('Timers survive polling and hovering; expired requests stay unread and do n
   await qa.reset(f => { f.accountStatus = { configured: true, signedIn: true, online: true, username: 'pugsy' }; });
   await page.waitForFunction(() => document.querySelector('#account-heading').textContent === '@pugsy');
   await page.evaluate(() => window.seedNotifications.crash('alpha', { category: 'memory', headline: 'Mossy Hollow needs memory' }));
-  const banner = page.locator('#notify-banner'); await banner.hover(); await page.waitForTimeout(1050);
+  // This fixture's banners last about a second. A plain hover() first waits for the entry animation and can miss it.
+  const banner = page.locator('#notify-banner'); await banner.hover({ force: true }); await page.waitForTimeout(1050);
   assert.ok(await banner.isVisible()); await page.mouse.move(4, 4);
   await page.evaluate(() => { const f = window.dashboardFixture.read(); f.state.appNotice = 'A background warning'; window.dashboardFixture.set(f); document.dispatchEvent(new Event('visibilitychange')); });
   const notice = page.locator('#app-notice'); await notice.waitFor();

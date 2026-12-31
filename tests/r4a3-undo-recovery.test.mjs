@@ -204,7 +204,8 @@ for (const fault of ['short record', 'stage rename failed', 'stage rename acknow
   });
 }
 
-for (const vanilla of [null, { loader: 'paper', gameVersion: '1.21.1' }]) test(`an Undo of the switch to Fabric that was cut short can be finished (${vanilla ? 'recorded' : 'Vanilla, no'} earlier loader)`, async t => {
+for (const vanilla of [null, { loader: 'paper', gameVersion: '1.21.1' }]) for (const cutAt of ['before cleanup', 'halfway through cleanup', 'before the launch settings', 'after the launch settings'])
+  test(`an Undo of the switch to Fabric cut short ${cutAt} can be finished (${vanilla ? 'recorded' : 'Vanilla, no'} earlier loader)`, async t => {
   const home = await fs.mkdtemp(path.join(process.env.TMPDIR, 'undo-resume-'));
   const profile = path.join(home, 'profile'), source = path.join(home, 'source');
   const app = new SeedHostApplication(profile, await createIdentity(), { groupHandbackCheckMs: 0 });
@@ -228,15 +229,45 @@ for (const vanilla of [null, { loader: 'paper', gameVersion: '1.21.1' }]) test(`
   await writePcRecord(profile, { version: 1, level: OPTIMIZE_LEVEL, at: 1, serverId: id, previousProfile, appliedArgs, ...target, summary: null, before: null, after: null });
   const undoFolder = path.join(serverDir, UNDO_DIR);
   let cut = false;
-  const first = await inject('rm', (rm, file, ...args) => { if (!cut && file === undoFolder) { cut = true; fail(); } return rm(file, ...args); },
-    () => app.undoOptimize(id).catch(error => error));
+  const pcFile = path.join(profile, 'optimize', id + '.json'), pinned = app.pinNamedBackup.bind(app);
+  let restoring = false;
+  app.pinNamedBackup = async (...args) => { await pinned(...args); restoring = true; };
+  const persist = app.persist.bind(app);
+  app.persist = async (...args) => {
+    if (!cut && restoring && cutAt === 'before the launch settings') { cut = true; app.activeServer().profile = { ...app.activeServer().profile, args: appliedArgs }; fail(); }
+    return persist(...args);
+  };
+  const first = await inject('rm', async (rm, file, ...args) => {
+    if (!cut && file === undoFolder && cutAt.endsWith('cleanup')) {
+      cut = true;
+      if (cutAt.startsWith('halfway')) await rm(path.join(undoFolder, 'before'), { recursive: true });
+      fail();
+    }
+    if (!cut && file === pcFile && cutAt === 'after the launch settings') { cut = true; fail(); }
+    return rm(file, ...args);
+  }, () => app.undoOptimize(id).catch(error => error));
   assert.ok(cut); assert.ok(first instanceof Error);
   assert.deepEqual((await readModIndex(serverDir)).target, vanilla);
-  assert.deepEqual(app.activeServer().profile.args, appliedArgs);
+  assert.ok(await readWorldUndo(serverDir), 'there is still something to finish');
   const done = await app.undoOptimize(id);
   assert.deepEqual(done.kept, []);
   assert.deepEqual(app.activeServer().profile.args, previousProfile.args);
   assert.equal(await fs.readFile(path.join(serverDir, 'marker'), 'utf8'), 'original');
   assert.equal(await readWorldUndo(serverDir), null);
   assert.equal(await readPcRecord(profile, id), null);
+});
+
+test('Undo still refuses when another version was installed since, even with the same empty mod list', async t => {
+  const home = await fs.mkdtemp(path.join(process.env.TMPDIR, 'undo-version-'));
+  const source = path.join(home, 'source'), app = new SeedHostApplication(path.join(home, 'profile'), await createIdentity(), { groupHandbackCheckMs: 0 });
+  t.after(async () => { await app.close(); await fs.rm(home, { recursive: true, force: true, maxRetries: 5 }); });
+  await fs.mkdir(source);
+  await fs.writeFile(path.join(source, 'marker'), 'original');
+  await fs.writeFile(path.join(source, 'server.jar'), versionJar('1.21.4'));
+  await app.open(); await app.importExisting(source, true);
+  const { serverDir, storeDir, id, snapshotId } = app.activeServer();
+  await fs.writeFile(path.join(serverDir, 'marker'), 'optimized');
+  await writeWorldUndo(serverDir, storeDir, snapshotId, ['marker'], { ...meta, previousTarget: null, switchedToFabric: true });
+  await assert.rejects(app.undoOptimize(id), /version or loader changed/);
+  assert.equal(await fs.readFile(path.join(serverDir, 'marker'), 'utf8'), 'optimized');
 });

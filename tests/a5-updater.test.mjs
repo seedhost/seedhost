@@ -41,7 +41,7 @@ async function fixture(t) {
   // Stage only synthetic markers, never install or execute anything.
   t.mock.method(updater, 'extract', async (archive, dest) => {
     await mkdir(dest);
-    if (release.fail) throw new Error('Interrupted extraction');
+    if (release.fail) { await writeFile(path.join(dest, 'half'), 'unpacked'); throw new Error('Interrupted extraction'); }
     await writeFile(path.join(dest, 'marker'), await readFile(archive));
     return dest;
   });
@@ -99,7 +99,7 @@ test('a metadata request sent before the restart cannot remove its files on a la
 
 test('failed unpacking does not leave a downloaded archive behind on every retry', async t => {
   const { release, updater } = await fixture(t);
-  const archives = async () => (await readdir(updater.options.root, { recursive: true })).filter(name => name.endsWith('.zip')).length;
+  const archives = async () => (await readdir(updater.options.root, { recursive: true })).filter(name => /\.zip$|half$/.test(name)).length;
   const kept = await archives();
   release.fail = true;
   for (let i = 0; i < 3; i++) await assert.rejects(updater.download(), /Interrupted extraction/);

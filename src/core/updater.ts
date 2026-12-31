@@ -1382,8 +1382,13 @@ export class Updater {
       this.state.downloading = null;
       this.state.error = String((error as Error).message ?? error);
       if (temporary && revision && await archiveRevision(temporary) === revision) await rm(temporary, { force: true }).catch(() => undefined);
-      // Every retry downloads into a new folder, so an unpacked failure must not leave its archive behind.
-      if (kept && await archiveRevision(kept.archive) === kept.revision) await rm(kept.archive, { force: true }).catch(() => undefined);
+      // Every retry gets a new folder, so a failed one must not leave its archive and half-unpacked files behind.
+      // This attempt made `staged` in a folder that held only its download; anything else there stays.
+      if (kept && this.state.staged?.directory !== path.dirname(kept.archive)) {
+        if (await archiveRevision(kept.archive) === kept.revision) await rm(kept.archive, { force: true }).catch(() => undefined);
+        await rm(path.join(path.dirname(kept.archive), 'staged'), { recursive: true, force: true }).catch(() => undefined);
+        await rmdir(path.dirname(kept.archive)).catch(() => undefined);
+      }
       throw error;
     } finally { this.state.busy = null; }
     return this.status();

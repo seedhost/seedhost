@@ -232,6 +232,8 @@ export interface WorldUndoRecord {
   gameVersion?: string | null;
   /** Which Optimize made it (see OPTIMIZE_LEVEL); absent: 1. */
   level?: number;
+  /** Set by Undo, so one that was cut short can be finished: files are being put back / all of them are back. */
+  phase?: 'undoing' | 'undone';
 }
 /** Raised when Optimize learns something that already optimized worlds should be offered too. */
 export const OPTIMIZE_LEVEL = 3;
@@ -401,10 +403,13 @@ async function removeEmptyParents(serverDir: string, rel: string): Promise<void>
   }
 }
 
-/** Undo puts the mod list back before it deletes its own record. Stopped in between, the world already has its old loader. */
-export function undoRestoredTarget(record: WorldUndoRecord, target: unknown): boolean {
-  // Vanilla has no mod target, so the earlier one is usually null; while optimized the list always names Fabric.
-  return record.switchedToFabric && isDeepStrictEqual(target ?? null, record.previousTarget ?? null);
+/**
+ * True when an Undo that was cut short explains why the world no longer has the loader Optimize gave it. Without the
+ * recorded phase, the same mod list means the version was changed since, and Undo must refuse.
+ */
+export function undoWasInterrupted(record: WorldUndoRecord, target: unknown): boolean {
+  return record.phase === 'undone' || record.phase === 'undoing' && record.switchedToFabric
+    && isDeepStrictEqual(target ?? null, record.previousTarget ?? null);
 }
 
 /**
@@ -412,7 +417,13 @@ export function undoRestoredTarget(record: WorldUndoRecord, target: unknown): bo
  * removed when Optimize added it). One changed since: server.properties gets back only the values Optimize set and
  * still has; the mod list drops only Optimize's mods; anything else is kept as it is now and listed.
  */
-export async function undoWorld(serverDir: string, record: WorldUndoRecord, patchProperties: (text: string, patch: Record<string, string>) => string): Promise<{ restored: number; kept: string[] }> {
+export async function undoWorld(serverDir: string, record: WorldUndoRecord, patchProperties: (text: string, patch: Record<string, string>) => string, finish?: () => Promise<void>): Promise<{ restored: number; kept: string[] }> {
+  // `finish` puts this PC's launch settings back. The record goes last, so stopping anywhere leaves something to retry.
+  const complete = async () => { await finish?.(); await rm(path.join(serverDir, UNDO_DIR), { recursive: true, force: true }); };
+  if (record.phase === 'undone') {
+    await complete();
+    return { restored: record.files.length, kept: [] };
+  }
   let restored = 0;
   const kept: string[] = [];
   const before = (rel: string) => path.join(serverDir, UNDO_DIR, 'before', ...rel.split('/'));
@@ -430,17 +441,25 @@ export async function undoWorld(serverDir: string, record: WorldUndoRecord, patc
     return info && [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join(':');
   };
   const point = path.join(serverDir, UNDO_DIR, 'undo.json'), list = path.join(serverDir, MOD_INDEX_FILE);
-  const undoStamp = await revision(point), listStamp = await revision(list);
+  let undoStamp = await revision(point);
+  const listStamp = await revision(list);
   const checkCurrent = async () => {
     if (await revision(point) !== undoStamp || await revision(list) !== listStamp) {
       throw new Error('The saved Undo or mod list changed. Review the current settings and try again.');
     }
   };
+  const mark = async (phase: 'undoing' | 'undone') => {
+    const next = { ...record, phase };
+    await atomicWrite(point, JSON.stringify(next, null, 2), undefined, () => checkUndoPoint(serverDir, record));
+    record = next;
+    undoStamp = await revision(point);
+  };
   await checkUndoPoint(serverDir, record);
   const { target } = await readModIndex(serverDir);
-  if (target && !undoRestoredTarget(record, target) && ((record.loader && target.loader !== record.loader) || (record.gameVersion && target.gameVersion !== record.gameVersion))) {
+  if (target && !undoWasInterrupted(record, target) && ((record.loader && target.loader !== record.loader) || (record.gameVersion && target.gameVersion !== record.gameVersion))) {
     throw new Error('The version or loader changed during Undo. Nothing was changed.');
   }
+  if (!record.phase) await mark('undoing');
   // Resolve jars first. An updated build or an extra client/server copy has the same project ID
   // but belongs to the player, so remove metadata only for files Undo actually takes away.
   const removed = new Set<string>();
@@ -499,8 +518,8 @@ export async function undoWorld(serverDir: string, record: WorldUndoRecord, patc
     kept.push(file.path);
   }
   if (record.switchedToFabric) await rm(path.join(serverDir, '.fabric'), { recursive: true, force: true }).catch(() => undefined);
-  await checkUndoPoint(serverDir, record);
-  await rm(path.join(serverDir, UNDO_DIR), { recursive: true, force: true });
+  await mark('undone');
+  await complete();
   return { restored, kept };
 }
 

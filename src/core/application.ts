@@ -104,7 +104,7 @@ import { announcement, welcome, idleSince, countdown, computeNextScheduleRun, cr
 import { worldPreset, applyGenerator, newServerProperties, importedServerProperties, propertiesForVersion, patchLevelSeed, patchOptimizationProperties, patchServerProperties, readPropertyValues, readServerProperties, validateServerProperties } from './server-properties.js';
 import { CLIENT_MODS, COMFORTABLE_MSPT, DISTANCE_KEYS, SHADER_PACK, shaderSettingsFiles, zgcHeap, LIBRARY_MOD_IDS, PERFORMANCE_MODS, applyJvmPlan, applyPaperChanges, describeHardware, hardwareTier, javaOptionsCollector, optimizedJvmFlags, planMemory, planPaperConfig, planPerformanceMods, planProperties, summarizeBenchmark, PAPER_CONFIG_FILES, type BenchmarkReading, type JavaCollector, type MemoryPlan, type OptimizeHardware, type PaperChange, type PlannedMod, type PropertyChange } from './server-optimize.js';
 import { LAUNCHER_NAMES, addPackToLauncher, launcherEnvironment, listLaunchers, type LauncherEnvironment, type LauncherId } from './launchers.js';
-import { legacyShader, replaceLegacyShader, addShaderFiles, clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoRestoredTarget, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, saveUndoSummary, writeOptimizedSetting } from './optimize-service.js';
+import { legacyShader, replaceLegacyShader, addShaderFiles, clientGraphicsLookup, changedPaths, probeHardware, readPcRecord, readWorldUndo, removePcRecord, runBenchmark, statTree, undoWasInterrupted, undoWorld, writePcRecord, writeWorldUndo, OPTIMIZE_LEVEL, SPRINT_SINCE, saveUndoSummary, writeOptimizedSetting } from './optimize-service.js';
 import { readServerMods } from './mod-preflight.js';
 import {
   CRASH_RESTART_WINDOW_MS, DEFAULT_BACKUP_RETENTION, MAX_AUTOMATIC_PINS, MAX_BACKUP_RETENTION, MAX_CRASH_RESTARTS_WINDOW, MAX_PINNED_BACKUPS, defaultHostingPrefs, defaultServerHostingPrefs, readHostingPrefs, validateServerHostingPrefsPatch, writeHostingPrefs,
@@ -5905,13 +5905,15 @@ export class SeedHostApplication {
       if (!world && !pc) throw new Error('Nothing to undo: this world isn’t optimized.');
       const target = await modTarget(server.serverDir, await readModIndex(server.serverDir));
       const status = await this.optimizeStatusView(server, target);
-      const resuming = world !== null && undoRestoredTarget(world, (await readModIndex(server.serverDir)).target);
+      const resuming = world !== null && undoWasInterrupted(world, (await readModIndex(server.serverDir)).target);
       if (!resuming && (status?.versionChanged || (world?.loader && target.loader && world.loader !== target.loader) ||
           (world?.gameVersion && target.gameVersion && world.gameVersion !== target.gameVersion))) {
         throw new Error('The version or loader changed after Optimize. Nothing was changed. Optimize the current version instead.');
       }
       const reviewedProfile = structuredClone(server.profile);
-      const launchChanged = pc && !isDeepStrictEqual(server.profile.args, pc.appliedArgs);
+      // Cut short after the launch settings were saved but before the records were removed: they are already back.
+      const launchBack = world?.phase === 'undone' && pc && isDeepStrictEqual(server.profile.args, pc.previousProfile.args);
+      const launchChanged = pc && !launchBack && !isDeepStrictEqual(server.profile.args, pc.appliedArgs);
       if (launchChanged && world?.switchedToFabric) throw new Error('The launch settings changed after the switch to Fabric. Review the launch command before undoing the switch.');
       // Only undo arguments Optimize actually applied. Java paths and timeouts are independent PC choices.
       const launch = pc && !launchChanged ? validateLaunchProfile({ ...server.profile, args: pc.previousProfile.args }) : null;
@@ -5931,14 +5933,16 @@ export class SeedHostApplication {
           !isDeepStrictEqual(await modTarget(server.serverDir, await readModIndex(server.serverDir)), target)) {
         throw new Error('The world changed during backup. Review the current settings before trying Undo again.');
       }
-      const result = world ? await undoWorld(server.serverDir, world, patchOptimizationProperties) : { restored: 0, kept: [] };
-      if (pc) {
-        if (world) await checkPc();
+      const undoLaunch = async () => {
+        if (!pc) return;
+        await checkPc();
         if (launch) { server.profile = launch; await this.persist(); }
-        else result.kept.push('Launch settings');
         if (!isDeepStrictEqual(await readPcRecord(this.root, server.id), pc)) throw new Error('The Optimize record changed. The newer record was kept.');
         await removePcRecord(this.root, server.id);
-      }
+      };
+      const result = world ? await undoWorld(server.serverDir, world, patchOptimizationProperties, undoLaunch) : { restored: 0, kept: [] };
+      if (!world) await undoLaunch();
+      if (pc && !launch) result.kept.push('Launch settings');
       const done = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, SNAPSHOT_OPTIONS);
       await ledger.updateSnapshot(done.id);
       server.snapshotId = done.id;
