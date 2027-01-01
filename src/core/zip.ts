@@ -56,7 +56,7 @@ function dosDateTime(date: Date): { time: number; day: number } {
  * Write a standard deflate ZIP (UTF-8 names; Zip64 only where the classic format has no room) through a temporary file that is renamed into place only
  * after it is complete and flushed, so an interrupted export never leaves a truncated archive at `destination`.
  */
-export async function writeZip(destination: string, entries: ZipEntry[], options: WriteZipOptions = {}): Promise<{ bytes: number }> {
+export async function writeZip(destination: string, entries: ZipEntry[], options: WriteZipOptions = {}): Promise<{ bytes: number; sha256?: string }> {
   if (!entries.length || entries.length > MAX_ENTRIES) throw new Error('A zip needs 1–250,000 entries');
   const zip64At = options.zip64At ?? ZIP64_AT, streamAt = options.streamAt ?? STREAM_AT, maxArchiveBytes = options.maxArchiveBytes ?? Infinity;
   const names = new Set<string>();
@@ -245,11 +245,11 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
         throw new Error('The ZIP changed while it was being saved. Check the drive and try again.');
       }
     }
+    return { bytes: offset, ...(expected ? { sha256: expected.toString('hex') } : {}) };
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => undefined);
     throw error;
   }
-  return { bytes: offset };
 }
 
 export interface ReadZipEntry {

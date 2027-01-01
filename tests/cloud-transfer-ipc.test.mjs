@@ -123,3 +123,13 @@ test('Old transfer cleanup cannot clear a new account operation; disconnects sto
   assert.equal(current.signal.aborted, true);
   current.finish();
 });
+
+test('Saving a per-world cleanup policy uses the signed-in account and refuses a stale view', async t => {
+  const f = await setup(t);
+  const policy = { serverId, game: 'minecraft', keepAutomatic: 3 };
+  const save = username => f.invoke('cloudSyncSetRetention', safe('cloudSyncSetRetention', { username, ...policy }));
+  await assert.rejects(save('alder'), /account/i);
+  assert.deepEqual((await f.invoke('cloudSyncList', {})).retention, []);
+  assert.deepEqual(await save('ridge'), policy);
+  assert.deepEqual((await f.invoke('cloudSyncList', {})).retention, [policy]);
+});

@@ -675,9 +675,9 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           if(!account.signedIn||!account.autoSyncOnStop)return;
           const transfer = premiumClient.cloudTransfers?.begin('automatic');
           try {
-            await uploadServerSnapshotToCloud({client:premiumClient,account,transfer,serverId:stopped.id,serverName:stopped.name,
+            const receipt = await uploadServerSnapshotToCloud({client:premiumClient,account,transfer,serverId:stopped.id,serverName:stopped.name,
               game:stopped.game==='rust'?'rust':'minecraft',storeDir:stopped.storeDir,snapshotId:stopped.snapshotId,automatic:true,note:'Auto-sync on server stop'});
-            pushToRenderer({type:'cloud-sync-updated'});
+            pushToRenderer({type:'cloud-sync-updated', ...(receipt?.cleanup ? {cleanup:receipt.cleanup} : {})});
           } finally { transfer?.finish(); }
         },beforeServerStart:async server=>{
         if(!publicAddress)throw new Error('Public route ownership guard is not ready; server launch refused');
@@ -2148,6 +2148,11 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           } finally { transfer?.finish(); }
         }
         case 'cloudSyncDelete':return premiumClient.deleteCloudSnapshot(p.cloudSnapshotId as string);
+        case 'cloudSyncSetRetention':{
+          const session = await premiumClient.getSessionInfo();
+          if (!session.signedIn || session.username !== p.username) throw new Error('Cloud account changed. Try again.');
+          return premiumClient.setCloudRetention({serverId:p.serverId,game:p.game,keepAutomatic:p.keepAutomatic});
+        }
         case 'cloudSyncCancel':return premiumClient.cloudTransfers.cancel(p.transferId as string);
         case 'agentHelperState':return agentHelper.getState();
         case 'agentHelperSend':return agentHelper.sendUserMessage(p.prompt as string);

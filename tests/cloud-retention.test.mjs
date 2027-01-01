@@ -1,4 +1,8 @@
 import test from 'node:test';
+import { Readable } from 'node:stream';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { validateCall } from '../dist/src/core/ipc-policy.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -97,4 +101,177 @@ test('An upload with no new metadata stays manual and has unknown key mode after
       assert.equal(old.sizeBytes, 170);
     } finally { store.close(); }
   }
+});
+
+const policy = (keepAutomatic, serverId = world, game = 'minecraft') => ({ serverId, game, keepAutomatic });
+const auto = { automatic: true };
+const ids = async f => (await f.list()).snapshots.map(row => row.id);
+
+test('Retention defaults off, is opt-in per world, game and PC key, and never removes manual or legacy copies', async t => {
+  const f = await fixture(t);
+  const first = await f.save(auto), second = await f.save(auto);
+  const manual = await f.save({ note: 'Auto-sync on server stop' });
+  const portable = await f.save({ passphrase: 'cross computer' });
+  const other = await f.save({ ...auto, serverId: otherWorld });
+  const rust = await f.save({ ...auto, game: 'rust' });
+  const another = f.pc('another');
+  await another.signIn('fern', randomUUID());
+  const independent = await f.save({ ...auto, client: another });
+  assert.deepEqual((await f.list()).retention, []);
+  assert.equal((await ids(f)).length, 7);
+  assert.deepEqual(await f.client.setCloudRetention(policy(2)), policy(2));
+  assert.equal((await ids(f)).length, 7, 'no immediate deletion');
+  const reopened = f.pc();
+  assert.deepEqual((await reopened.listCloudSnapshots()).retention, [policy(2)]);
+  const latest = await f.save({ ...auto, client: reopened });
+  assert.equal(latest.cleanup.removed, 1);
+  assert.equal((await ids(f)).includes(first.snapshot.id), false);
+  const survivors = [latest, independent, rust, other, portable, manual, second].map(r => r.snapshot.id);
+  assert.deepEqual(await ids(f), survivors);
+  const target = path.join(f.root, 'readback');
+  await downloadCloudSnapshotToFolder({ client: f.client, cloudSnapshotId: latest.snapshot.id, destinationDir: target });
+  assert.equal(await readFile(path.join(target, 'level.dat'), 'utf8'), 'river 8');
+  await f.client.setCloudRetention(policy(null));
+  assert.deepEqual((await f.list()).retention, []);
+  await f.save(auto);
+  assert.deepEqual((await ids(f)).slice(1), survivors);
+});
+
+test('A retained copy requires a successful receipt and object read-back, not just a PUT acknowledgement', async t => {
+  const f = await fixture(t);
+  const old = await f.save(auto);
+  await f.client.setCloudRetention(policy(1));
+  const read = f.objects.openStream.bind(f.objects);
+  const faulty = t.mock.method(f.objects, 'openStream', async () => Readable.from([Buffer.from('incomplete')], { objectMode: false }));
+  const newer = await f.save(auto);
+  assert.equal(faulty.mock.callCount(), 1);
+  assert.match(newer.cleanup.warning, /kept|cleanup|older/i);
+  assert.deepEqual(await ids(f), [newer.snapshot.id, old.snapshot.id]);
+  faulty.mock.mockImplementation(read);
+  const verified = await f.save(auto);
+  assert.equal(verified.cleanup.removed, 2);
+  assert.deepEqual(await ids(f), [verified.snapshot.id]);
+});
+
+test('Another policy decision during verification cancels pruning, even for a change away and back', async t => {
+  const f = await fixture(t);
+  const old = await f.save(auto);
+  await f.client.setCloudRetention(policy(1));
+  const read = f.objects.openStream.bind(f.objects);
+  const hook = t.mock.method(f.objects, 'openStream', async key => {
+    await f.client.setCloudRetention(policy(null));
+    await f.client.setCloudRetention(policy(1));
+    return read(key);
+  });
+  const fresh = await f.save(auto);
+  assert.equal(hook.mock.callCount(), 1);
+  assert.deepEqual(await ids(f), [fresh.snapshot.id, old.snapshot.id]);
+});
+
+test('The verified replacement cannot be deleted while automatic cleanup is removing its predecessor', async t => {
+  const f = await fixture(t);
+  const old = await f.save(auto);
+  await f.client.setCloudRetention(policy(1));
+  const remove = f.objects.deleteObject.bind(f.objects);
+  let denied = false;
+  t.mock.method(f.objects, 'deleteObject', async key => {
+    const [head] = await ids(f);
+    assert.notEqual(head, old.snapshot.id);
+    await assert.rejects(f.client.deleteCloudSnapshot(head), /already|in use|finishing|cleanup/i);
+    denied = true;
+    return remove(key);
+  });
+  const latest = await f.save(auto);
+  assert.equal(denied, true);
+  assert.deepEqual(await ids(f), [latest.snapshot.id]);
+  assert.equal(latest.usedBytes, latest.snapshot.sizeBytes);
+});
+
+test('An upload without headroom cannot prune first to make room, even when retention is one', async t => {
+  const f = await fixture(t);
+  const old = await f.save(auto);
+  await f.client.setCloudRetention(policy(1));
+  f.cloud.used = 15 * gib - old.snapshot.sizeBytes - 10;
+  await assert.rejects(f.save(auto), /space|free/i);
+  assert.deepEqual(await ids(f), [old.snapshot.id]);
+});
+
+test('World policy follows a verified rename, never a different login, and can be disabled after lapse', async t => {
+  const f = await fixture(t);
+  const account = 'f'.repeat(32);
+  f.store.linkAccount(account, 'fern');
+  await f.client.setCloudRetention(policy(5));
+  f.store.moveAccount({ account, from: 'fern', to: 'river' });
+  assert.deepEqual(f.store.cloudRetention('river'), [policy(5)]);
+  assert.deepEqual(f.store.cloudRetention('fern'), []);
+  const pc = f.pc('other-login');
+  await pc.signIn('cedar', randomUUID());
+  assert.deepEqual((await pc.listCloudSnapshots()).retention, []);
+  await assert.rejects(pc.setCloudRetention(policy(5)), /active|plan|Cloud Sync/i);
+  await f.client.signIn('river', randomUUID());
+  f.store.upsertUserSubscription({ username: 'river', status: 'past_due', selection: { agent: 'none', cloudSync: 'sync_15gb' } });
+  await assert.rejects(f.client.setCloudRetention(policy(2)), /active|plan|Cloud Sync/i);
+  await f.client.setCloudRetention(policy(null));
+  assert.deepEqual(f.store.cloudRetention('river'), []);
+});
+
+test('Retention policy fails closed on invalid counts and unexpected fields at both boundaries', async t => {
+  const f = await fixture(t);
+  const ipc = p => validateCall('cloudSyncSetRetention', p, 'file:///app', 'file:///app', { senderId: 1, expectedSenderId: 1, isMainFrame: true });
+  const valid = { ...policy(3), username: 'fern' };
+  assert.deepEqual(ipc(valid), valid);
+  for (const bad of [policy(0), policy(-1), policy(31), policy('3'), policy(2.7), policy(2, 'unknown'), policy(1, world, 'other'), { ...policy(1), all: true }]) {
+    assert.throws(() => ipc({ ...bad, username: 'fern' }));
+    await assert.rejects(f.client.setCloudRetention(bad));
+  }
+  assert.deepEqual((await f.list()).retention, []);
+});
+
+for (const stage of ['after packing', 'after sealing']) {
+  test(`Changing the staged archive ${stage} must not publish or displace the last good automatic backup`, async t => {
+    const f = await fixture(t);
+    const old = await f.save(auto);
+    await f.client.setCloudRetention(policy(1));
+    let work, changed = false;
+    const edit = async file => {
+      const bytes = await readFile(file);
+      bytes[Math.floor(bytes.length / 2)] ^= 1;
+      await writeFile(file, bytes);
+      changed = true;
+    };
+    const make = fs.mkdtemp;
+    fs.mkdtemp = async (prefix, ...args) => {
+      const dir = await make(prefix, ...args);
+      if (path.basename(prefix) === 'seedhost-cloud-') work = dir;
+      return dir;
+    };
+    syncBuiltinESMExports();
+    const send = f.client.uploadCloudSnapshot.bind(f.client);
+    const capacity = f.client.checkCloudCapacity.bind(f.client);
+    try {
+      if (stage === 'after packing') t.mock.method(f.client, 'checkCloudCapacity', async (...args) => {
+        await edit(path.join(work, 'world.zip'));
+        return capacity(...args);
+      });
+      else t.mock.method(f.client, 'uploadCloudSnapshot', async (...args) => {
+        await edit(args[1]);
+        return send(...args);
+      });
+      await assert.rejects(f.save(auto), /integrity|verify|verification|changed/i);
+    } finally { fs.mkdtemp = make; syncBuiltinESMExports(); }
+    assert.equal(changed, true);
+    assert.deepEqual(await ids(f), [old.snapshot.id]);
+  });
+}
+
+test('Losing the upload receipt cannot authorize cleanup, even if the new row committed', async t => {
+  const f = await fixture(t);
+  const old = await f.save(auto);
+  await f.client.setCloudRetention(policy(1));
+  const insert = f.store.insertCloudSnapshot.bind(f.store);
+  t.mock.method(f.store, 'insertCloudSnapshot', input => { insert(input); throw new Error('receipt interrupted'); });
+  await assert.rejects(f.save(auto));
+  const rows = await ids(f);
+  assert.equal(rows.length, 2);
+  assert.ok(rows.includes(old.snapshot.id));
 });

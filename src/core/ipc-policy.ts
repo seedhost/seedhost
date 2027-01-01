@@ -1,4 +1,5 @@
 import { DASHBOARD_METHODS, validateDashboardCall } from './server-dashboard-policy.js';
+import { validCloudRetention } from '../premium/cloud-retention.js';
 import { validAdvertise } from './relay-friends-store.js';
 import { validateSettings } from './settings.js';
 import { isValidEndpointHost } from './endpoints.js';
@@ -28,7 +29,7 @@ const METHODS=new Set(['updateAllMods','renameSnapshot','addPackToLauncher','imp
   // Rust dedicated server methods
   'createRustServer','updateRustServer','getRustInfo','updateRustConfig','setRustModFramework','wipeRustServer','listRustPlugins','pickInstallRustPlugin','installRustPluginSource','setRustPluginEnabled','removeRustPlugin','readRustPluginConfig','writeRustPluginConfig','reloadRustPlugin','rustPlayerList','rustAdminAction','rustPublicAddressStatus','rustPublicAddressEnable','rustPublicAddressDisable',
   // SeedHost Premium, Cloud Sync, and DeepSeek Agentic Server Engineer methods
-  'premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncCancel','cloudSyncDelete','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperSetAutoApprove']);
+  'premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncCancel','cloudSyncSetRetention','cloudSyncDelete','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperSetAutoApprove']);
 function boundedString(v:unknown,max:number):v is string{return typeof v==='string'&&v.length<=max&&!v.includes('\0');}
 function fingerprint(v:unknown):v is string{return typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);}
 function locationToken(v:unknown):v is string|null{return v===null||(typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v));}
@@ -569,6 +570,11 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.cloudSnapshotId))throw new Error('Invalid Cloud Sync restore request');
       if('passphrase' in p&&p.passphrase!==undefined&&p.passphrase!==null&&!boundedString(p.passphrase,256))throw new Error('Invalid sync passphrase');
       return {cloudSnapshotId:p.cloudSnapshotId,...(typeof p.passphrase==='string'&&p.passphrase?{passphrase:p.passphrase}:{}),...(p.transferId?{transferId:p.transferId}:{})};
+    }
+    case 'cloudSyncSetRetention':{
+      const { username, ...policy } = p;
+      if (!validCloudRetention(policy)) throw new Error('Invalid Cloud Sync cleanup choice');
+      return { ...policy, username: accountUsername(username) };
     }
     case 'cloudSyncCancel':
       if(Object.keys(p).join(',')!=='transferId'||!isServerId(p.transferId))throw new Error('Invalid Cloud Sync transfer id');

@@ -10,6 +10,7 @@ import { durableWriteJson } from './atomic-fs.js';
 import { CloudTransfers, reportTransfer, type CloudProgressEvent, type CloudTransfer } from './cloud-transfer.js';
 import { plainMessage } from './plain-errors.js';
 import type { CloudKeyMode } from '../premium/store.js';
+import type { CloudRetention } from '../premium/cloud-retention.js';
 import type { IdentityVault } from './identity-store.js';
 import {
   EMPTY_SELECTION,
@@ -44,7 +45,15 @@ export interface CloudUsageView {
   maxUploadBytes?: number;
 }
 
+export interface CloudUploadReceipt {
+  snapshot: CloudSnapshotView;
+  usedBytes: number;
+  quotaBytes: number;
+  cleanup?: { removed: number; warning?: string };
+}
+
 export interface CloudInventory extends CloudUsageView {
+  retention?: CloudRetention[];
   entitled: boolean;
   snapshotCount?: number;
   nextCursor?: string | null;
@@ -664,6 +673,14 @@ export class PremiumClient {
     return list;
   }
 
+  async setCloudRetention(policy: CloudRetention): Promise<CloudRetention> {
+    const saved = await this.requestJson<CloudRetention>('POST', '/v1/cloud-sync/retention', policy);
+    if (!saved || saved.serverId !== policy.serverId || saved.game !== policy.game || saved.keepAutomatic !== policy.keepAutomatic) {
+      throw new Error('Could not verify the automatic cleanup setting. Reopen Cloud backups.');
+    }
+    return saved;
+  }
+
   /** Optional capability on older companion services. The server still rechecks at commit. */
   async checkCloudCapacity(bytes: number, signal?: AbortSignal): Promise<void> {
     if (!(this.capacityAdvertised ?? this.sessionCache?.supportsCapacity)) return;
@@ -680,11 +697,11 @@ export class PremiumClient {
 
   async uploadCloudSnapshot(
     meta: { serverId: string; serverName: string; game: 'minecraft' | 'rust'; snapshotId: string; encrypted: boolean; note?: string | null;
-      keyMode?: CloudKeyMode; autoSeries?: string },
+      keyMode?: CloudKeyMode; autoSeries?: string; expectedSha256?: string },
     payload: Buffer | string,
     account?: {username: string | null; baseUrl: string},
     transfer?: CloudTransfer,
-  ): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number }> {
+  ): Promise<CloudUploadReceipt> {
     const epoch = this.accountEpoch;
     const baseUrl = await this.resolveBaseUrl();
     const token = await this.authToken(baseUrl, account);
@@ -699,6 +716,7 @@ export class PremiumClient {
       'x-seedhost-snapshot-id': meta.snapshotId,
       'x-seedhost-encrypted': meta.encrypted ? '1' : '0',
       ...(meta.keyMode ? { 'x-seedhost-key-mode': meta.keyMode } : {}),
+      ...(meta.expectedSha256 ? { 'x-seedhost-content-sha256': meta.expectedSha256 } : {}),
       ...(meta.autoSeries ? { 'x-seedhost-auto-series': meta.autoSeries } : {}),
       ...(meta.note ? { 'x-seedhost-note': encodeURIComponent(meta.note) } : {}),
     }, payload, () => this.confirmOwner(epoch, owner), transfer);
@@ -707,6 +725,7 @@ export class PremiumClient {
     if (status < 200 || status > 299) {
       throw new PremiumApiError(String(data?.error ?? `Cloud Sync upload failed (HTTP ${status})`), status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
     }
+    if (meta.expectedSha256 && sha256 !== meta.expectedSha256) throw new Error('The staged backup changed during upload. Check your Cloud backups before retrying.');
     const row = data.snapshot;
     if (!row || !/^[a-f0-9]{32}$/.test(row.id) || row.username !== owner || row.serverId !== meta.serverId ||
         row.snapshotId !== meta.snapshotId || row.game !== meta.game || row.encrypted !== meta.encrypted ||
@@ -715,7 +734,22 @@ export class PremiumClient {
         row.sizeBytes !== length || !sha256 || row.sha256 !== sha256) {
       throw new Error(UPLOAD_UNCONFIRMED);
     }
-    return data as { snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number };
+    const receipt: CloudUploadReceipt = { snapshot: row, usedBytes: data.usedBytes, quotaBytes: data.quotaBytes };
+    if (meta.autoSeries && row.automatic === true && typeof data.retentionRevision === 'string') {
+      // A failed or missing upload receipt can never trigger a delete. An unsuccessful rotation is not a failed upload.
+      try {
+        this.checkAccount(epoch);
+        const result = await this.requestJson<{ removed: number; usedBytes: number; more: boolean }>(
+          'POST', `/v1/cloud-sync/snapshots/${row.id}/confirm`, { revision: data.retentionRevision, sha256 });
+        if (!Number.isSafeInteger(result.removed) || result.removed < 0 || !Number.isSafeInteger(result.usedBytes)) throw new Error('Incomplete cleanup receipt');
+        receipt.usedBytes = result.usedBytes;
+        receipt.cleanup = { removed: result.removed, ...(result.more ? { warning: 'Older copies remain. Cleanup continues after the next automatic backup.' } : {}) };
+      } catch {
+        receipt.cleanup = { removed: 0, warning: 'Backup saved. Automatic cleanup could not be confirmed. Check older copies in Cloud backups.' };
+      }
+      await this.confirmOwner(epoch, owner);
+    }
+    return receipt;
   }
 
   /** Saves the backup to the new file `target`, checked against the digest the service recorded. */

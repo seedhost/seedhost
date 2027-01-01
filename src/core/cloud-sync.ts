@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { extractZip } from './server-zip.js';
 import { readSnapshot } from './snapshots.js';
 import { writeZip } from './zip.js';
-import type { CloudSnapshotView, PremiumClient } from './premium-client.js';
+import type { CloudUploadReceipt, PremiumClient } from './premium-client.js';
 import { reportTransfer, type CloudTransfer } from './cloud-transfer.js';
 
 const MAGIC = Buffer.from('SHSYNC01', 'ascii'); // 8 bytes
@@ -40,7 +40,7 @@ export function decryptCloudSyncBlob(envelope: Buffer, key: Buffer): Buffer {
 // Backups can be gigabytes, so packing, encrypting and restoring go through temporary files, never memory.
 
 /** Same envelope as `encryptCloudSyncBlob`: magic, IV, tag, ciphertext. */
-async function encryptFile(source: string, target: string, key: Buffer, zipBytes: number, transfer?: CloudTransfer): Promise<void> {
+async function encryptFile(source: string, target: string, key: Buffer, zipBytes: number, zipHash: string, transfer?: CloudTransfer): Promise<string> {
   const expected = createHash('sha256');
   let expectedHeader: Buffer;
   const iv = randomBytes(IV_LEN);
@@ -53,7 +53,11 @@ async function encryptFile(source: string, target: string, key: Buffer, zipBytes
     if (header.bytesWritten !== HEADER_LEN) throw new Error('Cloud Sync backup incomplete. Check free disk space and retry.');
     let written = 0;
     reportTransfer(transfer, 'encrypting', 0, zipBytes);
-    await pipeline(createReadStream(source), cipher, async function* (chunks: AsyncIterable<Buffer>) {
+    const input = createHash('sha256');
+    await pipeline(createReadStream(source), async function* (chunks: AsyncIterable<Buffer>) {
+      for await (const chunk of chunks) { input.update(chunk); yield chunk; }
+      if (input.digest('hex') !== zipHash) throw new Error('The backup archive changed before encryption. Nothing was uploaded.');
+    }, cipher, async function* (chunks: AsyncIterable<Buffer>) {
       for await (const chunk of chunks) {
         expected.update(chunk);
         written += chunk.length;
@@ -74,14 +78,17 @@ async function encryptFile(source: string, target: string, key: Buffer, zipBytes
     const failed = new Error('Cloud Sync could not verify the local backup. Check the drive and try again.');
     if ((await saved.stat()).size !== HEADER_LEN + zipBytes ||
         (await saved.read(header, 0, HEADER_LEN, 0)).bytesRead !== HEADER_LEN || !header.equals(expectedHeader)) throw failed;
+    const envelope = createHash('sha256').update(header);
     let checked = 0;
     reportTransfer(transfer, 'checking-encryption', 0, zipBytes);
     for await (const chunk of saved.createReadStream({ start: HEADER_LEN, autoClose: false })) {
       actual.update(chunk);
+      envelope.update(chunk);
       checked += chunk.length;
       reportTransfer(transfer, 'checking-encryption', checked, zipBytes);
     }
     if (!actual.digest().equals(expected.digest())) throw failed;
+    return envelope.digest('hex');
   } finally { await saved.close(); }
 }
 
@@ -150,7 +157,7 @@ export async function uploadServerSnapshotToCloud(options: {
   automatic?: boolean;
   passphrase?: string;
   transfer?: CloudTransfer;
-}): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number; fileCount: number }> {
+}): Promise<CloudUploadReceipt & { fileCount: number }> {
   // Reading the manifest, packing and sealing may span a sign-out and sign-in, even to the same name.
   const generation = options.client.accountGeneration;
   const { transfer } = options;
@@ -171,7 +178,7 @@ export async function uploadServerSnapshotToCloud(options: {
     const total = manifest.files.reduce((sum, file) => sum + file.size, 0);
     reportTransfer(transfer, 'packing', 0, total);
     const entries = manifest.files.map(file => ({ name: file.path, expected: file, file: path.join(options.storeDir, 'objects', file.hash) }));
-    const { bytes } = await writeZip(zip, entries, {
+    const { bytes, sha256 } = await writeZip(zip, entries, {
       signal: transfer?.signal,
       onPacked: done => reportTransfer(transfer, 'packing', done, total),
       onVerified: (done, size) => reportTransfer(transfer, 'checking-archive', done, size),
@@ -180,7 +187,8 @@ export async function uploadServerSnapshotToCloud(options: {
     // Compressed size is known now. Count the authenticated envelope too; never evict a good backup to make room.
     await options.client.checkCloudCapacity?.(bytes + HEADER_LEN, transfer?.signal);
     checkAccount();
-    await encryptFile(zip, sealed, key, bytes, transfer);
+    if (!sha256) throw new Error('The backup archive is missing its verification record.');
+    const expectedSha256 = await encryptFile(zip, sealed, key, bytes, sha256, transfer);
     await rm(zip, { force: true });
     checkAccount();
     const result = await options.client.uploadCloudSnapshot(
@@ -189,7 +197,7 @@ export async function uploadServerSnapshotToCloud(options: {
         serverName: options.serverName,
         game: options.game,
         snapshotId: options.snapshotId,
-        encrypted: true, keyMode,
+        encrypted: true, keyMode, expectedSha256,
         // A second PC or a regenerated local key must not prune this PC's automatic copies.
         // Never derive a public identifier from a passphrase.
         ...(options.automatic ? { autoSeries: createHmac('sha256', key).update(`seedhost-auto-v1:${options.serverId}`).digest('hex').slice(0, 32) } : {}),

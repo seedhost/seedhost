@@ -16,6 +16,7 @@ import {
 import { currentPeriodYm, PremiumStore, type AiUsageRecord, type CloudSnapshotRecord, type PremiumUserRecord } from './store.js';
 import { LocalDiskObjectStore, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
 import type { CloudHome } from '../cloud/cloud-home.js';
+import { rotateAutomaticBackups, validCloudRetention } from './cloud-retention.js';
 import {
   createStripeModularCheckout,
   createStripePortalSession,
@@ -941,6 +942,33 @@ export class PremiumService {
     }
 
     // ---- Cloud Sync Snapshots (15 GB / 50 GB Encrypted World Storage) ----
+    if (method === 'POST' && pathname === '/v1/cloud-sync/retention') {
+      const policy = await readJsonBody(req, 1024);
+      if (!validCloudRetention(policy)) throw new HttpError(400, 'Choose 1–30 automatic backups, or turn cleanup off.');
+      if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Try again.');
+      const plan = this.store.getEntitlements(username);
+      if (policy.keepAutomatic !== null && (!plan.active || plan.cloudSyncTier === 'none')) {
+        throw new HttpError(402, 'Only an active Cloud Sync plan can turn on automatic cleanup.');
+      }
+      this.store.setCloudRetention(username, policy);
+      sendJson(res, 200, policy);
+      return;
+    }
+    const rotate = /^\/v1\/cloud-sync\/snapshots\/([a-f0-9]{32})\/confirm$/.exec(pathname);
+    if (method === 'POST' && rotate) {
+      const body = await readJsonBody(req, 1024);
+      const replacement = this.store.getCloudSnapshot(username, rotate[1]!);
+      if (Object.keys(body).sort().join(',') !== 'revision,sha256' || !replacement || replacement.sha256 !== body.sha256 ||
+          typeof body.revision !== 'string') throw new HttpError(409, 'Could not confirm the new automatic backup.');
+      const stillSignedIn = () => !req.aborted && !res.destroyed && this.requireAuth(req) === username;
+      const result = await rotateAutomaticBackups({ store: this.store, objects: this.objectStore, busy: this.deletions,
+        replacement, revision: body.revision, stillSignedIn }).catch(() => {
+        throw new HttpError(409, 'The new backup was saved. Automatic cleanup was not confirmed.');
+      });
+      if (!stillSignedIn()) throw new HttpError(409, 'Cloud account changed. Check your backups.');
+      sendJson(res, 200, { ...result, ...this.cloudUsage(username) });
+      return;
+    }
     if (method === 'GET' && pathname === '/v1/cloud-sync/capacity') {
       const plan = this.store.getEntitlements(username);
       sendJson(res, 200, { ...this.cloudUsage(username, plan.cloudSyncQuotaBytes), entitled: plan.active && plan.cloudSyncTier !== 'none' });
@@ -960,7 +988,7 @@ export class PremiumService {
       sendJson(res, 200, {
         entitled: entitlements.active && entitlements.cloudSyncTier !== 'none',
         ...this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
-        worlds: this.store.cloudWorlds(username),
+        worlds: this.store.cloudWorlds(username), retention: this.store.cloudRetention(username),
         snapshots: snapshots.slice(0, 200).map(snapshotView),
         nextCursor: snapshots.length > 200 ? snapshots[199]!.id : null,
       });
@@ -984,6 +1012,10 @@ export class PremiumService {
       const encrypted = req.headers['x-seedhost-encrypted'] !== '0';
       const keyMode = req.headers['x-seedhost-key-mode'] ?? 'unknown';
       const autoSeries = req.headers['x-seedhost-auto-series'] ?? null;
+      const expectedDigest = req.headers['x-seedhost-content-sha256'];
+      if ((autoSeries !== null || expectedDigest !== undefined) && (typeof expectedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(expectedDigest))) {
+        throw new HttpError(400, 'Missing or invalid Cloud Sync verification details.');
+      }
       if ((keyMode !== 'device' && keyMode !== 'passphrase' && keyMode !== 'unknown') ||
           (!encrypted && keyMode !== 'unknown') ||
           (autoSeries !== null && (keyMode !== 'device' || typeof autoSeries !== 'string' || !/^[a-f0-9]{32}$/.test(autoSeries)))) {
@@ -994,6 +1026,8 @@ export class PremiumService {
         sendJson(res, 400, { error: 'Missing or invalid serverId / snapshotId headers' });
         return;
       }
+      // Pin the choice at the beginning of this upload. Selecting a count is not a command to delete now.
+      const retention = autoSeries ? this.store.retentionPolicy(username, serverId, game) : null;
       // Bound disk use on the shared host and serialize quota checks for each account.
       const remaining = this.cloudUsage(username, entitlements.cloudSyncQuotaBytes).availableBytes;
       const max = Math.min(this.maxSnapshotBytes, remaining);
@@ -1029,6 +1063,7 @@ export class PremiumService {
           await output.sync();
         } finally { await output.close(); }
         const sha256 = digest.digest('hex');
+        if (expectedDigest && expectedDigest !== sha256) throw new HttpError(400, 'The backup changed during upload. No new copy was saved.');
         const objectKey = `users/${username}/worlds/${serverId}/${snapshotId}-${randomUUID()}.shsync`;
         const checkPublication = () => {
           if (req.aborted || res.destroyed) throw new HttpError(409, 'The backup was interrupted.');
@@ -1054,7 +1089,8 @@ export class PremiumService {
           if (!this.store.hasSnapshotCopy(objectKey)) await this.objectStore.deleteObject(objectKey).catch(() => undefined);
           throw error;
         }
-        sendJson(res, 201, { snapshot: snapshotView(record), ...this.cloudUsage(username, quotaBytes) });
+        sendJson(res, 201, { snapshot: snapshotView(record), ...this.cloudUsage(username, quotaBytes),
+          ...(retention ? { retentionRevision: retention.revision } : {}) });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOSPC') {
           throw new HttpError(507, 'Cloud storage is out of space. Keep your local backup and try again later.');

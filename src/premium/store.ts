@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { validCloudRetention, type CloudRetention } from './cloud-retention.js';
 import {
   EMPTY_SELECTION,
   entitlementsForSelection,
@@ -149,6 +150,11 @@ export class PremiumStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_cloud_snapshots_user ON cloud_snapshots(username, created_at DESC);
+      CREATE TABLE IF NOT EXISTS cloud_retention (
+        username TEXT NOT NULL, server_id TEXT NOT NULL, game TEXT NOT NULL,
+        keep_automatic INTEGER NOT NULL CHECK(keep_automatic BETWEEN 1 AND 30), revision TEXT NOT NULL,
+        PRIMARY KEY (username, server_id, game)
+      );
       CREATE TABLE IF NOT EXISTS checkout_attempts (
         username TEXT PRIMARY KEY,
         attempt_id TEXT NOT NULL UNIQUE,
@@ -235,7 +241,7 @@ export class PremiumStore {
     // First visit since accounts have IDs: collect what earlier names of this account hold.
     for (const name of identity.previous) {
       if (name === identity.username || this.accountIdOf(name)) continue;
-      const held = ['premium_users', 'cloud_snapshots', 'ai_usage', 'checkout_attempts']
+      const held = ['premium_users', 'cloud_snapshots', 'cloud_retention', 'ai_usage', 'checkout_attempts']
         .some(table => this.db.prepare(`SELECT 1 FROM ${table} WHERE username = ? LIMIT 1`).get(name));
       if (held) moves.push({ from: name, to: identity.username });
     }
@@ -261,6 +267,8 @@ export class PremiumStore {
       this.db.prepare('DELETE FROM ai_usage WHERE username = ?').run(from);
       this.db.prepare('UPDATE ai_holds SET username = ? WHERE username = ?').run(to, from);
       this.db.prepare('UPDATE cloud_snapshots SET username = ? WHERE username = ?').run(to, from);
+      this.db.prepare('UPDATE OR IGNORE cloud_retention SET username = ? WHERE username = ?').run(to, from);
+      this.db.prepare('DELETE FROM cloud_retention WHERE username = ?').run(from);
       this.db.prepare('UPDATE sessions SET username = ? WHERE username = ?').run(to, from);
       this.db.prepare('UPDATE OR IGNORE checkout_attempts SET username = ? WHERE username = ?').run(to, from);
       if (account) this.linkAccount(account, to);
@@ -555,6 +563,46 @@ export class PremiumStore {
   }
 
   // ---- Cloud Sync Snapshots ----
+
+  setCloudRetention(username: string, policy: CloudRetention): void {
+    if (!validCloudRetention(policy)) throw new Error('Choose 1–30 automatic backups, or turn cleanup off.');
+    const { serverId, game, keepAutomatic } = policy;
+    const key = [username.toLowerCase(), serverId, game];
+    if (keepAutomatic === null) {
+      this.db.prepare('DELETE FROM cloud_retention WHERE username = ? AND server_id = ? AND game = ?').run(...key);
+      return;
+    }
+    this.db.prepare(`INSERT INTO cloud_retention (username, server_id, game, keep_automatic, revision) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(username, server_id, game) DO UPDATE SET keep_automatic = excluded.keep_automatic, revision = excluded.revision`)
+      .run(...key, keepAutomatic, randomUUID());
+  }
+
+  cloudRetention(username: string): CloudRetention[] {
+    return this.db.prepare(`SELECT server_id, game, keep_automatic FROM cloud_retention WHERE username = ? ORDER BY server_id, game`)
+      .all(username.toLowerCase()).map(row => ({ serverId: String(row.server_id), game: row.game === 'rust' ? 'rust' : 'minecraft',
+        keepAutomatic: Number(row.keep_automatic) }));
+  }
+
+  retentionPolicy(username: string, serverId: string, game: string) {
+    const row = this.db.prepare('SELECT keep_automatic, revision FROM cloud_retention WHERE username = ? AND server_id = ? AND game = ?')
+      .get(username.toLowerCase(), serverId, game);
+    if (!row) return null;
+    const keepAutomatic = Number(row.keep_automatic);
+    if (!validCloudRetention({ serverId, game, keepAutomatic })) throw new Error('Invalid retention policy');
+    return { revision: String(row.revision), keepAutomatic };
+  }
+
+  nextAutomaticRemoval(proof: CloudSnapshotRecord, keep: number): CloudSnapshotRecord | null {
+    // rowid reflects commit order even when clocks move backwards. Only this PC's new-format automatic
+    // backups are eligible. Manual, older, passphrase, other game and other world backups cannot match.
+    const rows = this.db.prepare(`SELECT * FROM cloud_snapshots WHERE username = ? AND server_id = ? AND game = ?
+        AND encrypted = 1 AND key_mode = 'device' AND auto_series = ? ORDER BY rowid DESC LIMIT ?`)
+      .all(proof.username, proof.serverId, proof.game, proof.autoSeries, keep + 1);
+    if (!rows[0] || rows[0].id !== proof.id || rows[0].sha256 !== proof.sha256 || rows[0].object_key !== proof.objectKey) {
+      throw new Error('The latest automatic backup changed.');
+    }
+    return rows[keep] ? snapshotRecord(rows[keep]) : null;
+  }
 
   cloudTotals(username: string): { soloBytes: number; snapshotCount: number } {
     const row = this.db.prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS total, COUNT(*) AS count
