@@ -25,7 +25,7 @@ export interface CloudSetupDeps {
 }
 
 /** Errors the owner's approval may hit only because SeedHost Cloud hasn't asked yet; anything else stops the setup. */
-const NOT_ASKED_YET = /not asking to keep this group online|is moving to another PC/i;
+const NOT_ASKED_YET = /not asking to keep this group online|is moving to [^;]+PC; try again/i;
 
 export class CloudSetupError extends Error {
   constructor(message: string, readonly requiredAddon?: string) { super(message); this.name = 'CloudSetupError'; }
@@ -85,7 +85,13 @@ export async function keepGroupInCloud(deps: CloudSetupDeps): Promise<CloudGroup
     if (Date.now() > deadline) throw new CloudSetupError('The move is taking longer than expected. Check the group status before trying again.');
     if (!approved) {
       try { await deps.approve(device); approved = true; }
-      catch (error) { if (!NOT_ASKED_YET.test(String((error as Error)?.message))) throw error; }
+      catch (error) {
+        if (!NOT_ASKED_YET.test(String((error as Error)?.message))) {
+          // The answer can land and the move finish before the status read behind it. Ask Cloud before failing.
+          const now = await mine().catch(() => null);
+          if (now?.current?.state !== 'serving') throw error;
+        }
+      }
     }
     ({ info, current } = await mine());
     if (info.cloudDevice !== device) throw new CloudSetupError('The cloud device changed. Check the group status before trying again.');

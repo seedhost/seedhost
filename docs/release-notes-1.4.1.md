@@ -33,6 +33,7 @@ Version 1.4.0 was tagged but never published: a test failed on the Windows build
 - Backups show group homes, space still being freed and returned copies separately.
 - Invites and approvals check that the person still owns the group and has the right server selected.
 - A lapsed group explains how to move the world back to your PC.
+- Setting up a group in SeedHost Cloud no longer reports a failure when the cloud PC starts taking over right away.
 
 **For self-hosted services**
 

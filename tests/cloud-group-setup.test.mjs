@@ -133,3 +133,27 @@ for (const mismatch of ['device', 'group', 'status', 'lapse']) {
     assert.equal(approvals, mismatch === 'status' || mismatch === 'lapse' ? 1 : 0);
   });
 }
+
+// The owner's status is read again around the approval. Cloud can start taking over between the two,
+// and the relay refuses reads while a move is under way.
+for (const refusal of [
+  'Relay refused: This group is moving to SeedHost Cloud’s PC; try again in a minute.',
+  'The account could not be confirmed after approval.',
+]) {
+  test(`a move that started despite a refused follow-up is not reported as failed: ${refusal.slice(0, 40)}`, async t => {
+    const f = await fixture(t);
+    const { service, cloud, setup } = await signedIn(t, f);
+    service.store.upsertUserSubscription({ username: 'angel', status: 'active', selection: { agent: 'none', cloudSync: 'sync_15gb' } });
+    let sent = false;
+    const result = await setup({ approve: async device => {
+      if (!sent) {
+        await relayKeepOnlineApprove(f.owner.identity, f.peer, device, true);
+        sent = true;
+        // The second case surfaces only once the move has finished.
+        if (!refusal.startsWith('Relay')) while ((await cloud.ownerGroups('angel'))[0]?.state !== 'serving') await new Promise(r => setTimeout(r, 25));
+      }
+      throw new Error(refusal);
+    } });
+    assert.equal(result.state, 'serving');
+  });
+}
