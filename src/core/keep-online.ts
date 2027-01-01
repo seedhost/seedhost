@@ -19,6 +19,7 @@ export type { AlwaysOnMode } from './relay-friends-store.js';
 export interface AlwaysOnView {
   alwaysOn: {
     mode: AlwaysOnMode; device: string; deviceName: string; since: number; migrated: boolean;
+    cloudHome?: boolean;
     address?: string | null;
     addressPhase?: 'online' | 'setup' | 'needs-setup' | 'error' | null;
     addressDetail?: string | null;
@@ -50,6 +51,8 @@ async function ask(identity: PeerIdentity, relay: RelayPeer, frame: Record<strin
 }
 
 const PLAYIT_HOST = /^[a-z0-9][a-z0-9-]{0,62}\.(?:tun\.ply\.gg|(?:[a-z0-9]{1,8}\.)?joinmc\.link)$/;
+// The display hint doesn't authorize a move. Keep the existing Playit allowlist for ordinary PCs.
+const CLOUD_HOST = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){2,31}\.play\.seedhost\.org$/;
 const PHASES = new Set(['online', 'setup', 'needs-setup', 'error']);
 
 function parseView(reply: Record<string, unknown>): AlwaysOnView {
@@ -59,12 +62,15 @@ function parseView(reply: Record<string, unknown>): AlwaysOnView {
   if (on !== null && (!on || !alwaysOnModeOK(on.mode) || !fingerprintOK(on.device) || !time(on.since) || typeof on.migrated !== 'boolean')) throw new Error('Invalid always-on reply');
   if (req !== null && (!req || !alwaysOnModeOK(req.mode) || !fingerprintOK(req.device) || typeof req.approved !== 'boolean' || !time(req.at))) throw new Error('Invalid always-on reply');
   if (typeof reply.moving !== 'boolean' || typeof reply.youKeepItOnline !== 'boolean' || typeof reply.youOwn !== 'boolean') throw new Error('Invalid always-on reply');
-  const parsedAddr = on && typeof on.address === 'string' && PLAYIT_HOST.test(on.address) ? on.address : on?.address === null ? null : undefined;
+  const cloudHome = on?.cloudHome === true && on.mode === 'address';
+  const host = cloudHome ? CLOUD_HOST : PLAYIT_HOST;
+  const parsedAddr = on && typeof on.address === 'string' && host.test(on.address) ? on.address : on?.address === null ? null : undefined;
   const parsedPhase = on && typeof on.addressPhase === 'string' && PHASES.has(on.addressPhase) ? on.addressPhase as 'online' | 'setup' | 'needs-setup' | 'error' : on?.addressPhase === null ? null : undefined;
   const parsedDetail = on && typeof on.addressDetail === 'string' ? on.addressDetail.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 400) : on?.addressDetail === null ? null : undefined;
   return {
     alwaysOn: on ? {
       mode: on.mode as AlwaysOnMode, device: on.device as string, deviceName: friendName(on.deviceName, 100), since: on.since as number, migrated: on.migrated as boolean,
+      ...(cloudHome ? { cloudHome: true } : {}),
       ...(parsedAddr !== undefined ? { address: parsedAddr } : {}),
       ...(parsedPhase !== undefined ? { addressPhase: parsedPhase } : {}),
       ...(parsedDetail !== undefined ? { addressDetail: parsedDetail } : {}),

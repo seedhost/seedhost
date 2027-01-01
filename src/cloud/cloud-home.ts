@@ -397,7 +397,7 @@ export class CloudHome {
     const host = new AlwaysOnHost(record.root, identity, {
       host: '127.0.0.1', port: 0, discoveryPort: 0, vault, ...(storage ? { storageTier: storage } : {}),
       loadGroupIdentity: (root: string) => loadIdentity(root, vault, { requireExisting: true }),
-      localDevice: () => this.fingerprint,
+      localDevice: () => this.fingerprint, cloudHome: true,
       ...(this.options.directory ? { directory: this.options.directory } : {}),
     });
     try {
@@ -415,6 +415,8 @@ export class CloudHome {
       if (storage) await storage.ensure((await host.groupRelay?.custody())?.snapshotId);
       if (this.closed || record.releasedAt) throw new Error('The cloud host stopped while starting the group.');
       this.served.set(record.group, { record, host, gamePort, ...(storage ? { storage } : {}) });
+      // Members get the same routed address as the owner, only once it resolves to a ready home.
+      relay?.setKeepOnlineAddress({ address: `${record.label}.${this.suffix}`, phase: 'online', detail: null });
     } catch (error) { await host.close().catch(() => undefined); await storage?.close(); throw error; }
   }
 

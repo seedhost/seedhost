@@ -3347,6 +3347,7 @@
     const serving = g?.state === 'serving';
     if (serving && (typeof g.address !== 'string' || !g.address.startsWith(`${g.label}.`) || g.address.length > 253 ||
         !g.address.split('.').every(s => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(s)))) return null;
+    if (serving && k.addressSource === 'cloud' && k.address && k.address !== g.address) return null;
     const moving = cloudMoves.get(fingerprint) === cloudSession || g?.state === 'moving';
     if (!moving && !serving && k.mode !== 'off') return null;
     const blocked = moving || cloudMoves.has(fingerprint) || isBusy() || Boolean(keepOnlineTurning);
@@ -3364,6 +3365,12 @@
     if (!card) return;
     const view = cloudGroupView();
     if (card.hidden !== !view) card.hidden = !view;
+    // Older homes don't advertise the Cloud role, so also respect the owner's confirmed receipt.
+    const genericOff = $('keep-online-owner-off');
+    if (genericOff) {
+      genericOff.hidden = (keepOnline ?? keepOnlineLast)?.addressSource === 'cloud' || !!(view?.serving || view?.moving);
+      if (genericOff.hidden) genericOff.disabled = true;
+    }
     if (!view) {
       setText($('cloud-group-address'), ''); setText($('cloud-group-status'), '');
       $('cloud-group-address-row').hidden = true;
@@ -3467,7 +3474,7 @@
     const ownerBusy = !showOwnerActions || offline || isBusy() || Boolean(pending);
     for (const id of ['keep-online-owner-off', 'keep-online-owner-move', 'keep-online-move-here', 'keep-online-move-cancel']) {
       const btn = $(id);
-      if (btn) btn.disabled = id === 'keep-online-move-cancel' ? (isBusy() || Boolean(pending)) : ownerBusy;
+      if (btn) btn.disabled = id === 'keep-online-move-cancel' ? (isBusy() || Boolean(pending)) : ownerBusy || btn.hidden;
     }
     const sw = $('keep-online-switch');
     const nextChecked = pending ? pending.mode !== 'off' : on;
@@ -3740,7 +3747,7 @@
     void setKeepOnline(wanted ? ($('keep-online-mode-server').checked ? 'server' : 'address') : 'off');
   });
   $('keep-online-owner-off')?.addEventListener('click', () => {
-    if ($('keep-online-owner-off').disabled) return;
+    if ($('keep-online-owner-off').disabled || $('keep-online-owner-off').hidden) return;
     keepOnlineMoveOpen = false;
     void setKeepOnline('off');
   });

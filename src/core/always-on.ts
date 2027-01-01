@@ -150,7 +150,7 @@ export class AlwaysOnHost {
     /** The SeedHost device on this PC: the group address listens only where that device keeps the group online. */
     localDevice?: () => string | undefined;
     /** Durable storage behind the group's stored world (SeedHost Cloud only). */
-    storageTier?: RelayStorageTier } = {}) {
+    storageTier?: RelayStorageTier; cloudHome?: boolean } = {}) {
     const reserved = options.reservedGamePorts;
     if (reserved !== undefined && (!Array.isArray(reserved) || Array.from(reserved).some(port => !Number.isInteger(port) || port < 1 || port > 65535))) {
       throw new Error('reservedGamePorts must be an array of integer ports between 1 and 65535');
@@ -370,7 +370,10 @@ export class AlwaysOnHost {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Invalid relay-advertise.json; it was left unchanged', { cause: error });
       }
     }
-    const relay = new RelayNode(this.root, this.identity, { log: () => undefined, vault: this.options.vault, ...(this.options.storageTier ? { storageTier: this.options.storageTier } : {}) });
+    const relay = new RelayNode(this.root, this.identity, {
+      log: () => undefined, vault: this.options.vault, cloudHome: this.options.cloudHome === true,
+      ...(this.options.storageTier ? { storageTier: this.options.storageTier } : {}),
+    });
     relay.publishStoppedInitial = this.options.publishStoppedInitial;
     await relay.open();
     // A group that moved to the PC that keeps it online is never served here again (docs/always-on.md).

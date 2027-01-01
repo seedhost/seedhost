@@ -77,6 +77,8 @@ export interface RelayOptions {
   yieldWaitMs?: number;
   /** Optional durable storage behind this relay's store (SeedHost Cloud): see RelayStorageTier. */
   storageTier?: RelayStorageTier;
+  /** A managed group can only stop serving via a verified home move, never a PC's off switch. */
+  cloudHome?: boolean;
 }
 
 /**
@@ -259,6 +261,7 @@ export class RelayNode {
   private readonly hostSessionPingMs: number;
   private readonly hostSessionSilenceMs: number;
   private readonly storageTier?: RelayStorageTier;
+  private readonly cloudHome: boolean;
 
   constructor(readonly root: string, readonly identity: PeerIdentity, options: RelayOptions = {}) {
     this.keepRevisions = options.keepRevisions ?? 10;
@@ -271,6 +274,7 @@ export class RelayNode {
     this.log = options.log ?? ((line) => console.log(line));
     this.vault = options.vault;
     this.storageTier = options.storageTier;
+    this.cloudHome = options.cloudHome === true;
     const rl = options.consoleCommandRateLimit;
     this.consoleCommandRateLimit = {
       max: rl && Number.isSafeInteger(rl.max) && rl.max >= 1 ? rl.max : 5,
@@ -1205,6 +1209,7 @@ export class RelayNode {
     const addr = on ? this.keepOnlineAddr : null;
     return { type: 'relay-always-on',
       alwaysOn: on ? { mode: on.mode, device: on.device, deviceName: this.nameOf(on.device) ?? 'a PC that left', since: on.since, migrated: on.migrated === true,
+        ...(this.cloudHome ? { cloudHome: true } : {}),
         ...(addr ? { address: addr.address, addressPhase: addr.phase, addressDetail: addr.detail } : {}) } : null,
       request: ask ? { device: ask.device, deviceName: this.nameOf(ask.device) ?? 'a PC that left', mode: ask.mode, approved: ask.approved, at: ask.at } : null,
       moving: Boolean(this.config.moving), youKeepItOnline: on?.device === source, youOwn: this.config.owner === source,
@@ -1291,6 +1296,7 @@ export class RelayNode {
       if (config.moving || config.movedTo) throw new Error('This group is moving to another PC; try again in a minute');
       this.requireMember(source, config);
       if (config.owner !== source) throw new Error('Only the group owner can turn Keep this group online off from another PC');
+      if (this.cloudHome) throw new Error('Move the group back to a PC before turning off Keep online.');
       delete config.alwaysOn;
       delete config.keepOnline;
       config.alwaysOnDecided = true;

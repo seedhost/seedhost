@@ -108,14 +108,14 @@ export interface KeepOnlineStatus {
   youOwn: boolean;
   /** The group owner's name (null when the group runs an older version). */
   ownerName: string | null;
-  /** The group's address (only known on the PC that keeps it online). */
+  /** The address announced by this group's current keeper, if known. */
   address: string | null;
   addressState: string | null;
   addressDetail: string | null;
   addressPhase: KeepOnlineAddressPhase | null;
   addressAction: KeepOnlineAddressAction | null;
   /** 'group': the group's own address (the one friends already use); 'this-pc': a tunnel on this PC's own agent. */
-  addressSource: 'group' | 'this-pc' | null;
+  addressSource: 'group' | 'this-pc' | 'cloud' | null;
   /** Fine-grained stage for step-by-step setup clarity. */
   addressStep?: KeepOnlineAddressStep | null;
   /** Active playit approval URL while waiting for the user to approve. */
@@ -635,7 +635,7 @@ export class KeepOnlineService {
         void this.deps.publicAddress.refreshGroupGateway?.(fingerprint, false).catch(() => undefined);
       }
       address = await this.addressView(fingerprint, local.relay);
-    } else if (view.alwaysOn && (view.alwaysOn.address !== undefined || view.alwaysOn.addressPhase !== undefined)) {
+    } else if (view.alwaysOn && (view.alwaysOn.cloudHome || view.alwaysOn.address !== undefined || view.alwaysOn.addressPhase !== undefined)) {
       const rPhase = view.alwaysOn.addressPhase ?? null;
       address = {
         address: view.alwaysOn.address ?? null,
@@ -643,7 +643,7 @@ export class KeepOnlineService {
         addressDetail: view.alwaysOn.addressDetail ?? null,
         addressPhase: rPhase,
         addressAction: null,
-        addressSource: null,
+        addressSource: view.alwaysOn.cloudHome ? 'cloud' : null,
       };
     } else {
       address = { address: null, addressState: null, addressDetail: null, addressPhase: null, addressAction: null, addressSource: null };

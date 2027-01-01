@@ -268,3 +268,43 @@ test('Returning from Premium rechecks group access instead of showing the previo
   assert.equal(await text('#cloud-group-on'), 'Turn on');
   assert.equal((await read()).calls.some(c => c.method === 'cloudKeepGroup'), false);
 });
+
+const managed = { mode: 'address', keptBy: 'Group home', addressSource: 'cloud', address: serving.address,
+  online: true, addressState: 'reachable', addressPhase: 'online' };
+
+test('An owner moves a managed home back rather than disabling it in place; a member can copy the right address', async () => {
+  await open(on, { keptOn: managed });
+  await page.waitForSelector('#cloud-group-address');
+  assert.equal(await page.locator('#keep-online-owner-off').isVisible(), false);
+  assert.equal(await page.locator('#keep-online-owner-off').isDisabled(), true);
+  assert.equal(await page.locator('#cloud-group-off').isEnabled(), true);
+  await page.evaluate(() => document.getElementById('keep-online-owner-off').dispatchEvent(new Event('click')));
+  await frames();
+  assert.equal((await read()).calls.some(c => c.method === 'keepOnlineSet'), false);
+  assert.equal(await page.locator('#header-address-bubble').getAttribute('data-address'), serving.address);
+  await open(signedOut, { youOwn: false, keptOn: managed });
+  assert.equal(await visible(), false);
+  assert.equal(await page.locator('#header-address-bubble').getAttribute('data-address'), serving.address);
+  assert.equal(await page.locator('#keep-online-address code').textContent(), serving.address);
+  assert.equal(await page.locator('#keep-online-address-copy').isEnabled(), true);
+});
+
+test('The owner can start a verified PC return from Sharing even when Premium is unreachable', async () => {
+  await open({ ...signedOut, unavailable: true }, { keptOn: managed });
+  assert.equal(await visible(), false);
+  assert.equal(await page.locator('#keep-online-owner-off').isVisible(), false);
+  await page.click('#keep-online-owner-move');
+  await page.click('#keep-online-move-here');
+  await page.waitForFunction(() => window.dashboardFixture.read().calls.some(c => c.method === 'keepOnlineSet'));
+  assert.deepEqual((await read()).calls.filter(c => c.method === 'keepOnlineSet').map(c => c.payload), [{ fingerprint: pin, mode: 'address' }]);
+});
+
+test('A current Cloud receipt also protects an older keeper, and a mismatched address never offers Copy', async () => {
+  await open(on, { keptOn: { mode: 'address', keptBy: 'SeedHost Cloud' } });
+  await page.waitForSelector('#cloud-group-address');
+  assert.equal(await page.locator('#keep-online-owner-off').isVisible(), false);
+  await open(on, { keptOn: { ...managed, address: 'other.play.seedhost.org' } });
+  await frames();
+  assert.equal(await page.locator('#cloud-group-copy').isVisible(), false);
+  assert.equal(await text('#cloud-group-address'), '');
+});
