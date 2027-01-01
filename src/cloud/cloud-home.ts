@@ -3,7 +3,8 @@
 // and stored world in its own folder and is served by an ordinary AlwaysOnHost in "Address + hand-offs" mode (the cloud
 // never runs Minecraft). Groups arrive through the same crash-safe home move a member's PC uses.
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, realpath, rename, rm, stat, writeFile, access } from 'node:fs/promises';
+import { mkdir, readdir, realpath, rm, stat, writeFile, access } from 'node:fs/promises';
+import { durableWriteJson } from '../core/atomic-fs.js';
 import path from 'node:path';
 import { AlwaysOnHost } from '../core/always-on.js';
 import type { AccountEndpoint } from '../core/accounts.js';
@@ -60,6 +61,7 @@ const clean = (error: unknown) => String((error as Error)?.message ?? error).rep
 export class CloudHome {
   private readonly served = new Map<string, Served>();
   private records: CloudGroupRecord[] = [];
+  private recordWrites: Promise<void> = Promise.resolve();
   private purgeTimer: NodeJS.Timeout | undefined;
   /** Groups SeedHost Cloud keeps online now (released groups only wait for their durable copy to be deleted). */
   private get active(): CloudGroupRecord[] { return this.records.filter(r => !r.releasedAt); }
@@ -143,12 +145,7 @@ export class CloudHome {
 
   /** The owner changed their SeedHost username: their groups, and any takeover under way, stay theirs. */
   async renameOwner(from: string, to: string): Promise<void> {
-    for (const job of this.jobs.values()) if (job.owner === from) job.owner = to;
-    for (const move of this.incoming.values()) if (move.owner === from) move.owner = to;
-    const mine = this.records.filter(r => r.owner === from);
-    if (!mine.length) return;
-    for (const record of mine) record.owner = to;
-    await this.saveRecords();
+    await this.saveRecords({ from, to });
   }
 
   /** What an owner sees: their groups in SeedHost Cloud plus any takeover in progress or failed. */
@@ -391,12 +388,21 @@ export class CloudHome {
     await this.saveRecords();
   }
 
-  private async saveRecords(): Promise<void> {
-    await mkdir(this.root, { recursive: true });
-    const temporary = `${this.recordsFile}.${randomUUID()}.tmp`;
-    const handle = await open(temporary, 'wx', 0o600);
-    try { await handle.writeFile(JSON.stringify({ version: 1, groups: this.records })); await handle.sync(); } finally { await handle.close(); }
-    await rename(temporary, this.recordsFile);
+  private saveRecords(move?: { from: string; to: string }): Promise<void> {
+    // Keep saves in order. An older filesystem operation must not resurrect a home or reverse an account move.
+    const write = this.recordWrites.then(async () => {
+      if (!move || this.records.some(row => row.owner === move.from)) {
+        const groups = this.records.map(row => move && row.owner === move.from ? { ...row, owner: move.to } : row);
+        await durableWriteJson(this.recordsFile, { version: 1, groups }, { ensureDir: true, verify: true });
+      }
+      if (!move) return;
+      // Only publish an account change in memory after disk verification. A failed login can retry it safely.
+      for (const record of this.records) if (record.owner === move.from) record.owner = move.to;
+      for (const job of this.jobs.values()) if (job.owner === move.from) job.owner = move.to;
+      for (const incoming of this.incoming.values()) if (incoming.owner === move.from) incoming.owner = move.to;
+    });
+    this.recordWrites = write.catch(() => undefined);
+    return write;
   }
 
   /** Wait until every resting world is copied to durable storage. */
@@ -419,6 +425,7 @@ export class CloudHome {
       await served.storage?.close().catch(() => undefined);
     }
     this.served.clear();
+    await this.recordWrites;
   }
 }
 

@@ -127,7 +127,7 @@ async function collect(root: string, paths: string[], ledgers: Map<string, Owner
     }
   };
   const walk = async (rel: string): Promise<void> => {
-    if (groupTemporary.test(rel)) return;
+    if (groupTemporary.test(rel) || /^cloud\/groups\/[a-f0-9-]{36}\.staging$/.test(rel)) return;
     const abs = path.join(root, ...rel.split('/'));
     let info; try { info = await lstat(abs); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     if (info.isSymbolicLink()) return;
