@@ -292,3 +292,20 @@ for (const stopped of [true, false]) {
     await verifyCopy(root, copy.archivePath, marker);
   });
 }
+
+test('A damaged local backup and an unavailable drive give different mirror warnings; external copies are kept', async t => {
+  const { app, server, drive } = await fixture(t);
+  await app.setBackupMirrorDir(server.id, drive);
+  const first = await app.mirrorLatestBackup(server.id);
+  const old = await fs.readFile(first.archivePath);
+  const saved = app.selectedServer(server.id);
+  const manifest = path.join(saved.storeDir, 'snapshots', `${saved.snapshotId}.json`);
+  const good = await fs.readFile(manifest);
+  await fs.writeFile(manifest, 'damaged');
+  assert.match(await app.maybeMirrorSnapshot(saved), /check the local backup/i);
+  await fs.writeFile(manifest, good);
+  await fs.rename(drive, drive + '-offline');
+  assert.match(await app.maybeMirrorSnapshot(saved), /check the drive/i);
+  await fs.rename(drive + '-offline', drive);
+  assert.ok((await fs.readFile(first.archivePath)).equals(old));
+});

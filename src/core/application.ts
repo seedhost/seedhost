@@ -1350,7 +1350,7 @@ export class SeedHostApplication {
     } catch (error) {
       // Errors can include paths; keep the detail in the local log, not in OS notifications.
       const detail = String((error as Error)?.message ?? error);
-      const warning = /integrity|verification|mismatch/i.test(detail)
+      const warning = /integrity|verification|could not be verified|mismatch/i.test(detail)
         ? 'External copy failed verification. Check the local backup before retrying.'
         : 'External copy incomplete. Local snapshot created. Check the drive and retry.';
       this.log(`${warning} ${detail.slice(0, 220)}`, server.id);
