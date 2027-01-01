@@ -23,6 +23,8 @@ export interface PremiumUserRecord {
   updatedAt: number;
 }
 
+type AiUsageDelta = { messages?: number; inputTokens?: number; outputTokens?: number; spendMicroUsd?: number };
+
 export interface AiUsageRecord {
   username: string;
   periodYm: string;
@@ -31,6 +33,7 @@ export interface AiUsageRecord {
   outputTokens: number;
   /** Cumulative DeepSeek API spend for this billing month in integer micro-dollars (1 USD = 1,000,000). */
   spendMicroUsd: number;
+  reservedMicroUsd: number;
   updatedAt: number;
 }
 
@@ -98,6 +101,14 @@ export class PremiumStore {
         reserved_micro_usd INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (username, period_ym)
+      );
+      CREATE TABLE IF NOT EXISTS ai_holds (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        period_ym TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        ceiling INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS cloud_snapshots (
         id TEXT PRIMARY KEY,
@@ -212,6 +223,7 @@ export class PremiumStore {
           spend_micro_usd = spend_micro_usd + excluded.spend_micro_usd,
           reserved_micro_usd = reserved_micro_usd + excluded.reserved_micro_usd`).run(to, from);
       this.db.prepare('DELETE FROM ai_usage WHERE username = ?').run(from);
+      this.db.prepare('UPDATE ai_holds SET username = ? WHERE username = ?').run(to, from);
       this.db.prepare('UPDATE cloud_snapshots SET username = ? WHERE username = ?').run(to, from);
       this.db.prepare('UPDATE sessions SET username = ? WHERE username = ?').run(to, from);
       this.db.prepare('UPDATE OR IGNORE checkout_attempts SET username = ? WHERE username = ?').run(to, from);
@@ -410,7 +422,7 @@ export class PremiumStore {
     const clean = username.toLowerCase();
     const row = this.db.prepare('SELECT * FROM ai_usage WHERE username = ? AND period_ym = ?').get(clean, periodYm) as Record<string, unknown> | undefined;
     if (!row) {
-      return { username: clean, periodYm, messageCount: 0, inputTokens: 0, outputTokens: 0, spendMicroUsd: 0, updatedAt: 0 };
+      return { username: clean, periodYm, messageCount: 0, inputTokens: 0, outputTokens: 0, spendMicroUsd: 0, reservedMicroUsd: 0, updatedAt: 0 };
     }
     return {
       username: clean,
@@ -419,24 +431,65 @@ export class PremiumStore {
       inputTokens: Number(row.input_tokens ?? 0),
       outputTokens: Number(row.output_tokens ?? 0),
       spendMicroUsd: Number(row.spend_micro_usd ?? 0),
+      reservedMicroUsd: Number(row.reserved_micro_usd ?? 0),
       updatedAt: Number(row.updated_at ?? 0),
     };
   }
 
-  /** Reserve before network I/O. The conditional UPSERT prevents two requests spending the same funds. */
-  reserveAiBudget(username: string, period: string, amount: number, ceiling: number): boolean {
-    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > ceiling) return false;
-    const result = this.db.prepare(`
-      INSERT INTO ai_usage (username, period_ym, reserved_micro_usd, updated_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(username, period_ym) DO UPDATE SET reserved_micro_usd = reserved_micro_usd + excluded.reserved_micro_usd
-      WHERE spend_micro_usd + reserved_micro_usd + excluded.reserved_micro_usd <= ?
-    `).run(username.toLowerCase(), period, amount, Date.now(), ceiling);
-    return result.changes === 1;
+  /** Keep the receipt and monthly total atomic. A rename can move both while the provider is working. */
+  reserveAiBudget(username: string, period: string, amount: number, ceiling: number): string | null {
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > ceiling) return null;
+    const id = randomUUID(), owner = username.toLowerCase(), now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.db.prepare(`
+        INSERT INTO ai_usage (username, period_ym, reserved_micro_usd, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(username, period_ym) DO UPDATE SET
+          reserved_micro_usd = reserved_micro_usd + excluded.reserved_micro_usd, updated_at = excluded.updated_at
+        WHERE spend_micro_usd + reserved_micro_usd + excluded.reserved_micro_usd <= ?
+      `).run(owner, period, amount, now, ceiling);
+      if (result.changes) this.db.prepare(`INSERT INTO ai_holds
+        (id, username, period_ym, amount, ceiling, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(id, owner, period, amount, ceiling, now);
+      this.db.exec('COMMIT');
+      return result.changes ? id : null;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Operator reconciliation only. No account names, prompts, provider keys or tool output. */
+  pendingAiRequests(): Array<{ id: string; period: string; amount: number; createdAt: number }> {
+    return this.db.prepare(`SELECT id, period_ym AS period, amount, created_at AS createdAt
+      FROM ai_holds ORDER BY created_at, id`).all() as Array<{ id: string; period: string; amount: number; createdAt: number }>;
+  }
+
+  settleAiBudget(id: string, delta: AiUsageDelta): AiUsageRecord {
+    if (Object.values(delta).some(n => !Number.isSafeInteger(n) || n < 0)) throw new Error('Invalid Engineer usage');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const hold = this.db.prepare('DELETE FROM ai_holds WHERE id = ? RETURNING *').get(id) as
+        { username: string; period_ym: string; amount: number; ceiling: number } | undefined;
+      if (!hold) throw new Error('Unknown or already settled Engineer request');
+      const current = this.getAiUsage(hold.username, hold.period_ym);
+      if (current.reservedMicroUsd < hold.amount) throw new Error('Engineer reservation totals do not match');
+      // Keep the provider's reported cost in the reply, but never debit beyond this plan
+      // or spend another request's hold, even if the provider exceeded its estimate.
+      const available = Math.max(0, hold.ceiling - current.spendMicroUsd - (current.reservedMicroUsd - hold.amount));
+      const spendMicroUsd = Math.min(available, delta.spendMicroUsd ?? 0);
+      const usage = this.recordAiUsage(hold.username, { ...delta, spendMicroUsd }, hold.period_ym, hold.amount);
+      this.db.exec('COMMIT');
+      return usage;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   recordAiUsage(
     username: string,
-    delta: { messages?: number; inputTokens?: number; outputTokens?: number; spendMicroUsd?: number },
+    delta: AiUsageDelta,
     periodYm = currentPeriodYm(),
     releaseMicroUsd = 0,
   ): AiUsageRecord {

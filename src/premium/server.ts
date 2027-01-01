@@ -38,7 +38,9 @@ import {
 import {
   completeDeepSeekChat,
   reserveDeepSeekRequest,
+  validAgentExchange,
   DeepSeekRejected,
+  DeepSeekInvalidReply,
   type AgentChatMessage,
   type AgentToolSpec,
   type DeepSeekProxyConfig,
@@ -162,6 +164,8 @@ function formatAiQuota(periodYm: string, usage: AiUsageRecord, budgetMicroUsd: n
     messagesUsed: usage.messageCount,
     tokensUsed: usage.inputTokens + usage.outputTokens,
     spendMicroUsd: usage.spendMicroUsd,
+    reservedMicroUsd: usage.reservedMicroUsd,
+    availableMicroUsd: Math.max(0, budgetMicroUsd - usage.spendMicroUsd - usage.reservedMicroUsd),
     budgetMicroUsd,
     budgetPercentUsed,
   };
@@ -794,6 +798,8 @@ export class PremiumService {
 
     // ---- DeepSeek V4.1 Flash Agentic Server Engineer Proxy ($1.50 Standard / $3.00 Pro hard spend cap) ----
     if (method === 'POST' && pathname === '/v1/agent/chat') {
+      const body = await readJsonBody(req);
+      if (this.requireAuth(req) !== username) throw new HttpError(409, 'Your account changed. Check your plan before continuing.');
       const entitlements = this.store.getEntitlements(username);
       if (!entitlements.active || entitlements.agentTier === 'none') {
         sendJson(res, 402, {
@@ -804,17 +810,18 @@ export class PremiumService {
       }
       const period = currentPeriodYm();
       const usage = this.store.getAiUsage(username, period);
-      const remainingMicroUsd = entitlements.agentBudgetMicroUsd - usage.spendMicroUsd;
+      const remainingMicroUsd = entitlements.agentBudgetMicroUsd - usage.spendMicroUsd - usage.reservedMicroUsd;
       if (remainingMicroUsd <= 0) {
         sendJson(res, 429, {
-          error: entitlements.agentTier === 'agent_starter'
-            ? 'You reached 100% of your monthly Agentic Server Engineer Standard allowance. Upgrade to Pro ($5.00/mo) for 2× monthly allowance, or wait for your next billing cycle.'
-            : 'You reached 100% of your monthly Agentic Server Engineer Pro allowance. Your allowance resets at the start of the next billing cycle.',
+          error: usage.reservedMicroUsd > 0 && usage.spendMicroUsd < entitlements.agentBudgetMicroUsd
+            ? 'Some allowance is reserved for pending requests. Check your allowance before trying again.'
+            : entitlements.agentTier === 'agent_starter'
+            ? 'You reached 100% of your monthly Agentic Server Engineer Standard allowance. Upgrade to Pro ($5.00/mo) for 2× monthly allowance, or wait until next month (UTC).'
+            : 'You reached 100% of your monthly Agentic Server Engineer Pro allowance. Your allowance resets at the start of next month (UTC).',
           quota: formatAiQuota(period, usage, entitlements.agentBudgetMicroUsd),
         });
         return;
       }
-      const body = await readJsonBody(req);
       const messages = Array.isArray(body.messages) ? (body.messages as AgentChatMessage[]) : [];
       if (!messages.length || messages.length > 60) {
         sendJson(res, 400, { error: 'messages must contain 1–60 entries' });
@@ -823,11 +830,12 @@ export class PremiumService {
       const tools = Array.isArray(body.tools) ? (body.tools as AgentToolSpec[]) : undefined;
       const countTurn = body.countTurn !== false;
       const requestedMaxTokens = typeof body.maxTokens === 'number' ? body.maxTokens : 1536;
-      if (messages.some(m => !m || (m.content !== null && typeof m.content !== 'string')) || tools?.some(t => t?.type !== 'function')) {
+      if ((body.tools != null && !tools) || !validAgentExchange(messages, tools)) {
         throw new HttpError(400, 'Agentic Server Engineer accepts only text and function tools');
       }
       const { maxTokens: boundedMaxTokens, amount } = reserveDeepSeekRequest(remainingMicroUsd, requestedMaxTokens, messages, tools);
-      if (boundedMaxTokens < 64 || !this.store.reserveAiBudget(username, period, amount, entitlements.agentBudgetMicroUsd)) {
+      const hold = boundedMaxTokens < 64 ? null : this.store.reserveAiBudget(username, period, amount, entitlements.agentBudgetMicroUsd);
+      if (!hold) {
         sendJson(res, 429, {
           error: 'Not enough AI allowance for this request. Try a shorter message or wait for pending requests to finish.',
           quota: formatAiQuota(period, usage, entitlements.agentBudgetMicroUsd),
@@ -848,15 +856,28 @@ export class PremiumService {
         },
       ).catch((error: unknown) => {
         // Timeouts or a lost response may still be billable. Keep that hold until reconciled.
-        if (error instanceof DeepSeekRejected) this.store.recordAiUsage(username, {}, period, amount);
-        throw error;
+        if (error instanceof DeepSeekInvalidReply) {
+          this.store.settleAiBudget(hold, {
+            inputTokens: error.usage.promptTokens, outputTokens: error.usage.completionTokens,
+            spendMicroUsd: error.usage.costMicroUsd,
+          });
+          throw new HttpError(502, error.message);
+        }
+        if (error instanceof DeepSeekRejected) {
+          this.store.settleAiBudget(hold, {});
+          throw new HttpError(502, 'Server Engineer could not start this request. No allowance was used.');
+        }
+        throw new HttpError(502, 'Server Engineer could not confirm this reply. Usage is pending reconciliation, not counted as spent.');
       });
-      const updatedUsage = this.store.recordAiUsage(username, {
+      const updatedUsage = this.store.settleAiBudget(hold, {
         messages: countTurn ? 1 : 0,
         inputTokens: completion.usage.promptTokens,
         outputTokens: completion.usage.completionTokens,
         spendMicroUsd: completion.usage.costMicroUsd,
-      }, period, amount);
+      });
+      if (updatedUsage.username !== username || this.requireAuth(req) !== username) {
+        throw new HttpError(409, 'The account changed while Server Engineer was working. Check your allowance before continuing.');
+      }
 
       sendJson(res, 200, {
         ...completion,

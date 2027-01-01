@@ -24,6 +24,8 @@ export interface AiBudgetQuotaView {
   messagesUsed: number;
   tokensUsed: number;
   spendMicroUsd: number;
+  reservedMicroUsd?: number;
+  availableMicroUsd?: number;
   budgetMicroUsd: number;
   budgetPercentUsed: number;
 }

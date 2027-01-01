@@ -93,13 +93,10 @@ export function calculateDeepSeekCostMicroUsd(
   const miss = prompt - cached;
   const completion = Math.max(0, Math.floor(usage.completionTokens || 0));
   const peak = isDeepSeekPeakUtc(now);
-
-  // Rates in micro-dollars per token (= USD per 1M tokens!)
-  const missRate = peak ? 0.30 : 0.15;
-  const hitRate = peak ? 0.006 : 0.003;
-  const outRate = peak ? 1.20 : 0.60;
-
-  const costMicroUsd = Math.ceil(miss * missRate + cached * hitRate + completion * outRate);
+  // Sum integer nano-dollars before rounding once. Binary floating point can turn an
+  // exact six micro-dollar charge into 6.000000000000001 and bill seven instead.
+  const nanoUsd = (miss * 150 + cached * 3 + completion * 600) * (peak ? 2 : 1);
+  const costMicroUsd = Math.ceil(nanoUsd / 1000);
   return { peak, cacheMissPromptTokens: miss, cachedPromptTokens: cached, costMicroUsd };
 }
 
@@ -128,6 +125,55 @@ export function reserveDeepSeekRequest(remaining: number, requested: number, mes
 }
 
 export class DeepSeekRejected extends Error {}
+
+/** A billable response with no safe turn to deliver. Still settle its measured usage. */
+export class DeepSeekInvalidReply extends Error {
+  constructor(readonly usage: DeepSeekUsageBreakdown) {
+    super('Server Engineer received an incomplete reply. No actions were sent.');
+  }
+}
+
+function readToolCalls(input: unknown, tools: AgentToolSpec[] | undefined): AgentToolCall[] | null {
+  if (input == null) return [];
+  if (!Array.isArray(input)) return null;
+  const ids = new Set<string>();
+  const calls: AgentToolCall[] = [];
+  for (const call of input) {
+    const fn = call?.function;
+    if (call?.type !== 'function' || typeof call.id !== 'string' || !call.id.trim() || ids.has(call.id)
+      || typeof fn?.name !== 'string' || !tools?.some(tool => tool.function.name === fn.name)
+      || typeof fn.arguments !== 'string') return null;
+    let args: unknown;
+    try { args = JSON.parse(fn.arguments); } catch { return null; }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+    ids.add(call.id);
+    calls.push({ id: call.id, type: 'function', function: { name: fn.name, arguments: fn.arguments } });
+  }
+  return calls;
+}
+
+/** Check pairing before reserving a turn. The provider rejects orphan or repeated tool results. */
+export function validAgentExchange(messages: AgentChatMessage[], tools?: AgentToolSpec[]): boolean {
+  const names = new Set<string>();
+  for (const tool of tools ?? []) {
+    const spec = tool?.function;
+    if (tool?.type !== 'function' || typeof spec?.name !== 'string' || !/^[\w-]{1,64}$/.test(spec.name)
+      || names.has(spec.name) || !spec.parameters || typeof spec.parameters !== 'object' || Array.isArray(spec.parameters)) return false;
+    names.add(spec.name);
+  }
+  const results = new Set<string>();
+  for (const message of messages) {
+    if (!message || !['system', 'user', 'assistant', 'tool'].includes(message.role)) return false;
+    if (message.role === 'tool') {
+      if (typeof message.content !== 'string' || !message.tool_call_id || !results.delete(message.tool_call_id)) return false;
+    } else if (results.size) return false;
+    if (message.tool_calls != null && message.role !== 'assistant') return false;
+    const calls = readToolCalls(message.tool_calls, tools);
+    if (!calls || (typeof message.content !== 'string' && !(message.content === null && calls.length))) return false;
+    for (const call of calls) results.add(call.id);
+  }
+  return !results.size;
+}
 
 /**
  * Proxy a tool-capable chat completion to DeepSeek V4.1 Flash (`deepseek-flash` by default,
@@ -164,6 +210,9 @@ export async function completeDeepSeekChat(
       temperature: input.temperature ?? 0.2,
     };
     if (input.tools?.length) {
+      // Flash defaults to thinking mode, which requires replaying private reasoning
+      // between calls. Engineer keeps only the actual tool exchange and final answers.
+      if (model === DEFAULT_DEEPSEEK_MODEL) body.thinking = { type: 'disabled' };
       body.tools = input.tools;
       body.tool_choice = 'auto';
     }
@@ -187,44 +236,24 @@ export async function completeDeepSeekChat(
     if (![data?.usage?.prompt_tokens, data?.usage?.completion_tokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
       throw new Error('Missing DeepSeek usage; the cost reservation is pending reconciliation.');
     }
-    const choice = data?.choices?.[0];
-    const message = choice?.message ?? {};
-    const toolCalls: AgentToolCall[] = Array.isArray(message.tool_calls)
-      ? message.tool_calls.map((tc: any, idx: number) => ({
-          id: String(tc.id ?? `call_${idx + 1}`),
-          type: 'function' as const,
-          function: {
-            name: String(tc.function?.name ?? ''),
-            arguments: typeof tc.function?.arguments === 'string'
-              ? tc.function.arguments
-              : JSON.stringify(tc.function?.arguments ?? {}),
-          },
-        }))
-      : [];
-
-    const promptTokens = Number(data?.usage?.prompt_tokens ?? 0);
-    const cachedPromptTokens = Number(
-      data?.usage?.prompt_cache_hit_tokens
-      ?? data?.usage?.prompt_tokens_details?.cached_tokens
-      ?? 0,
-    );
-    const completionTokens = Number(data?.usage?.completion_tokens ?? 0);
+    const promptTokens = data.usage.prompt_tokens as number;
+    const cachedPromptTokens = data.usage.prompt_cache_hit_tokens ?? data.usage.prompt_tokens_details?.cached_tokens ?? 0;
+    const completionTokens = data.usage.completion_tokens as number;
+    if (!Number.isSafeInteger(cachedPromptTokens) || cachedPromptTokens < 0 || cachedPromptTokens > promptTokens
+      || (promptTokens + completionTokens) > Number.MAX_SAFE_INTEGER / 1200) {
+      throw new Error('Invalid DeepSeek usage; the cost reservation is pending reconciliation.');
+    }
     const cost = calculateDeepSeekCostMicroUsd({ promptTokens, cachedPromptTokens, completionTokens }, now);
-
+    const usage: DeepSeekUsageBreakdown = { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, ...cost };
+    const choice = data.choices?.[0];
+    const message = choice?.message;
+    const toolCalls = readToolCalls(message?.tool_calls, input.tools);
+    const content = typeof message?.content === 'string' ? message.content : null;
+    if (!toolCalls || (!content?.trim() && !toolCalls.length)) throw new DeepSeekInvalidReply(usage);
     return {
-      model: String(data?.model || model),
-      content: typeof message.content === 'string' ? message.content : null,
-      toolCalls,
-      finishReason: String(choice?.finish_reason ?? (toolCalls.length ? 'tool_calls' : 'stop')),
-      usage: {
-        promptTokens,
-        cachedPromptTokens: cost.cachedPromptTokens,
-        cacheMissPromptTokens: cost.cacheMissPromptTokens,
-        completionTokens,
-        totalTokens: Number(data?.usage?.total_tokens ?? promptTokens + completionTokens),
-        peak: cost.peak,
-        costMicroUsd: cost.costMicroUsd,
-      },
+      model: String(data.model || model), content, toolCalls,
+      finishReason: String(choice.finish_reason ?? (toolCalls.length ? 'tool_calls' : 'stop')),
+      usage,
     };
   } finally {
     clearTimeout(timer);
