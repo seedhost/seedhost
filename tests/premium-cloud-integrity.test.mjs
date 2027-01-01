@@ -246,3 +246,51 @@ test('Only an opaque backup id can cross the IPC history boundary', () => {
   for (const bad of ['', 7, '../other', '4'.repeat(33)]) assert.throws(() => validate({ cursor: bad }));
   assert.throws(() => validate({ cursor, username: 'different' }));
 });
+
+for (const change of ['revoke', 'rename', 'delete']) {
+  test(`A waiting download does not release backup data after ${change}`, async t => {
+    const f = await fixture(t);
+    const { snapshot } = await (await f.upload()).json();
+    const stream = f.objectStore.openStream.bind(f.objectStore);
+    let opened;
+    t.mock.method(f.objectStore, 'openStream', async key => {
+      opened = await stream(key);
+      if (change === 'revoke') f.store.revokeSession(f.headers.authorization.slice('Bearer '.length));
+      if (change === 'rename') f.rename();
+      if (change === 'delete') f.store.finishCloudDeletion(f.store.getCloudSnapshot('river', snapshot.id));
+      return opened;
+    });
+    const reply = await f.api('GET', `/${snapshot.id}/download`);
+    assert.ok(opened);
+    assert.ok([401, 404, 409].includes(reply.status), `${change}: unexpected ${reply.status}`);
+    assert.equal((await reply.text()).includes(bytes.toString('utf8')), false);
+    assert.equal(opened.destroyed, true);
+  });
+}
+
+test('Service shutdown drains a pending object upload before closing the ledger or taking the final backup', async t => {
+  const f = await fixture(t);
+  const gate = Promise.withResolvers(), reached = Promise.withResolvers();
+  const put = f.objectStore.putFile.bind(f.objectStore);
+  let stored;
+  t.mock.method(f.objectStore, 'putFile', async (...args) => {
+    stored = args[0]; await put(...args); reached.resolve(); await gate.promise;
+  });
+  const pending = f.upload().catch(() => null);
+  await reached.promise;
+  const first = f.service.close();
+  const second = f.service.close();
+  let closed = false;
+  first.then(() => { closed = true; });
+  second.then(() => { closed = true; });
+  try {
+    await pending;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, false, 'both callers wait for object cleanup');
+  } finally {
+    gate.resolve();
+    await Promise.all([first, second]);
+  }
+  assert.equal(await f.objectStore.getObject(stored), null);
+  assert.equal((await readdir(f.root)).some(name => name.startsWith('incoming-')), false);
+});

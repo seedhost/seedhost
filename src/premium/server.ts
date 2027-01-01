@@ -200,6 +200,8 @@ export class PremiumService {
   private readonly maxSnapshotBytes: number;
   private readonly uploads = new Map<string, number>();
   private readonly deletions = new Set<string>();
+  private readonly requests = new Set<Promise<void>>();
+  private closing?: Promise<void>;
 
   constructor(private readonly options: PremiumServiceOptions) {
     this.store = new PremiumStore(options.root);
@@ -234,6 +236,7 @@ export class PremiumService {
   }
 
   async start(): Promise<{ host: string; port: number; baseUrl: string }> {
+    if (this.closing) { await this.closing; this.closing = undefined; }
     if (this.server && this.listeningAddress) return this.listeningAddress;
     await this.store.open();
     if (this.options.accountEndpoint) {
@@ -241,14 +244,16 @@ export class PremiumService {
     }
 
     const handler = (req: IncomingMessage, res: ServerResponse) => {
-      void this.handleRequest(req, res).catch((err: unknown) => {
+      const task = this.handleRequest(req, res).catch((err: unknown) => {
         if (res.headersSent || res.destroyed) { res.destroy(); return; }
         if (err instanceof HttpError) {
           sendJson(res, err.statusCode, { error: err.message, ...(err.extra ?? {}) });
         } else {
           sendJson(res, 500, { error: (err as Error)?.message || 'Internal Premium service error' });
         }
-      });
+      }).catch(() => { res.destroy(); });
+      this.requests.add(task);
+      void task.then(() => this.requests.delete(task));
     };
 
     this.server = this.options.tls
@@ -272,15 +277,22 @@ export class PremiumService {
     return this.listeningAddress;
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.closing ??= this.drainAndClose();
+  }
+
+  private async drainAndClose(): Promise<void> {
     if (this.server) {
       const srv = this.server;
       this.server = null;
       await new Promise<void>((resolve) => {
-        srv.closeAllConnections?.();
         srv.close(() => resolve());
+        srv.closeAllConnections?.();
       });
     }
+    // Closing sockets does not finish an object PUT, a billing reply, or rollback of a staged file.
+    // Keep SQLite alive until those handlers have accounted for the work and cleaned up.
+    await Promise.allSettled(this.requests);
     this.store.close();
     this.listeningAddress = null;
   }
@@ -1049,6 +1061,15 @@ export class PremiumService {
         sendJson(res, 404, { error: 'Cloud snapshot archive is missing from object storage' });
         return;
       }
+      try {
+        // Opening remote storage can take time. Do not start sending a deleted backup or a former owner's data.
+        if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Try again.');
+        const current = this.store.getCloudSnapshot(username, record.id);
+        if (!current || current.objectKey !== record.objectKey || current.sha256 !== record.sha256) {
+          throw new HttpError(404, 'This backup is no longer available. Reopen Cloud backups.');
+        }
+        if (res.destroyed) { stream.destroy(); return; }
+      } catch (error) { stream.destroy(); throw error; }
       res.writeHead(200, {
         'content-type': 'application/octet-stream',
         'content-length': record.sizeBytes,
