@@ -584,7 +584,7 @@ export class PremiumClient {
     return this.requestJson('GET', `/v1/cloud/address?name=${encodeURIComponent(String(worldName).slice(0, 100))}`);
   }
 
-  async startCloudGroup(invite: string, label: string): Promise<{ cloudDevice: string }> {
+  async startCloudGroup(invite: string, label: string): Promise<{ cloudDevice: string; group: { group: string } }> {
     return this.requestJson('POST', '/v1/cloud/groups', { invite, label });
   }
 

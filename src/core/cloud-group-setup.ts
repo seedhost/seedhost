@@ -11,7 +11,7 @@ export interface CloudGroupResult {
 }
 
 export interface CloudSetupDeps {
-  premium: Pick<PremiumClient, 'cloudGroups' | 'suggestCloudAddress' | 'startCloudGroup'>;
+  premium: Pick<PremiumClient, 'accountGeneration' | 'cloudGroups' | 'suggestCloudAddress' | 'startCloudGroup'>;
   group: string;
   worldName: string;
   /** An invitation for this group that only `device` can redeem. */
@@ -31,12 +31,20 @@ export class CloudSetupError extends Error {
 }
 
 export async function keepGroupInCloud(deps: CloudSetupDeps): Promise<CloudGroupResult> {
+  const generation = deps.premium.accountGeneration;
+  const checkAccount = () => {
+    if (deps.premium.accountGeneration !== generation) {
+      throw new CloudSetupError('Your account changed. Check this group on the original account before trying again.');
+    }
+  };
   const pollMs = deps.pollMs ?? 1500;
   const deadline = Date.now() + (deps.timeoutMs ?? 15 * 60_000);
   const wait = () => new Promise(resolve => setTimeout(resolve, pollMs));
   const step = (s: CloudSetupStep) => deps.onProgress?.(s);
   const mine = async () => {
+    checkAccount();
     const info = await deps.premium.cloudGroups();
+    checkAccount();
     const current = info.groups.find(g => g.group === deps.group);
     if (current?.state === 'moving' && current.problem) throw new CloudSetupError(current.problem);
     return { info, current };
@@ -51,21 +59,31 @@ export async function keepGroupInCloud(deps: CloudSetupDeps): Promise<CloudGroup
 
   if (current?.state !== 'moving') {
     step('inviting');
+    checkAccount();
     const { label } = await deps.premium.suggestCloudAddress(deps.worldName);
+    checkAccount();
     const made = await deps.invite(device);
+    checkAccount();
     const code = typeof made === 'string' ? made : made.code;
-    await deps.premium.startCloudGroup(code, label);
+    const accepted = await deps.premium.startCloudGroup(code, label);
+    checkAccount();
+    if (accepted?.cloudDevice !== device || accepted.group?.group !== deps.group) {
+      throw new CloudSetupError('SeedHost Cloud could not confirm the group or device. Check the group status before trying again.');
+    }
   }
 
   step('moving');
   let approved = false;
   for (;;) {
+    checkAccount();
     if (Date.now() > deadline) throw new CloudSetupError('The move is taking longer than expected. Check the group status before trying again.');
     if (!approved) {
       try { await deps.approve(device); approved = true; }
       catch (error) { if (!NOT_ASKED_YET.test(String((error as Error)?.message))) throw error; }
     }
-    ({ current } = await mine());
+    ({ info, current } = await mine());
+    if (info.cloudDevice !== device) throw new CloudSetupError('The cloud device changed. Check the group status before trying again.');
+    if (!info.entitled && !approved) throw new CloudSetupError('Cloud Sync is no longer active. Check the group status before trying again.', 'cloudSync');
     if (current?.state === 'serving') { step('serving'); return current; }
     if (!current || current.state === 'failed') {
       throw new CloudSetupError(current?.error ?? 'SeedHost Cloud could not confirm the move. Check the group status before trying again.');

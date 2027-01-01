@@ -84,3 +84,52 @@ for (const reason of ['waiting', 'paused', 'vanished']) {
     }
   });
 }
+
+for (const at of ['status', 'address', 'invite', 'move', 'poll']) {
+  test(`Cloud move stops after an account switch during ${at}`, async () => {
+    const group = 'b'.repeat(64), device = 'd'.repeat(64);
+    const steps = [];
+    const step = name => { steps.push(name); if (name === at) premium.accountGeneration++; };
+    const premium = {
+      accountGeneration: 1,
+      async cloudGroups() {
+        const first = steps.length === 0;
+        step(first ? 'status' : 'poll');
+        return { entitled: true, cloudDevice: device, groups: first ? [] : [{ group, state: 'serving' }] };
+      },
+      async suggestCloudAddress() { step('address'); return { label: 'ridge' }; },
+      async startCloudGroup() { step('move'); return { cloudDevice: device, group: { group } }; },
+    };
+    await assert.rejects(keepGroupInCloud({
+      premium, group, worldName: 'Ridge', pollMs: 5, timeoutMs: 100,
+      invite: async () => { step('invite'); return 'bound-to-this-device'; },
+      approve: async () => { step('approve'); },
+    }), /account changed/i);
+    assert.equal(steps.at(-1), at, 'never continue another account’s Cloud move');
+  });
+}
+
+for (const mismatch of ['device', 'group', 'status', 'lapse']) {
+  test(`Cloud move does not continue after a mismatched ${mismatch} response`, async () => {
+    const group = 'b'.repeat(64), device = 'd'.repeat(64), other = 'a'.repeat(64);
+    let approvals = 0, reads = 0;
+    const moving = { group, state: 'moving', label: 'ridge' };
+    await assert.rejects(keepGroupInCloud({
+      group, worldName: 'Ridge', pollMs: 1, timeoutMs: 100,
+      premium: {
+        accountGeneration: 1,
+        cloudGroups: async () => {
+          reads++;
+          return { entitled: reads === 1 || mismatch !== 'lapse', cloudDevice: reads > 1 && mismatch === 'status' ? other : device,
+            groups: reads === 1 ? [] : [reads === 2 ? moving : { ...moving, state: 'serving' }] };
+        },
+        suggestCloudAddress: async () => ({ label: 'ridge' }),
+        startCloudGroup: async () => ({ cloudDevice: mismatch === 'device' ? other : device,
+          group: { ...moving, group: mismatch === 'group' ? other : group } }),
+      },
+      invite: async () => 'bound-invitation',
+      approve: async () => { if (++approvals === 1) throw new Error('Not asking to keep this group online yet'); },
+    }), /confirm|changed|Cloud Sync/i);
+    assert.equal(approvals, mismatch === 'status' || mismatch === 'lapse' ? 1 : 0);
+  });
+}
