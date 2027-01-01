@@ -530,6 +530,20 @@ function matchesTarget(server: AgentServer | null, target: AgentTarget | null): 
   return server?.id === target?.id && server?.serverDir === target?.serverDir && server?.snapshotId === target?.snapshotId;
 }
 
+// Identify the requested effect, not the wording of the reason or the provider's call id.
+// Keep the full value for plugin writes (the visible preview can be shorter than the file).
+function actionKey({ tool, args, diffPreview }: AgentActionProposal): string {
+  switch (tool) {
+    case 'edit_server_property':
+    case 'edit_server_properties_batch': return JSON.stringify(['properties', diffPreview.split('\n').sort()]);
+    case 'edit_rust_config': return JSON.stringify([tool, diffPreview.split('\n').sort()]);
+    case 'edit_rust_plugin_config': return JSON.stringify([tool, args.pluginName, args.jsonContent]);
+    case 'wipe_rust_map': return JSON.stringify([tool, diffPreview, args.seed]);
+    case 'manage_minecraft_player': return JSON.stringify([tool, diffPreview, args.reason]);
+    default: return JSON.stringify([tool, diffPreview]);
+  }
+}
+
 export class AgenticHelper {
   private readonly conversation: AgentChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   private readonly uiMessages: AgentUiMessage[] = [];
@@ -541,6 +555,8 @@ export class AgenticHelper {
   private latestQuota: AgentQuotaView | null = null;
   private accountGeneration: number;
   private conversationGeneration = 0;
+  private turnGeneration: number | null = null;
+  private applyingGeneration: number | null = null;
 
   constructor(
     private readonly app: SeedHostApplication,
@@ -624,6 +640,15 @@ export class AgenticHelper {
     }
 
     const generation = this.currentConversation();
+    if (this.turnGeneration === generation || this.applyingGeneration === generation) {
+      throw new Error('Wait for the current request to finish.');
+    }
+    this.turnGeneration = generation;
+    try { return await this.runTurn(prompt, generation); }
+    finally { if (this.turnGeneration === generation) this.turnGeneration = null; }
+  }
+
+  private async runTurn(prompt: string, generation: number) {
     const userMsg: AgentUiMessage = {
       id: randomUUID(),
       role: 'user',
@@ -652,6 +677,7 @@ export class AgenticHelper {
 
     const trace: AgentToolTraceEntry[] = [];
     const createdProposals: AgentActionProposal[] = [];
+    let reusedProposal = false;
     let finalContent = '';
     let finalModel = 'deepseek-flash';
 
@@ -721,12 +747,22 @@ export class AgenticHelper {
             if (!target) throw new Error('Select a world and ask again.');
             const proposal = await this.buildProposal(call.function.name, args, target);
             this.checkConversation(generation);
+            const existing = this.equivalentProposal(proposal, target);
+            if (existing) {
+              reusedProposal = true;
+              this.conversation.push({
+                role: 'tool', tool_call_id: call.id, name: call.function.name,
+                content: JSON.stringify({ status: existing.status === 'pending' ? 'awaiting_user_approval' : existing.status,
+                  proposalId: existing.id, duplicate: true }),
+              });
+              continue;
+            }
             this.proposalTargets.set(proposal, target);
             this.proposals.set(proposal.id, proposal);
             createdProposals.push(proposal);
 
             if (this.autoApproveSafe && proposal.risk === 'safe' && SAFE_AUTO_APPROVE_TOOLS.has(proposal.tool)) {
-              await this.approveProposal(proposal.id);
+              await this.beginApproval(proposal.id, {}, true);
               this.checkConversation(generation);
               this.conversation.push({
                 role: 'tool',
@@ -760,6 +796,7 @@ export class AgenticHelper {
             ? `Applied ${createdProposals.length} safe fix(es) automatically with a backup snapshot.`
             : createdProposals.length
               ? `I prepared ${createdProposals.length} proposed fix(es) below. Review the preview and click Approve to apply with an automatic backup.`
+              : reusedProposal ? 'That change is already waiting for review above.'
               : 'I ran into an issue preparing that change — see the trace above for details.';
         }
         break;
@@ -1088,9 +1125,32 @@ export class AgenticHelper {
     return proposal;
   }
 
+  private equivalentProposal(candidate: AgentActionProposal, target: AgentTarget): AgentActionProposal | undefined {
+    const key = actionKey(candidate);
+    for (const existing of this.proposals.values()) {
+      const prior = this.proposalTargets.get(existing);
+      // A single turn shares one target, including after a successful automatic fix.
+      // Across turns, only reuse pending decisions about the same revision and inputs.
+      if (!prior || (prior !== target && (existing.status !== 'pending' || prior.id !== target.id ||
+          prior.snapshotId !== target.snapshotId || prior.serverDir !== target.serverDir))) continue;
+      if (actionKey(existing) !== key || this.removalTargets.get(existing) !== this.removalTargets.get(candidate)) continue;
+      if (candidate.tool.includes('rust') && (prior.rustSettings !== target.rustSettings ||
+          prior.rustPlugins?.get(String(candidate.args.pluginName)) !== target.rustPlugins?.get(String(candidate.args.pluginName)))) continue;
+      if (candidate.tool === 'set_minecraft_memory' && JSON.stringify(prior.profile) !== JSON.stringify(target.profile)) continue;
+      return existing;
+    }
+    return undefined;
+  }
+
   async approveProposal(
     proposalId: string,
     options: { stopAndRestartIfRunning?: boolean } = {},
+  ): Promise<AgentActionProposal> {
+    return this.beginApproval(proposalId, options, false);
+  }
+
+  private async beginApproval(
+    proposalId: string, options: { stopAndRestartIfRunning?: boolean }, automatic: boolean,
   ): Promise<AgentActionProposal> {
     const generation = this.currentConversation();
     const proposal = this.proposals.get(proposalId);
@@ -1098,10 +1158,17 @@ export class AgenticHelper {
     if (proposal.status !== 'pending') return proposal;
     const running = this.approvals.get(proposal);
     if (running) return running;
+    if (this.applyingGeneration === generation || (!automatic && this.turnGeneration === generation)) {
+      throw new Error('Wait for the current request to finish before applying a change.');
+    }
+    this.applyingGeneration = generation;
     const task = this.applyProposal(proposal, options, generation);
     this.approvals.set(proposal, task);
     try { return await task; }
-    finally { this.approvals.delete(proposal); }
+    finally {
+      this.approvals.delete(proposal);
+      if (this.applyingGeneration === generation) this.applyingGeneration = null;
+    }
   }
 
   private async applyProposal(proposal: AgentActionProposal, options: { stopAndRestartIfRunning?: boolean }, generation: number): Promise<AgentActionProposal> {
@@ -1343,6 +1410,7 @@ export class AgenticHelper {
     const proposal = this.proposals.get(proposalId);
     if (!proposal) throw new Error('Proposal not found');
     if (proposal.status === 'pending') {
+      if (this.approvals.has(proposal)) throw new Error('Already applying this change.');
       proposal.status = 'rejected';
       proposal.resultMessage = 'Dismissed by user.';
     }

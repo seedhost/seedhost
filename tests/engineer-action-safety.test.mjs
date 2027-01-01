@@ -71,3 +71,76 @@ test('Hardcore preview includes the forced changes the Settings writer will actu
   assert.match(f.current(), /gamemode=survival/);
   assert.match(f.current(), /difficulty=hard/);
 });
+
+test('Equivalent single and batch edits leave a single decision, with a result for every call ID', async () => {
+  const f = setup([edit('view-distance', '8', 'one'),
+    call('edit_server_properties_batch', { changes: { 'view-distance': 8 }, reason: 'Less work' }, 'two')]);
+  const first = await f.ask();
+  assert.equal(first.proposals.length, 1);
+  const follow = await f.ask();
+  assert.equal(follow.proposals?.length ?? 0, 0);
+  assert.match(follow.content, /review|waiting/i);
+  assert.deepEqual(f.helper.getState().pendingProposals.map(p => p.id), [first.proposals[0].id]);
+  const results = f.requests[1].messages.filter(m => m.role === 'tool');
+  assert.deepEqual(results.map(m => m.tool_call_id), ['one', 'two']);
+  assert.deepEqual(results.map(m => JSON.parse(m.content).proposalId), Array(2).fill(first.proposals[0].id));
+  f.helper.rejectProposal(first.proposals[0].id);
+  assert.equal((await f.ask()).proposals.length, 1, 'an explicit retry can prepare a new decision');
+  f.server.snapshotId = 'b'.repeat(64);
+  assert.equal((await f.ask()).proposals.length, 1, 'a different revision is a distinct decision');
+});
+
+test('Safe auto-apply only writes one change per turn, even with reversed batch keys', async () => {
+  const f = setup([
+    call('edit_server_properties_batch', { changes: { 'simulation-distance': 6, 'view-distance': 10 } }, 'a'),
+    call('edit_server_properties_batch', { changes: { 'view-distance': '10', 'simulation-distance': 6 } }, 'b'),
+  ]);
+  f.helper.setAutoApproveSafeFixes(true);
+  const reply = await f.ask();
+  assert.deepEqual(reply.proposals.map(p => p.status), ['applied']);
+  assert.deepEqual(f.actions, ['save', 'write', 'save']);
+});
+
+test('Only one active turn; resetting cancels the old generation, not the new one', async () => {
+  const f = setup([]);
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  const reply = { model: 'test', quota: null, content: 'All clear', toolCalls: [] };
+  f.premium.chatAgent = async () => { entered.resolve(); return gate.promise; };
+  const pending = f.ask();
+  await entered.promise;
+  f.premium.chatAgent = async () => reply;
+  try {
+    await assert.rejects(f.ask(), /already|finish/i);
+    f.helper.resetConversation();
+    assert.equal((await f.ask()).content, reply.content);
+  } finally {
+    gate.resolve(reply);
+    await pending.catch(() => {});
+  }
+  await assert.rejects(pending, /changed/i);
+  assert.deepEqual(f.helper.getState().messages.map(m => m.role), ['user', 'assistant']);
+});
+
+test('Approval in progress cannot be dismissed, raced by another fix or interleaved with a prompt', async () => {
+  const f = setup([edit('view-distance', '7', 'one'), edit('simulation-distance', '5', 'two')]);
+  const [first, second] = (await f.ask()).proposals;
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  const save = f.app.createSnapshot;
+  let count = 0;
+  f.app.createSnapshot = async () => { if (!count++) { entered.resolve(); await gate.promise; } return save(); };
+  const pending = f.helper.approveProposal(first.id);
+  await entered.promise;
+  const same = f.helper.approveProposal(first.id);
+  try {
+    assert.throws(() => f.helper.rejectProposal(first.id), /already|applying|progress/i);
+    await assert.rejects(f.helper.approveProposal(second.id), /already|finish/i);
+    await assert.rejects(f.ask(), /already|finish/i);
+    assert.equal(second.status, 'pending');
+  } finally {
+    gate.resolve();
+    await Promise.allSettled([pending, same]);
+  }
+  assert.equal(await pending, await same);
+  assert.deepEqual(f.actions, ['save', 'write', 'save']);
+  assert.equal((await f.helper.approveProposal(second.id)).status, 'applied');
+});
