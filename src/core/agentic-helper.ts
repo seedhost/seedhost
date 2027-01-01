@@ -11,6 +11,7 @@ import type { AiBudgetQuotaView, PremiumClient } from './premium-client.js';
 import type { AgentChatMessage, AgentToolCall, AgentToolSpec } from '../premium/deepseek.js';
 import { isPlayerChatLine, listCrashReports, readCrashReport } from './crash-reports.js';
 import { MAX_RUST_SEED, readRustConfig, sanitizeRustLogLine } from './rust-config.js';
+import { EngineerTurn, excerpt, gameTools, type PendingCall } from './engineer-context.js';
 import { CONFIG_HELP, inspectConfig } from './engineer-config.js';
 import { crashEvidence, rustEvidence, serverHealth } from './engineer-diagnostics.js';
 import { listRustPlugins, normalizeRustPluginName, pluginConfigHash, readRustPluginConfig, rustPluginVersions } from './rust-plugins.js';
@@ -494,38 +495,6 @@ function parseCurrentXmxMiB(args: string[] | undefined): number | null {
   return null;
 }
 
-/**
- * DeepSeek V4.1 Flash Personal Agentic Server Engineer controller.
- * - Auto-injects compact live server context so replies are faster and use fewer tokens.
- * - Executes read-only diagnostic tools automatically across up to 6 turns.
- * - Converts mutating tool calls into approval-first proposals with diff previews, pre-edit backups,
- *   and seamless stop-apply-restart when editing a running server.
- */
-/** The Premium server takes at most 60 messages, the instructions included. */
-const MAX_SENT_MESSAGES = 58;
-
-/**
- * What of a chat is sent: the instructions, then as many of the newest questions as fit, each with everything it led
- * to. The API refuses a tool result without its call, so a question is never cut open; one that is too long by itself
- * loses its oldest checks, each whole.
- */
-function messagesToSend(conversation: readonly AgentChatMessage[]): AgentChatMessage[] {
-  const [system, ...rest] = conversation as [AgentChatMessage, ...AgentChatMessage[]];
-  let from = rest.length;
-  for (let i = rest.length - 1; i >= 0; i--) {
-    if (rest[i]!.role !== 'user') continue;
-    if (from < rest.length && rest.length - i > MAX_SENT_MESSAGES) break;
-    from = i;
-  }
-  const [question, ...work] = rest.slice(from);
-  while (work.length > MAX_SENT_MESSAGES) {
-    const next = work.findIndex((message, i) => i > 0 && message.role !== 'tool');
-    if (next < 0) break;
-    work.splice(0, next);
-  }
-  return [system, ...(question ? [question] : []), ...work];
-}
-
 type AgentServer = NonNullable<Awaited<ReturnType<SeedHostApplication['getState']>>['server']>;
 type AgentTarget = Pick<AgentServer, 'id' | 'snapshotId' | 'serverDir' | 'profile'> & {
   properties: ServerPropertyPatch | null;
@@ -571,10 +540,11 @@ function actionKey({ tool, args, diffPreview }: AgentActionProposal): string {
   }
 }
 
+/** Per-server chat and approval state. Raw model exchanges live for a single question. */
 export class AgenticHelper {
-  private readonly conversation: AgentChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   private readonly uiMessages: AgentUiMessage[] = [];
   private readonly proposals = new Map<string, AgentActionProposal>();
+  private outstanding?: { target: Pick<AgentTarget, 'id' | 'serverDir' | 'snapshotId'>; calls: PendingCall[] };
   private readonly approvals = new WeakMap<AgentActionProposal, Promise<AgentActionProposal>>();
   private readonly proposalTargets = new WeakMap<AgentActionProposal, AgentTarget>();
   private readonly removalTargets = new WeakMap<AgentActionProposal, string | null>();
@@ -597,11 +567,6 @@ export class AgenticHelper {
     // A transcript gives context, not permission. Prior tool arguments, approvals and recovery
     // points do not enter the live maps. Send only recent discussion and decision summaries.
     this.uiMessages.push(...scope.saved.map(m => ({ ...m, archived: true as const })));
-    for (const m of scope.saved.slice(-8)) {
-      const decisions = m.proposals?.map(p => `${p.title}: ${p.status}`).join('; ');
-      const content = m.content.slice(0, 1200) + (decisions ? `\n[Earlier decisions: ${decisions.slice(0, 500)}]` : '');
-      this.conversation.push({ role: m.role, content });
-    }
   }
 
   // One helper lives for the whole desktop session, including sign-out and sign-in on a shared PC.
@@ -639,8 +604,8 @@ export class AgenticHelper {
 
   resetConversation(): void {
     this.conversationGeneration++;
-    this.conversation.length = 1; // keep system prompt
     this.uiMessages.length = 0;
+    this.outstanding = undefined;
     this.proposals.clear();
     this.recovery = undefined;
   }
@@ -688,12 +653,11 @@ export class AgenticHelper {
       throw new Error('Wait for the current request to finish.');
     }
     this.turnGeneration = generation;
-    const conversationStart = this.conversation.length, uiStart = this.uiMessages.length;
+    const uiStart = this.uiMessages.length;
     try { return await this.runTurn(redactEngineerText(prompt), generation, stream); }
     catch (error) {
       // Don't replay a partial tool exchange, stale evidence or a failed question with a later turn.
       if (this.currentConversation() === generation) {
-        this.conversation.length = conversationStart;
         this.uiMessages.length = uiStart;
       }
       throw error;
@@ -731,10 +695,12 @@ export class AgenticHelper {
     } : null;
     const contextHeader = redactEngineerText(await this.buildLiveContextHeader(initial));
     this.checkConversation(generation);
-    this.conversation.push({
-      role: 'user',
-      content: contextHeader ? `${contextHeader}\n${prompt}` : prompt,
-    });
+    const tools = gameTools(AGENT_TOOL_SPECS, initial.server?.game);
+    const prior = this.outstanding;
+    const open = prior && matchesTarget(initial.server, prior.target)
+      ? prior.calls.filter(({ call, proposal }) => this.proposals.has(proposal.id) && tools.some(t => t.function.name === call.function.name)) : [];
+    const turn = new EngineerTurn(SYSTEM_PROMPT, this.uiMessages.slice(0, -1), contextHeader ? `${contextHeader}\n${prompt}` : prompt, open);
+    const pending: PendingCall[] = [];
 
     const trace: AgentToolTraceEntry[] = [];
     const createdProposals: AgentActionProposal[] = [];
@@ -754,8 +720,7 @@ export class AgenticHelper {
       this.checkConversation(generation);
       progress('thinking', step ? 'Reviewing findings' : 'Checking your request');
       const response = await this.premium.chatAgent({
-        messages: messagesToSend(this.conversation),
-        tools: AGENT_TOOL_SPECS,
+        messages: turn.messages(), tools,
         countTurn: step === 0,
       });
       await checkSelection();
@@ -770,7 +735,7 @@ export class AgenticHelper {
           function: { ...call.function, arguments: diagnosticText(call.function.arguments).text },
         })) } : {}),
       };
-      this.conversation.push(assistantEntry);
+      const batch = [assistantEntry];
       if (assistantEntry.content) finalContent = assistantEntry.content;
 
       if (!response.toolCalls.length) break;
@@ -782,8 +747,15 @@ export class AgenticHelper {
         else mutationCalls.push(call);
       }
 
-      // Execute all read-only diagnostic tools right away
+      // Share successful reads within this batch only. Always pair every id with a result.
+      const checked = new Map<string, string>();
       for (const call of readOnlyCalls) {
+        const key = JSON.stringify([call.function.name, call.function.arguments]);
+        const sameResultAs = checked.get(key);
+        if (sameResultAs) {
+          batch.push({ role: 'tool', tool_call_id: call.id, name: call.function.name, content: JSON.stringify({ sameResultAs }) });
+          continue;
+        }
         const [active, friendly] = TOOL_TRACE_LABELS[call.function.name] ?? ['Inspecting server', 'Inspected server'];
         stepNumber++;
         progress('checking', active);
@@ -793,27 +765,21 @@ export class AgenticHelper {
           await checkSelection();
           progress('checked', friendly);
           trace.push({ tool: call.function.name, summary: friendly, ok: true });
-          this.conversation.push({
-            role: 'tool',
-            tool_call_id: call.id,
-            name: call.function.name,
-            content: diagnosticText(output).text.slice(0, 12_000),
-          });
+          batch.push({ role: 'tool', tool_call_id: call.id, name: call.function.name,
+            content: excerpt(diagnosticText(output).text, 12_000) });
+          checked.set(key, call.id);
         } catch (error) {
           await checkSelection();
           progress('unavailable', 'Check unavailable');
           const msg = redactEngineerText(String((error as Error).message));
           trace.push({ tool: call.function.name, summary: `${friendly} (${msg})`, ok: false });
-          this.conversation.push({
-            role: 'tool',
-            tool_call_id: call.id,
-            name: call.function.name,
-            content: JSON.stringify({ error: msg }),
-          });
+          batch.push({ role: 'tool', tool_call_id: call.id, name: call.function.name, content: JSON.stringify({ error: msg }) });
         }
       }
 
-      // Convert mutating tool calls into structured Approval-First Proposals!
+      // Mutation rounds stop here for approval. Their eventual decisions enter the next
+      // question via the transcript, not fabricated tool replies or the original commands.
+      if (!mutationCalls.length) turn.record(batch);
       if (mutationCalls.length) {
         for (const call of mutationCalls) {
           stepNumber++;
@@ -824,15 +790,8 @@ export class AgenticHelper {
             const proposal = await this.buildProposal(call.function.name, args, target);
             this.checkConversation(generation);
             const existing = this.equivalentProposal(proposal, target);
-            if (existing) {
-              reusedProposal = true;
-              this.conversation.push({
-                role: 'tool', tool_call_id: call.id, name: call.function.name,
-                content: JSON.stringify({ status: existing.status === 'pending' ? 'awaiting_user_approval' : existing.status,
-                  proposalId: existing.id, duplicate: true }),
-              });
-              continue;
-            }
+            pending.push({ call, proposal: existing ?? proposal });
+            if (existing) { reusedProposal = true; continue; }
             this.proposalTargets.set(proposal, target);
             this.proposals.set(proposal.id, proposal);
             createdProposals.push(proposal);
@@ -843,30 +802,11 @@ export class AgenticHelper {
               this.checkConversation(generation);
               if (proposal.status === 'applied') progress('applied', 'Applied a safe change');
               else progress('unavailable', 'Could not apply the change');
-              this.conversation.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                name: call.function.name,
-                content: JSON.stringify({ autoApproved: true, status: proposal.status, result: redactEngineerText(proposal.resultMessage ?? '') }),
-              });
-            } else {
-              this.conversation.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                name: call.function.name,
-                content: JSON.stringify({ status: 'awaiting_user_approval', proposalId: proposal.id }),
-              });
             }
           } catch (error) {
             this.checkConversation(generation);
             const msg = redactEngineerText(String((error as Error).message));
             trace.push({ tool: call.function.name, summary: `Could not prepare fix: ${msg}`, ok: false });
-            this.conversation.push({
-              role: 'tool',
-              tool_call_id: call.id,
-              name: call.function.name,
-              content: JSON.stringify({ error: msg }),
-            });
           }
         }
         if (!finalContent) {
@@ -891,6 +831,8 @@ export class AgenticHelper {
       ...(createdProposals.length ? { proposals: createdProposals } : {}),
       timestamp: Date.now(),
     };
+    this.outstanding = target && pending.length && pending.length <= 8
+      ? { target: { id: target.id, serverDir: target.serverDir, snapshotId: target.snapshotId }, calls: pending } : undefined;
     this.uiMessages.push(reply);
     while (this.uiMessages.length > 48) {
       for (const removed of this.uiMessages.splice(0, 2)) {
