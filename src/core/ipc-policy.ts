@@ -550,8 +550,9 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       if(Object.keys(p).join(',')!=='fingerprint'||!fingerprint(p.fingerprint))throw new Error('Invalid hosting group');
       return {fingerprint:p.fingerprint};
     case 'cloudKeepGroup':
-      if(Object.keys(p).sort().join(',')!=='fingerprint,name'||!fingerprint(p.fingerprint)||typeof p.name!=='string'||p.name.length>100||/[\x00-\x1f\x7f]/.test(p.name))throw new Error('Invalid SeedHost Cloud request');
-      return {fingerprint:p.fingerprint,name:p.name};
+      if (Object.keys(p).sort().join(',') !== 'fingerprint,name,serverId' || !fingerprint(p.fingerprint) || !isServerId(p.serverId)
+        || typeof p.name !== 'string' || p.name.length > 100 || /[\x00-\x1f\x7f]/.test(p.name)) throw new Error('Invalid SeedHost Cloud request');
+      return { fingerprint: p.fingerprint, name: p.name, serverId: p.serverId };
     case 'cloudSyncList':
       if(Object.keys(p).some(k=>k!=='serverId'&&k!=='cursor')||(p.serverId!=null&&!isServerId(p.serverId))||('cursor' in p&&!isServerId(p.cursor)))throw new Error('Invalid Cloud Sync filter');
       return {serverId:typeof p.serverId==='string'?p.serverId:undefined,...(p.cursor?{cursor:p.cursor}:{})};

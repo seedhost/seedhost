@@ -584,7 +584,8 @@ export class KeepOnlineService {
     return view;
   }
 
-  async status(fingerprint: string): Promise<KeepOnlineStatus> {
+  /** A smoothed display status is not proof that the owner can move this group. */
+  async status(fingerprint: string, options?: { fresh?: boolean }): Promise<KeepOnlineStatus> {
     const local = this.localGroups().get(fingerprint);
     let view: AlwaysOnView;
     let online = true;
@@ -609,7 +610,7 @@ export class KeepOnlineService {
         const message = clean(error);
         const definitive = deniedByRelay(error) || error instanceof RelayTooOld || /^Relay refused:/.test(message);
         const cached = this.remoteCache.get(fingerprint);
-        if (definitive || !cached) {
+        if (definitive || !cached || options?.fresh) {
           if (definitive) this.remoteCache.delete(fingerprint);
           throw error;
         }
@@ -731,8 +732,10 @@ export class KeepOnlineService {
   }
 
   /** The owner allows (or declines) another member's PC to keep the group online. */
-  async approve(fingerprint: string, device: string, allow: boolean): Promise<KeepOnlineStatus> {
-    await relayKeepOnlineApprove(this.deps.app.identity, await this.peer(fingerprint), device, allow);
+  async approve(fingerprint: string, device: string, allow: boolean, checkCurrent?: () => void): Promise<KeepOnlineStatus> {
+    const peer = await this.peer(fingerprint);
+    checkCurrent?.();
+    await relayKeepOnlineApprove(this.deps.app.identity, peer, device, allow);
     return this.status(fingerprint);
   }
 

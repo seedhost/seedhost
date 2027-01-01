@@ -3363,7 +3363,7 @@
     if (!fingerprint || fingerprint !== cloudGroupFor || cloudMoves.has(fingerprint)) return;
     cloudMoves.add(fingerprint); cloudGroupError = ''; renderCloudGroup();
     try {
-      await window.seedhost.call('cloudKeepGroup', { fingerprint, name });
+      await window.seedhost.call('cloudKeepGroup', { fingerprint, name, serverId: state.server.id });
       window.seedToast?.(`${name} now stays online in SeedHost Cloud`, 'success');
     } catch (error) {
       const message = cloudMoveMessage(cleanError(error));

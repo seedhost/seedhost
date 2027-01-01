@@ -1,6 +1,7 @@
 // "Keep in SeedHost Cloud": the owner's one click (docs/cloud-groups.md). Electron-free orchestration:
 // check the plan, pick the address name from the world name, invite SeedHost Cloud into the group (an invitation only
 // that device can use), approve it as the PC that keeps the group online, and wait until it serves the group.
+import { groupAddress } from '../premium/cloud-inventory.js';
 import type { PremiumClient } from './premium-client.js';
 
 export type CloudSetupStep = 'checking' | 'inviting' | 'moving' | 'serving';
@@ -45,7 +46,13 @@ export async function keepGroupInCloud(deps: CloudSetupDeps): Promise<CloudGroup
     checkAccount();
     const info = await deps.premium.cloudGroups();
     checkAccount();
-    const current = info.groups.find(g => g.group === deps.group);
+    if (!/^[a-f0-9]{64}$/.test(info.cloudDevice)) throw new CloudSetupError('SeedHost Cloud could not identify the group home. Try again later.');
+    const matches = info.groups.filter(g => g.group === deps.group);
+    const current = matches[0];
+    if (matches.length > 1 || (current && !['moving', 'serving', 'failed'].includes(current.state)) ||
+        (current?.state === 'serving' && !groupAddress(current.address, current.label))) {
+      throw new CloudSetupError('SeedHost Cloud could not confirm the group. Check its status before trying again.');
+    }
     if (current?.state === 'moving' && current.problem) throw new CloudSetupError(current.problem);
     return { info, current };
   };
@@ -55,7 +62,6 @@ export async function keepGroupInCloud(deps: CloudSetupDeps): Promise<CloudGroup
   if (current?.state === 'serving') { step('serving'); return current; }
   if (!info.entitled) throw new CloudSetupError('Keeping a group online in SeedHost Cloud needs Cloud Sync. Add 15 GB ($2.50/mo) or 50 GB ($5.00/mo) in Premium.', 'cloudSync');
   const device = info.cloudDevice;
-  if (!/^[a-f0-9]{64}$/.test(device)) throw new CloudSetupError('SeedHost Cloud did not identify itself. Try again later.');
 
   if (current?.state !== 'moving') {
     step('inviting');

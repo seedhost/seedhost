@@ -72,6 +72,7 @@ test('one click: Turn on sends the world name, says it is moving, then shows the
   await page.waitForFunction(() => window.dashboardFixture.read().heldCalls?.cloudKeepGroup);
   const call = (await read()).calls.find(c => c.method === 'cloudKeepGroup');
   assert.equal(call.payload.fingerprint, pin);
+  assert.equal(call.payload.serverId, 'alpha');
   assert.equal(typeof call.payload.name, 'string');
   assert.ok(call.payload.name.length > 0);
   assert.equal(await text('#cloud-group-on'), 'Turning on…');

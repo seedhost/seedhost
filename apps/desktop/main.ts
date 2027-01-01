@@ -2032,8 +2032,12 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const [session,account]=await Promise.all([premiumClient.getSessionInfo(),accounts.status().catch(()=>null)]);
           if(linkError||generation!==premiumClient.accountGeneration||!session.signedIn||!account?.signedIn||account.username!==session.username)return {signedIn:false,entitled:false,group:null};
           try{
-            const info=await premiumClient.cloudGroups();
-            return {signedIn:true,entitled:info.entitled,quotaBytes:info.quotaBytes,usedBytes:info.usedBytes,group:info.groups.find(g=>g.group===p.fingerprint)??null};
+            const info = await premiumClient.cloudGroups();
+            if (generation !== premiumClient.accountGeneration) throw new Error('Cloud account changed. Try again.');
+            const matches = info.groups.filter(g => g.group === p.fingerprint);
+            if (matches.length > 1) throw new Error('Could not confirm the group. Check its status before trying again.');
+            return { signedIn: true, entitled: info.entitled, quotaBytes: info.quotaBytes, usedBytes: info.usedBytes,
+              releaseGraceMs: info.releaseGraceMs, group: matches[0] ?? null };
           }catch(error){
             if((error as {statusCode?:number}).statusCode===401)return {signedIn:false,entitled:false,group:null};
             if((error as {statusCode?:number}).statusCode===503)return {signedIn:true,entitled:false,unavailable:true,group:null};
@@ -2042,10 +2046,33 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         }
         case 'cloudKeepGroup':{
           if(!keepOnline)throw new Error('SeedHost is still starting; try again in a moment.');
-          const service=keepOnline,group=p.fingerprint as string;
-          return keepGroupInCloud({premium:premiumClient,group,worldName:p.name as string,
-            invite:device=>backend.createInviteForGroup(group,device),
-            approve:device=>service.approve(group,device,true)});
+          const service = keepOnline, group = p.fingerprint as string, serverId = p.serverId as string;
+          const generation = premiumClient.accountGeneration;
+          const verifyOwner = async () => {
+            const [session, account, state, keeper] = await Promise.all([
+              premiumClient.getSessionInfo(), accounts.status().catch(() => null), backend.getState(), service.status(group, { fresh: true }),
+            ]);
+            if (generation !== premiumClient.accountGeneration || !session.signedIn || !account?.signedIn || session.username !== account.username) {
+              throw new Error('The account changed. Check the group on the original account.');
+            }
+            const world = state.server;
+            if (!world || world.id !== serverId || world.group?.fingerprint !== group || world.game !== 'minecraft') {
+              throw new Error('The selected world or group changed. Check the original group.');
+            }
+            if (keeper.fingerprint !== group || !keeper.youOwn || keeper.online !== true || keeper.mode !== 'off') {
+              throw new Error('Confirm the group owner and turn off Keep online on the other PC first.');
+            }
+            return world.name;
+          };
+          const worldName = await verifyOwner();
+          return keepGroupInCloud({ premium: premiumClient, group, worldName,
+            invite: async device => { await verifyOwner(); return backend.createInviteForGroup(group, device, serverId); },
+            approve: async device => {
+              await verifyOwner();
+              return service.approve(group, device, true, () => {
+                if (generation !== premiumClient.accountGeneration) throw new Error('The account changed. Check the original group.');
+              });
+            } });
         }
         case 'premiumQuote':return premiumClient.quoteLocal(p.selection as ModularSelection);
         case 'premiumCheckout':{
@@ -2070,6 +2097,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const [session,account]=await Promise.all([premiumClient.getSessionInfo(),accounts.status().catch(()=>null)]);
           if(generation!==premiumClient.accountGeneration||!session.signedIn||!account?.signedIn||account.username!==session.username)throw new Error('Check your account and retry Premium.');
           const inventory = await premiumClient.listCloudSnapshots(p.serverId as string|undefined,p.cursor as string|undefined);
+          if (generation !== premiumClient.accountGeneration) throw new Error('Cloud account changed. Try again.');
           const progress = premiumClient.cloudTransfers?.progress;
           return progress ? { ...inventory, progress } : inventory;
         }
