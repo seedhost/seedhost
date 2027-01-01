@@ -897,11 +897,16 @@
             </div>
             <section id="cloud-group-card" class="card card-tight cloud-group-card" aria-labelledby="cloud-group-title" hidden>
               <div class="keep-online-head">
-                <div class="keep-online-heading"><h3 id="cloud-group-title" data-hint="SeedHost Premium Cloud Sync. SeedHost's server keeps this group's world and address online, so friends can start it even when every PC is off.">Keep in SeedHost Cloud</h3><p id="cloud-group-help" class="field-help">Friends can play even when every PC is off. One address, no setup.</p></div>
+                <div class="keep-online-heading"><h3 id="cloud-group-title" data-hint="Cloud Sync keeps the group address online and saves the world between hosts. A member runs Minecraft during play.">Keep in SeedHost Cloud</h3><p id="cloud-group-help" class="field-help">One address. Any group member can host from their PC.</p></div>
                 <button id="cloud-group-on" type="button" class="button button-small button-primary">Turn on</button>
               </div>
               <p id="cloud-group-status" class="keep-online-status" role="status" aria-live="polite"></p>
-              <div id="cloud-group-address-row" class="cloud-group-address-row" hidden><code id="cloud-group-address" class="cloud-group-address"></code><button id="cloud-group-copy" type="button" class="button button-small">Copy</button><button id="cloud-group-off" type="button" class="button button-small" data-hint="Moves the group, its world and its address back to this PC with the same verified move as Keep this group online. Nothing is deleted until your PC has it.">Move back to my PC</button></div>
+              <div id="cloud-group-address-row" class="cloud-group-address-row" hidden>
+                <code id="cloud-group-address" class="cloud-group-address"></code>
+                <button id="cloud-group-copy" type="button" class="button button-small">Copy</button>
+                <button id="cloud-group-plan" type="button" class="button button-small" hidden>View plan</button>
+                <button id="cloud-group-off" type="button" class="button button-small" data-hint="Moves the group and its world back to this PC. The old cloud copy is retained only after your PC confirms the move. The cloud address is released.">Move back to my PC</button>
+              </div>
             </section>
             <section id="keep-online-card" class="card card-tight keep-online-card" aria-labelledby="keep-online-title" hidden>
               <div class="keep-online-head">

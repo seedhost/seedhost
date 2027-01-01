@@ -181,3 +181,90 @@ for (const operation of ['delayed reply', 'lost reply']) {
     assert.equal((await read()).calls.filter(c => c.method === 'cloudKeepGroup').length, 1);
   });
 }
+
+const on = { signedIn: true, entitled: true, group: serving, usedBytes: 100, quotaBytes: 15 * 1024 ** 3 };
+const signedOut = { signedIn: false, entitled: false, group: null };
+const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+async function switchCloud(value, event = 'seedhost-account-changed', release = null) {
+  return page.evaluate(({ value, event, release }) => {
+    const f = window.dashboardFixture.read();
+    window.dashboardFixture.set({ holdCalls: [], responses: { ...f.responses, cloudGroupStatus: { value } } });
+    if (event) window.dispatchEvent(new Event(event));
+    if (release) window.dashboardFixture.releaseCall(release);
+    return ['cloud-group-address', 'cloud-group-status'].map(id => document.getElementById(id).textContent);
+  }, { value, event, release });
+}
+
+test('Signing out clears the address and owner details immediately, even if the group stays selected', async () => {
+  await open(on);
+  await page.waitForSelector('#cloud-group-address');
+  assert.deepEqual(await switchCloud(signedOut, 'seedhost-premium-account'), ['', '']);
+  await page.waitForFunction(() => document.getElementById('cloud-group-on').textContent === 'Sign in to Premium');
+  assert.equal(await text('#cloud-group-address'), '');
+  assert.equal(await page.locator('#cloud-group-address-row').isVisible(), false);
+});
+
+test('The next account can read the same group immediately; an older reply cannot replace the new answer', async () => {
+  await open(on, { hold: 'cloudGroupStatus' });
+  await page.waitForFunction(() => window.dashboardFixture.read().heldCalls?.cloudGroupStatus);
+  const reads = () => read().then(f => f.calls.filter(c => c.method === 'cloudGroupStatus').length);
+  const before = await reads();
+  await switchCloud({ ...on, group: null, entitled: false });
+  await frames();
+  assert.ok(await reads() > before, 'new account must not wait for an old request');
+  await page.waitForFunction(() => document.getElementById('cloud-group-on').textContent === 'Get Cloud Sync');
+  await switchCloud(on, null, 'cloudGroupStatus');
+  await frames();
+  assert.equal(await text('#cloud-group-on'), 'Get Cloud Sync');
+  assert.equal(await text('#cloud-group-address'), '');
+});
+
+for (const failed of [true, false]) {
+  test(`A Cloud move cannot announce another account’s world after sign-out (failed=${failed})`, async () => {
+    await open({ ...on, group: null }, { hold: 'cloudKeepGroup', keepResult: failed ? { error: 'Mossy Hollow unavailable' } : { value: serving } });
+    await page.click('#cloud-group-on');
+    await page.waitForFunction(() => window.dashboardFixture.read().heldCalls?.cloudKeepGroup);
+    await switchCloud(signedOut, 'seedhost-premium-account', 'cloudKeepGroup');
+    await frames();
+    assert.doesNotMatch(await text('#toast-stack') + await text('#cloud-group-status'), /Mossy Hollow|Moving the group|now stays online/i);
+    assert.equal(await text('#cloud-group-address'), '');
+    assert.equal((await read()).calls.filter(c => c.method === 'cloudKeepGroup').length, 1);
+  });
+}
+
+test('An unavailable owner or a stale group receipt never enables a move, even from a hidden control', async () => {
+  for (const [group, options] of [[null, { youOwn: false }], [null, { keptOn: { online: false } }],
+    [{ ...serving, group: 'f'.repeat(64) }, {}], [{ ...serving, address: 'another.play.seedhost.org' }, {}],
+    [{ ...serving, state: 'unknown' }, {}], [serving, { keptOn: { keptByThisPc: true, mode: 'address', keptBy: 'My PC' } }]]) {
+    await open({ ...on, group }, options);
+    await frames();
+    await page.evaluate(() => { for (const id of ['cloud-group-off', 'cloud-group-on']) document.getElementById(id).dispatchEvent(new Event('click')); });
+    await frames();
+    assert.equal((await read()).calls.some(c => ['keepOnlineSet', 'cloudKeepGroup'].includes(c.method)), false, JSON.stringify({ group, options }));
+    assert.equal(await text('#cloud-group-address'), '');
+  }
+});
+
+test('A lapsed group has a verified return option and a separate plan link; grace starts only after return', async () => {
+  await open({ ...on, entitled: false, releaseGraceMs: 3600000 }, { keptOn: { mode: 'address', keptBy: 'SeedHost Cloud' } });
+  await page.waitForSelector('#cloud-group-address');
+  assert.match(await text('#cloud-group-status'), /after.*return.*1 hour/i);
+  assert.match(await text('#cloud-group-help'), /member|one PC|friend.*host/i);
+  assert.doesNotMatch(await text('#cloud-group-card'), /play even when every PC is off/);
+  assert.equal(await page.locator('#cloud-group-off').isEnabled(), true);
+  await page.click('#cloud-group-plan');
+  await page.waitForFunction(() => window.seedNav.current() === 'premium');
+  assert.equal((await read()).calls.some(c => ['premiumCheckout', 'keepOnlineSet', 'cloudKeepGroup'].includes(c.method)), false);
+});
+
+test('Returning from Premium rechecks group access instead of showing the previous plan for 20 seconds', async () => {
+  await open({ ...on, group: null, entitled: false });
+  await page.waitForFunction(() => document.getElementById('cloud-group-on').textContent === 'Get Cloud Sync');
+  await page.click('#cloud-group-on');
+  await page.waitForFunction(() => window.seedNav.current() === 'premium');
+  await switchCloud({ ...on, group: null }, null);
+  await page.evaluate(() => window.seedNav.select('peers'));
+  await frames();
+  assert.equal(await text('#cloud-group-on'), 'Turn on');
+  assert.equal((await read()).calls.some(c => c.method === 'cloudKeepGroup'), false);
+});

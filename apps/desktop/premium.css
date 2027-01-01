@@ -845,8 +845,9 @@ dialog.sheet.cloud-backups-dialog {
 
 /* Keep in SeedHost Cloud (world sharing panel) */
 .cloud-group-card { margin-bottom: var(--s-6); }
-.cloud-group-address-row { display: flex; align-items: center; gap: var(--s-4); margin-top: var(--s-4); }
-.cloud-group-address { font-family: var(--font-mono, ui-monospace, monospace); user-select: all; overflow-wrap: anywhere; }
+.cloud-group-address-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-4); }
+.cloud-group-address { flex: 1 1 14rem; min-width: 0; font-family: var(--font-mono, ui-monospace, monospace); user-select: all; overflow-wrap: anywhere; }
+.cloud-group-card .keep-online-status { overflow-wrap: anywhere; }
 
 /* These panels have fixed actions on the last row. Never fade the composer or the receipt into the landscape. */
 #premium-panel, #engineer-panel { mask-image: none; }

@@ -3301,55 +3301,98 @@
     return null;
   }
   // ---- Keep in SeedHost Cloud (Premium Cloud Sync; docs/cloud-groups.md). Owner only; one click, no other setup. ----
-  const cloudMoves = new Set();
-  let cloudGroup = null, cloudGroupFor = null, cloudGroupError = '', cloudGroupAt = 0, cloudGroupInFlight = null;
+  // Keep the handoff lock until the caller exits, but never show its progress or result to a new account.
+  const cloudMoves = new Map();
+  let cloudSession = 0, cloudTarget = null, cloudGroup = null, cloudGroupError = '', cloudGroupAt = 0, cloudRead = null;
   const cloudGb = bytes => `${(Math.max(0, Number(bytes) || 0) / 1024 ** 3).toFixed(bytes < 1024 ** 3 ? 2 : 1)} GB`;
+  const cloudTargetKey = () => {
+    const server = state?.server;
+    return server?.id && server.group?.fingerprint ? `${cloudSession}:${server.id}:${server.group.fingerprint}` : null;
+  };
+  function changeCloudSession() {
+    ++cloudSession;
+    void refreshCloudGroup(true);
+  }
+  window.addEventListener('seedhost-account-changed', changeCloudSession);
+  window.addEventListener('seedhost-premium-account', changeCloudSession);
+  window.addEventListener('seedhost-page-changed', () => {
+    if (window.seedNav?.current?.() === 'peers' && !cloudRead) void refreshCloudGroup(true);
+  });
+
   async function refreshCloudGroup(force = false) {
-    const fingerprint = state?.server?.group?.fingerprint ?? null;
-    if (cloudGroupFor !== fingerprint) { cloudGroup = null; cloudGroupError = ''; cloudGroupAt = 0; }
-    cloudGroupFor = fingerprint;
-    if (!fingerprint || !bridgeReady) { renderCloudGroup(); return; }
-    if (cloudGroupInFlight || (!force && Date.now() - cloudGroupAt < 20000)) return;
-    cloudGroupInFlight = window.seedhost.call('cloudGroupStatus', { fingerprint })
-      .then(result => { if (cloudGroupFor === fingerprint) { cloudGroup = result; cloudGroupAt = Date.now(); } })
-      .catch(() => { if (cloudGroupFor === fingerprint) cloudGroupAt = Date.now(); })
-      .finally(() => { cloudGroupInFlight = null; renderCloudGroup(); });
+    const target = cloudTargetKey();
+    if (target !== cloudTarget) {
+      cloudTarget = target; cloudGroup = null; cloudGroupError = ''; cloudRead = null; cloudGroupAt = 0;
+      renderCloudGroup();
+    }
+    if (!target || !bridgeReady || (!force && (cloudRead || Date.now() - cloudGroupAt < 20000))) return;
+    const read = cloudRead = {};
+    try {
+      const result = await window.seedhost.call('cloudGroupStatus', { fingerprint: state.server.group.fingerprint });
+      if (read === cloudRead && target === cloudTargetKey()) cloudGroup = result;
+    } catch {
+      if (read === cloudRead) cloudGroup = null;
+    } finally {
+      if (read === cloudRead) { cloudRead = null; cloudGroupAt = Date.now(); renderCloudGroup(); }
+    }
+  }
+
+  // Re-evaluate at click time too. Never authorize an action from a cached owner view or a hidden control.
+  function cloudGroupView() {
+    const fingerprint = state?.server?.group?.fingerprint, k = keepOnline;
+    if (!fingerprint || cloudTarget !== cloudTargetKey() || !bridgeReady || !k?.youOwn || k.fingerprint !== fingerprint ||
+        k.online === false || k.keptByThisPc || state.server.game === 'rust' || !cloudGroup || cloudGroup.unavailable) return null;
+    const g = cloudGroup.group;
+    if (g && (!cloudGroup.signedIn || g.group !== fingerprint || !['moving', 'serving', 'failed'].includes(g.state))) return null;
+    const serving = g?.state === 'serving';
+    if (serving && (typeof g.address !== 'string' || !g.address.startsWith(`${g.label}.`) || g.address.length > 253 ||
+        !g.address.split('.').every(s => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(s)))) return null;
+    const moving = cloudMoves.get(fingerprint) === cloudSession || g?.state === 'moving';
+    if (!moving && !serving && k.mode !== 'off') return null;
+    const blocked = moving || cloudMoves.has(fingerprint) || isBusy() || Boolean(keepOnlineTurning);
+    return { fingerprint, g, serving, moving, blocked, lapsed: serving && !cloudGroup.entitled };
+  }
+  function cloudGrace(ms) {
+    if (!Number.isSafeInteger(ms) || ms <= 0) return '';
+    for (const [size, unit] of [[86400000, 'day'], [3600000, 'hour'], [60000, 'minute']]) {
+      if (ms % size === 0) return ` After a verified return, the old copy stays for ${ms / size} ${unit}${ms === size ? '' : 's'}.`;
+    }
+    return '';
   }
   function renderCloudGroup() {
     const card = $('cloud-group-card');
     if (!card) return;
-    const k = keepOnline ?? keepOnlineLast;
-    const fingerprint = state?.server?.group?.fingerprint ?? null;
-    // Only the owner can move the group; members never see the switch. Rust/Bedrock keep their own addresses.
-    // A PC that already keeps the group online does this job: the card would only be an ad. Turning that off brings it back.
-    const cloudGroupBusy = cloudMoves.has(fingerprint);
-    const pcKeepsIt = Boolean(k && k.mode !== 'off' && (k.keptByThisPc || k.keptBy)) && !cloudGroupBusy && !['serving', 'moving'].includes(cloudGroup?.group?.state);
-    const show = Boolean(fingerprint && cloudGroupFor === fingerprint && k?.youOwn && k.fingerprint === fingerprint && state?.server?.game !== 'rust' && cloudGroup && !cloudGroup.unavailable && !pcKeepsIt);
-    if (card.hidden !== !show) card.hidden = !show;
-    if (!show) return;
-    const g = cloudGroup.group, serving = g?.state === 'serving', moving = cloudGroupBusy || g?.state === 'moving';
+    const view = cloudGroupView();
+    if (card.hidden !== !view) card.hidden = !view;
+    if (!view) {
+      setText($('cloud-group-address'), ''); setText($('cloud-group-status'), '');
+      $('cloud-group-address-row').hidden = true;
+      card.classList.remove('is-on');
+      return;
+    }
+    const { g, serving, moving, blocked, lapsed } = view;
     const button = $('cloud-group-on');
     button.hidden = serving || Boolean(g?.state === 'moving' && g.problem);
-    button.disabled = moving || isBusy();
+    button.disabled = blocked;
     setText(button, !cloudGroup.signedIn ? 'Sign in to Premium' : !cloudGroup.entitled ? 'Get Cloud Sync' : moving ? 'Turning on…' : 'Turn on');
-    let status;
-    const lapsed = serving && !cloudGroup.entitled;
     const off = $('cloud-group-off');
-    if (off) { off.classList.toggle('button-primary', lapsed); off.disabled = isBusy() || Boolean(keepOnlineTurning); }
+    off.classList.toggle('button-primary', lapsed); off.disabled = blocked;
+    $('cloud-group-plan').hidden = !lapsed;
+    let status;
     if (lapsed) {
-      status = 'Cloud Sync ended. Friends can still play, but new progress stays on whoever hosted last. Move the group back to your PC.';
+      status = 'Cloud Sync ended. New saves stay on the last host’s PC. Move the group back or renew Cloud Sync.' + cloudGrace(cloudGroup.releaseGraceMs);
     } else if (serving) {
       status = g.problem || `On. The world rests in SeedHost Cloud between hosts${g.pendingUpload ? ' (saving the latest copy…)' : ''}. Cloud Sync: ${cloudGb(cloudGroup.usedBytes)} of ${cloudGb(cloudGroup.quotaBytes)} used.`;
     } else if (moving) status = g?.problem || 'Moving the group to SeedHost Cloud. Keep SeedHost open; this can take a few minutes for big worlds.';
     else if (cloudGroupError) status = cloudGroupError;
     else if (g?.state === 'failed') status = cloudMoveMessage(g.error || 'SeedHost Cloud could not confirm the move.');
     else if (!cloudGroup.signedIn) status = 'Included with Cloud Sync in SeedHost Premium.';
-    else if (!cloudGroup.entitled) status = 'Add Cloud Sync (from $2.50/mo) to keep this group online without any PC.';
+    else if (!cloudGroup.entitled) status = 'Add Cloud Sync (from $2.50/mo) to keep the group address online.';
     else status = 'Off. Your world rests on a member’s PC between hosts.';
     setText($('cloud-group-status'), status);
     card.classList.toggle('is-on', serving);
     $('cloud-group-address-row').hidden = !serving;
-    if (serving) setText($('cloud-group-address'), g.address);
+    setText($('cloud-group-address'), serving ? g.address : '');
   }
   function cloudMoveMessage(reason) {
     // Losing the response after approval says nothing about which computer holds the world.
@@ -3357,38 +3400,50 @@
     return /check the group status|contact support/i.test(reason) ? reason : `${reason} Check the group status before trying again.`;
   }
   $('cloud-group-on')?.addEventListener('click', async () => {
-    if (!cloudGroup || $('cloud-group-on').disabled) return;
+    const view = cloudGroupView();
+    if (!view || view.serving || view.blocked || $('cloud-group-on').disabled) return;
     if (!cloudGroup.signedIn || !cloudGroup.entitled) { $('premium-tab')?.click(); return; }
-    const fingerprint = state?.server?.group?.fingerprint, name = String(state?.server?.name ?? 'world').slice(0, 100);
-    if (!fingerprint || fingerprint !== cloudGroupFor || cloudMoves.has(fingerprint)) return;
-    cloudMoves.add(fingerprint); cloudGroupError = ''; renderCloudGroup();
+    const { fingerprint } = view, session = cloudSession, target = cloudTarget;
+    const name = String(state.server.name ?? 'world').slice(0, 100);
+    cloudMoves.set(fingerprint, session); cloudGroupError = ''; renderCloudGroup();
     try {
       await window.seedhost.call('cloudKeepGroup', { fingerprint, name, serverId: state.server.id });
-      window.seedToast?.(`${name} now stays online in SeedHost Cloud`, 'success');
+      if (session === cloudSession) window.seedToast?.(`${name} now stays online in SeedHost Cloud`, 'success');
     } catch (error) {
+      if (session !== cloudSession) return;
       const message = cloudMoveMessage(cleanError(error));
-      if (state?.server?.group?.fingerprint === fingerprint && cloudGroupFor === fingerprint) cloudGroupError = message;
+      if (target === cloudTargetKey()) cloudGroupError = message;
       else window.seedToast?.(message.startsWith(`${name} `) || message.startsWith(`${name}:`) ? message : `${name}: ${message}`, 'error');
     } finally {
       cloudMoves.delete(fingerprint);
-      await refreshCloudGroup(true);
-      void refreshKeepOnline(true);
+      if (session === cloudSession) {
+        await refreshCloudGroup(true);
+        void refreshKeepOnline(true);
+      } else renderCloudGroup();
     }
   });
   $('cloud-group-off')?.addEventListener('click', () => {
-    if ($('cloud-group-off').disabled) return;
-    // The existing "Move to this PC": the same verified, crash-safe move; SeedHost Cloud lets go once it commits.
-    void setKeepOnline('address').finally(() => { cloudGroupAt = 0; void refreshCloudGroup(true); });
+    const view = cloudGroupView();
+    if (!view?.serving || view.blocked || $('cloud-group-off').disabled) return;
+    // The same verified return as Keep this group online. Cloud lets go only once the move commits.
+    void setKeepOnline('address').finally(() => { void refreshCloudGroup(true); });
+  });
+  $('cloud-group-plan')?.addEventListener('click', () => {
+    if (cloudGroupView()?.lapsed) $('premium-tab')?.click();
   });
   $('cloud-group-copy')?.addEventListener('click', async () => {
-    const address = $('cloud-group-address')?.textContent || '';
-    try { await navigator.clipboard.writeText(address); window.seedToast?.('Group address copied', 'success', 2500); } catch { /* the address is selectable */ }
+    const view = cloudGroupView(), target = cloudTarget;
+    if (!view?.serving) return;
+    try {
+      await navigator.clipboard.writeText(view.g.address);
+      if (target === cloudTargetKey()) window.seedToast?.('Group address copied', 'success', 2500);
+    } catch { /* the address is selectable */ }
   });
   function renderKeepOnline() {
     const card = $('keep-online-card');
     if (!card) return;
     renderCloudGroup();
-    if (state?.server?.group && bridgeReady) void refreshCloudGroup();
+    void refreshCloudGroup();
     card.hidden = !state?.server?.group;
     if (card.hidden) { syncKeepOnlinePolling(null, null); $('group-address-kept').hidden = true; $('group-address')?.classList.remove('is-kept-online'); return; }
     const fingerprint = state.server.group.fingerprint;
