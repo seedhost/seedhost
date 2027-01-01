@@ -1245,6 +1245,53 @@
     return wrap;
   }
 
+  function recentLag(server) {
+    const t = server?.tickHealth;
+    if (server?.state !== 'running' || server.game === 'rust' || !['lagging', 'overloaded'].includes(t?.status)) return false;
+    const recent = (time, ms) => Number.isFinite(time) && time <= Date.now() && Date.now() - time <= ms;
+    return recent(t.sampledAt, 120000) || recent(t.lastOverloadAt, 60000);
+  }
+
+  function triageAvailable() {
+    const s = appState?.server;
+    return !!s?.id && !!appState.deviceId && s.ownership?.state === 'owned' && s.ownership.owner === appState.deviceId &&
+      !s.ownershipError && (!s.ownership.snapshotId || s.ownership.snapshotId === s.snapshotId) &&
+      ['running', 'failed', 'offline'].includes(s.state);
+  }
+
+  function renderTriage() {
+    const s = appState?.server;
+    const entitled = Boolean(premiumData?.signedIn && agentEntitled() && !checkingCloudAccount);
+    const local = triageAvailable();
+    const lag = recentLag(s), crashed = Boolean(s?.lastCrash?.headline || s?.state === 'failed');
+    const disabled = cannotAsk() || !local;
+    const note = !local ? 'Run on the hosting PC when ready.' : agentUsage()?.available === 0
+      ? 'No allowance left this month.' : 'Read-only · Uses allowance';
+    const hint = disabled ? note : 'Send a short health summary to DeepSeek. Uses your allowance once. No changes or restarts.';
+    for (const [id, show] of [['agent-triage', !!s], ['crash-triage', crashed && local], ['tick-triage', lag && local]]) {
+      const button = $(id);
+      if (!button) continue;
+      button.hidden = !entitled || !show;
+      button.disabled = disabled;
+      button.dataset.hint = hint;
+    }
+    if ($('agent-triage-note')) {
+      $('agent-triage-note').hidden = !entitled || !s;
+      put('agent-triage-note', note);
+    }
+    $('agent-triage')?.classList.toggle('is-suggested', lag || crashed);
+  }
+
+  function startTriage(event) {
+    const button = event.currentTarget;
+    if (button.hidden || button.disabled || !triageAvailable() || cannotAsk()) return;
+    if (button.id === 'tick-triage' && !recentLag(appState.server)) return;
+    const id = selectedForAgent();
+    if (window.seedNav?.current?.() !== 'engineer') window.seedNav?.select?.('engineer');
+    if (id !== selectedForAgent()) return;
+    void submitAgentPrompt('Check for crash and lag symptoms. Explain the safest next check without changing anything.', false, true);
+  }
+
   function renderAgentContextBar() {
     const srv = appState?.server;
     const dot = $('agent-context-dot');
@@ -1261,7 +1308,8 @@
     const kind = isRust
       ? (srv.rust?.config?.modFramework === 'oxide' ? 'Rust · Oxide' : 'Rust · Vanilla')
       : [srv.modTarget?.loader, srv.modTarget?.gameVersion].filter(Boolean).join(' ') || 'Minecraft';
-    const stateLabel = isRunning ? 'Running' : srv.state === 'starting' ? 'Starting…' : crashed ? 'Needs attention' : 'Stopped';
+    const stateLabel = isRunning ? recentLag(srv) ? 'Running · Lag detected' : 'Running'
+      : srv.state === 'starting' ? 'Starting…' : srv.state === 'stopping' ? 'Stopping…' : crashed ? 'Needs attention' : 'Stopped';
     if (dot) {
       dot.className = `agent-context-dot${isRunning ? ' is-running' : crashed ? ' is-crashed' : ''}`;
     }
@@ -1269,6 +1317,7 @@
   }
 
   function renderAgentStarters() {
+    renderTriage();
     const bar = $('agent-starters');
     if (!bar) return;
     const srv = appState?.server;
@@ -1538,6 +1587,7 @@
         const time = part('time', 'agent-archived', 'Earlier conversation · ' + date.toLocaleString());
         if (Number.isFinite(date.valueOf())) { time.dateTime = date.toISOString(); bubble.append(time); }
       }
+      if (msg.role === 'assistant' && msg.triage?.length) bubble.append(window.seedEngineerReview.triageReport(msg));
       if (msg.toolTrace?.length) {
         const traceRow = document.createElement('div');
         traceRow.className = 'agent-trace-list';
@@ -1588,16 +1638,17 @@
     });
   }
 
-  async function submitAgentPrompt(promptText, fromComposer = false) {
+  async function submitAgentPrompt(promptText, fromComposer = false, triage = false) {
     const prompt = String(promptText ?? '').trim();
     if (!prompt || cannotAsk()) return;
     const id = requestToken(), scope = agentScopeEpoch;
+    if (triage && (!id || !triageAvailable())) { showAgentFeedback('Select the world on its hosting PC first.'); return; }
     agentActivity = { id, prompt, steps: new Map(), status: 'Sending your question…' };
     const input = $('agent-prompt-input');
     if (fromComposer && input) input.value = '';
     await agentAction(async current => {
       try {
-        await api().call('agentHelperSend', { prompt, serverId: selectedForAgent(), ...(id ? { requestId: id } : {}) });
+        await api().call('agentHelperSend', { prompt, serverId: selectedForAgent(), ...(id ? { requestId: id } : {}), ...(triage ? { triage: true } : {}) });
       } catch (error) {
         if (!current()) return;
         if (fromComposer && input && !input.value) input.value = prompt;
@@ -1841,6 +1892,7 @@
         if (current()) await refreshAgentState();
       });
     });
+    for (const id of ['agent-triage', 'crash-triage', 'tick-triage']) $(id)?.addEventListener('click', startTriage);
     $('agent-reset-btn')?.addEventListener('click', requestClearChat);
     $('agent-clear-yes')?.addEventListener('click', confirmClearChat);
     $('agent-clear-back')?.addEventListener('click', () => closeClearChat(true));

@@ -98,5 +98,25 @@
     if (actions.childElementCount) card.append(actions);
     return card;
   }
-  window.seedEngineerReview = Object.freeze({ proposalCard });
+  function triageReport(message) {
+    const section = el('section', 'agent-triage-report');
+    const heading = el('strong', '', 'Local readings · Read-only');
+    if (!message.archived && Number.isFinite(message.timestamp)) {
+      const at = new Date(message.timestamp);
+      if (Number.isFinite(at.valueOf())) {
+        const time = el('time', '', at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
+        time.dateTime = at.toISOString();
+        heading.append(time);
+      }
+    }
+    const list = el('dl');
+    for (const item of message.triage.slice(0, 4)) {
+      const cell = el('div', item.attention ? 'has-signal' : '');
+      cell.append(el('dt', '', item.label), el('dd', '', item.value));
+      list.append(cell);
+    }
+    section.append(heading, list);
+    return section;
+  }
+  window.seedEngineerReview = Object.freeze({ proposalCard, triageReport });
 })();

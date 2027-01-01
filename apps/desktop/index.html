@@ -1757,9 +1757,11 @@
         <button id="agent-drawer-close" type="button" class="icon-button" aria-label="Close Agentic Server Engineer"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </header>
 
-      <div id="agent-context-bar" class="agent-context-bar" role="status">
+      <div id="agent-context-bar" class="agent-context-bar">
         <span id="agent-context-dot" class="agent-context-dot" aria-hidden="true"></span>
-        <span id="agent-context-text">No server selected yet</span>
+        <span id="agent-context-text" role="status">No server selected yet</span>
+        <span id="agent-triage-note" hidden></span>
+        <button id="agent-triage" type="button" class="button button-small" aria-describedby="agent-triage-note" hidden>Crash / lag triage</button>
       </div>
 
       <div id="agent-paywall-card" class="agent-messages" hidden>
@@ -2034,6 +2036,7 @@
   <template id="template-tick-health">
     <div class="tick-health-copy"><span class="subtle-label">Tick health</span>
       <div class="tick-health-values"><span id="tick-health-badge" class="badge">Offline</span><span id="tick-health-detail" class="field-help">Start the server to measure TPS and tick time.</span></div></div>
+    <button id="tick-triage" type="button" class="button button-small" hidden>Ask Engineer about lag</button>
     <button id="probe-tps" type="button" class="button button-small" disabled>Check TPS</button>
   </template>
 
@@ -2043,6 +2046,7 @@
         <h2 id="crash-headline">Server crashed unexpectedly</h2></div>
       <div class="page-actions">
         <button id="crash-start-again" type="button" class="button button-small" hidden>Start again</button>
+        <button id="crash-triage" type="button" class="button button-small" hidden>Ask Engineer about crash</button>
         <button id="crash-open-reports" type="button" class="button button-small">Inspect crash reports</button>
         <button id="crash-dismiss" type="button" class="text-button">Dismiss</button></div></div>
     <p id="crash-suggestion" class="crash-suggestion"></p>

@@ -284,6 +284,10 @@ body:has(#operate-panel:not([hidden])) .hosted-elsewhere-stats { display: none; 
 #operate-panel.is-fitted { overflow-y: hidden; }
 #operate-panel.is-compact { padding-top: 10px; padding-bottom: 10px; }
 #operate-panel.is-compact .page-inner { gap: 8px; }
+#operate-panel.is-compact .crash-diagnosis-card { padding-block: var(--s-4); }
+#operate-panel.is-compact .crash-diagnosis-card h2 { margin-top: var(--s-1); }
+#operate-panel.is-compact .crash-diagnosis-card .crash-suggestion { margin-block: var(--s-2) var(--s-1); }
+#operate-panel.is-compact #crash-meta { margin-block: 0; }
 #operate-panel.is-compact .overview-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, .7fr) minmax(0, .9fr); }
 #operate-panel.is-compact .overview-fact { grid-column: auto; padding: 8px 12px; }
 #operate-panel.is-compact #overview-extras { gap: 4px 10px; margin-top: 8px; padding-top: 8px; }
