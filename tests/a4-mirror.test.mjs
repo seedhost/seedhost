@@ -1,3 +1,6 @@
+import fsSync from 'node:fs';
+import { Readable } from 'node:stream';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -308,4 +311,15 @@ test('A damaged local backup and an unavailable drive give different mirror warn
   assert.match(await app.maybeMirrorSnapshot(saved), /check the drive/i);
   await fs.rename(drive + '-offline', drive);
   assert.ok((await fs.readFile(first.archivePath)).equals(old));
+});
+
+test('A copy that reads back wrong on the destination drive is not blamed on the local backup', async t => {
+  const { app, server, drive } = await fixture(t);
+  await app.setBackupMirrorDir(server.id, drive);
+  const saved = app.selectedServer(server.id);
+  const read = fsSync.createReadStream;
+  fsSync.createReadStream = (file, ...args) => String(file).startsWith(drive) ? Readable.from([Buffer.from('bad drive')]) : read(file, ...args);
+  syncBuiltinESMExports();
+  try { assert.match(await app.maybeMirrorSnapshot(saved), /check the drive/i); }
+  finally { fsSync.createReadStream = read; syncBuiltinESMExports(); }
 });

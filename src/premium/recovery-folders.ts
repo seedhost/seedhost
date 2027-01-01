@@ -29,7 +29,8 @@ export class RecoveryFolders {
       path.relative(path.join(parent, ...relative.split('/')), declared) === '');
     const parent = rel === 'cloud/groups';
     const candidates = records.filter(r => matches(parent ? path.dirname(r.root) : r.root, rel));
-    if (!candidates.length || !parent && candidates.length !== 1) throw new Error(invalidLink);
+    // A linked groups folder stays after its last group is purged. Any child left in it still needs a record.
+    if (parent ? !candidates.length && records.length : candidates.length !== 1) throw new Error(invalidLink);
     const folder = await bindFolder(abs);
     if (contains(base, folder.physical) || contains(folder.physical, base)) throw new Error(invalidLink);
     if (parent) {

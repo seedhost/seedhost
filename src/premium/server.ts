@@ -263,7 +263,7 @@ export class PremiumService {
     const resolvedHost = host === '0.0.0.0' ? '127.0.0.1' : host;
     const baseUrl = (this.options.publicBaseUrl ?? `${proto}://${resolvedHost}:${info.port}`).replace(/\/$/, '');
     this.listeningAddress = { host: resolvedHost, port: info.port, baseUrl };
-    const retry = () => { void this.retryUploadCleanup().catch(() => console.warn('Cloud Sync upload cleanup could not run. Check the service database.')); };
+    const retry = () => { void this.cleanup.retry(true).catch(() => console.warn('Cloud Sync upload cleanup could not run. Check the service database.')); };
     this.cleanupTimer = setInterval(retry, 60_000);
     this.cleanupTimer.unref();
     retry();

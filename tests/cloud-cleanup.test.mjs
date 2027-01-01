@@ -331,3 +331,39 @@ for (const mode of ['unknown', 'populated', 'provider unavailable']) {
     assert.equal((await stored(sand.store, key)).toString(), 'earlier saved bytes');
   });
 }
+
+test('R9: purge skips an obsolete, never-started queue head whose manifest history already pruned', async t => {
+  const sand = await sandbox(t), one = await tierFor(t, sand, sand.root, 100);
+  const a = await one.park('map A');
+  await one.tier.close();
+  const file = path.join(one.dir, 'cloud-storage.json');
+  const state = JSON.parse(await fs.readFile(file, 'utf8'));
+  const queued = { ...state, uploaded: {}, revisions: [], pending: ['f'.repeat(64), a.id], notStarted: true };
+  const purge = () => new GroupStorage({ objectStore: sand.store, prefix: 'groups/fixture/', dir: one.dir, quota: () => 0 }).purge();
+  for (const unsafe of [{ ...queued, notStarted: undefined }, { ...queued, pending: [a.id, 'f'.repeat(64)] }]) {
+    await fs.writeFile(file, JSON.stringify(unsafe));
+    await assert.rejects(purge(), /ENOENT|missing|not found/i);
+  }
+  await fs.writeFile(file, JSON.stringify(queued));
+  await purge();
+  assert.equal(await stored(sand.store, a.key), null);
+});
+
+test('R9: a failed final cleanup checkpoint does not leave the blocked-space warning behind', async t => {
+  const sand = await sandbox(t), one = await tierFor(t, sand);
+  const a = await one.park('map A');
+  const remove = sand.store.deleteObject.bind(sand.store);
+  sand.store.deleteObject = async () => { throw Error('unreachable'); };
+  await one.park('map B');
+  const tier = one.tier, save = tier.save.bind(tier);
+  tier.state.problem = "SeedHost Cloud is still clearing a previous copy. This world stays on the host's PC. Try again in a few minutes.";
+  let failed = false;
+  tier.save = async (...args) => {
+    if (!failed && args[0] === 'progress' && !Object.keys(tier.state.removals).length) { failed = true; throw Error('disk full'); }
+    return save(...args);
+  };
+  sand.store.deleteObject = remove;
+  await until(() => failed);
+  await until(() => tier.state.problem === null);
+  assert.equal(await stored(sand.store, a.key), null);
+});

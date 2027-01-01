@@ -812,3 +812,20 @@ for (const replaced of [false, true]) test(`S04: interrupted local removal ${rep
     await assert.rejects(fs.lstat(dir), {code: 'ENOENT'});
   }
 });
+
+test('S01: service backups keep running after the last group under a linked groups folder is purged', {timeout: 45_000}, async t => {
+  const f = await serviceFixture(t);
+  await f.first.stop();
+  const parent = path.join(f.service, 'cloud', 'groups'), target = path.join(f.root, 'group-disk');
+  await fs.rename(parent, target);
+  await fs.symlink(target, parent, 'junction');
+  const {catalog} = await releaseToOwner(f);
+  await (await f.start(f.service, 0)).stop();
+  assert.deepEqual((await get(catalog)).groups, []);
+  const worker = new DataBackups({root: f.service, paths: ['premium.sqlite', 'cloud'], vault: f.vault, key: f.key, store: f.store});
+  try {
+    assert.ok((await worker.backupNow()).uploaded);
+    await fs.mkdir(path.join(target, 'private'));
+    await assert.rejects(worker.backupNow(), /link|folder|group/i);
+  } finally { await worker.close(); }
+});

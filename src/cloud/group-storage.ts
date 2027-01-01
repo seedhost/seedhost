@@ -249,7 +249,14 @@ export class GroupStorage implements RelayStorageTier {
       // A PUT can land before its response, including before the progress checkpoint.
       const ids = new Set([...this.state.pending, ...this.state.revisions.map(r => r.id)]);
       for (const id of ids) {
-        const manifest = await this.pendingManifest(this.storeDir ?? path.join(this.options.dir, 'store'), id);
+        let manifest: SnapshotManifest;
+        try { manifest = await this.pendingManifest(this.storeDir ?? path.join(this.options.dir, 'store'), id); }
+        catch (error) {
+          // The same narrow exception the uploader makes: a superseded head that never started a PUT.
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.notStarted !== true || this.state.pending.length < 2
+            || id !== this.state.pending[0] || this.state.revisions.some(r => r.id === id)) throw error;
+          continue;
+        }
         for (const file of manifest.files) removals[`objects/${file.hash}`] = file.size;
         removals[`snapshots/${id}.json`] = 0;
       }
@@ -511,7 +518,8 @@ export class GroupStorage implements RelayStorageTier {
 
   /** One serial drain handles uploads and deletes. A new park or reader may arrive between any two awaits. */
   private async cleanup(): Promise<void> {
-    if (!Object.keys(this.state.removals).length) return;
+    // A failed final checkpoint can leave no removals but still show the warning.
+    if (!Object.keys(this.state.removals).length && this.state.problem !== clearingSpace) return;
     // Recompute dependencies after a restart. A leftover intent is not permission to remove live bytes.
     const kept = new Set<string>();
     try {

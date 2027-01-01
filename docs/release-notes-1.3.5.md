@@ -24,7 +24,7 @@ This desktop update does not change the hosted cloud service. The server code in
 
 - A rejected or interrupted Cloud Sync upload stays counted until its removal is confirmed, including after a restart.
 - A group folder linked to a larger disk can be backed up, served, moved back and cleaned up. Any other link in the server data still stops the backup.
-- A group that has no world yet no longer blocks the service backup or its own cleanup.
+- A group moved in without a world by this version no longer blocks the service backup or its own cleanup. An older empty group has no such record; see the recovery guide.
 - Free space inside a database no longer counts against the backup size limit.
 
 Older service archives may contain records only. The existing 512 MiB uncompressed recovery limit now includes world data. If a new point cannot fit, the backup fails and the previous point is kept. See the [service recovery guide](https://github.com/seedhost/seedhost/blob/v1.3.5/docs/service-recovery.md) before upgrading a service.
