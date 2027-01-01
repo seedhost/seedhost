@@ -37,7 +37,12 @@ export interface AiUsageRecord {
   updatedAt: number;
 }
 
+export type CloudKeyMode = 'device' | 'passphrase' | 'unknown';
+
 export interface CloudSnapshotRecord {
+  keyMode: CloudKeyMode;
+  /** Identifier for automatic backups from one world and local encryption key. Never sent to the renderer. */
+  autoSeries: string | null;
   id: string;
   username: string;
   serverId: string;
@@ -50,6 +55,25 @@ export interface CloudSnapshotRecord {
   encrypted: boolean;
   note: string | null;
   createdAt: number;
+}
+
+function snapshotRecord(row: Record<string, unknown>): CloudSnapshotRecord {
+  return {
+    id: String(row.id),
+    username: String(row.username),
+    serverId: String(row.server_id),
+    serverName: String(row.server_name),
+    game: row.game === 'rust' ? 'rust' : 'minecraft',
+    snapshotId: String(row.snapshot_id),
+    objectKey: String(row.object_key),
+    sizeBytes: Number(row.size_bytes),
+    sha256: String(row.sha256),
+    encrypted: Number(row.encrypted) === 1,
+    note: (row.note as string | null) ?? null,
+    keyMode: row.key_mode === 'device' || row.key_mode === 'passphrase' ? row.key_mode : 'unknown',
+    autoSeries: typeof row.auto_series === 'string' ? row.auto_series : null,
+    createdAt: Number(row.created_at),
+  };
 }
 
 function sha256Hex(value: string): string {
@@ -150,6 +174,10 @@ export class PremiumStore {
     `);
 
     // Backwards-compatible migrations for existing SQLite databases
+    // Missing metadata means legacy/manual. A display note is never permission to prune a backup.
+    const cloudCols = this.db.prepare('PRAGMA table_info(cloud_snapshots)').all() as Array<{ name: string }>;
+    if (!cloudCols.some(c => c.name === 'key_mode')) this.db.exec("ALTER TABLE cloud_snapshots ADD COLUMN key_mode TEXT NOT NULL DEFAULT 'unknown'");
+    if (!cloudCols.some(c => c.name === 'auto_series')) this.db.exec('ALTER TABLE cloud_snapshots ADD COLUMN auto_series TEXT');
     const aiCols = this.db.prepare('PRAGMA table_info(ai_usage)').all() as Array<{ name: string }>;
     if (!aiCols.some((c) => c.name === 'spend_micro_usd')) {
       this.db.exec('ALTER TABLE ai_usage ADD COLUMN spend_micro_usd INTEGER NOT NULL DEFAULT 0;');
@@ -540,9 +568,9 @@ export class PremiumStore {
     // Names can change. Group by identity and show the name from the newest row, even when
     // several backups have the same timestamp. The 200-row history window does not limit totals.
     return this.db.prepare(`WITH worlds AS (
-      SELECT server_id, game, COUNT(*) AS snapshotCount, SUM(size_bytes) AS sizeBytes, MAX(rowid) AS latest
+      SELECT server_id, game, COUNT(*) AS snapshotCount, COUNT(auto_series) AS automaticCount, SUM(size_bytes) AS sizeBytes, MAX(rowid) AS latest
       FROM cloud_snapshots WHERE username = ? GROUP BY server_id, game
-    ) SELECT s.server_id AS serverId, s.server_name AS serverName, s.game, w.snapshotCount, w.sizeBytes
+    ) SELECT s.server_id AS serverId, s.server_name AS serverName, s.game, w.snapshotCount, w.automaticCount, w.sizeBytes
       FROM worlds w JOIN cloud_snapshots s ON s.rowid = w.latest ORDER BY s.created_at DESC, s.rowid DESC`)
       .all(username.toLowerCase());
   }
@@ -554,47 +582,21 @@ export class PremiumStore {
         AND (? IS NULL OR (created_at, rowid) < (SELECT created_at, rowid FROM cloud_snapshots WHERE username = ? AND id = ?))
       ORDER BY created_at DESC, rowid DESC LIMIT ?`)
       .all(user, serverId ?? null, serverId ?? null, cursor ?? null, user, cursor ?? null, limit);
-    return rows.map((row) => ({
-      id: String(row.id),
-      username: String(row.username),
-      serverId: String(row.server_id),
-      serverName: String(row.server_name),
-      game: row.game === 'rust' ? 'rust' : 'minecraft',
-      snapshotId: String(row.snapshot_id),
-      objectKey: String(row.object_key),
-      sizeBytes: Number(row.size_bytes),
-      sha256: String(row.sha256),
-      encrypted: Number(row.encrypted) === 1,
-      note: (row.note as string | null) ?? null,
-      createdAt: Number(row.created_at),
-    }));
+    return rows.map(snapshotRecord);
   }
 
   getCloudSnapshot(username: string, id: string): CloudSnapshotRecord | null {
     const row = this.db.prepare('SELECT * FROM cloud_snapshots WHERE username = ? AND id = ?').get(username.toLowerCase(), id) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    return {
-      id: String(row.id),
-      username: String(row.username),
-      serverId: String(row.server_id),
-      serverName: String(row.server_name),
-      game: row.game === 'rust' ? 'rust' : 'minecraft',
-      snapshotId: String(row.snapshot_id),
-      objectKey: String(row.object_key),
-      sizeBytes: Number(row.size_bytes),
-      sha256: String(row.sha256),
-      encrypted: Number(row.encrypted) === 1,
-      note: (row.note as string | null) ?? null,
-      createdAt: Number(row.created_at),
-    };
+    return row ? snapshotRecord(row) : null;
   }
 
-  insertCloudSnapshot(input: Omit<CloudSnapshotRecord, 'id' | 'createdAt'>): CloudSnapshotRecord {
+  insertCloudSnapshot(input: Omit<CloudSnapshotRecord, 'id' | 'createdAt' | 'keyMode' | 'autoSeries'> &
+    Partial<Pick<CloudSnapshotRecord, 'keyMode' | 'autoSeries'>>): CloudSnapshotRecord {
     const id = randomUUID().replace(/-/g, '');
     const now = Date.now();
     this.db.prepare(`
-      INSERT INTO cloud_snapshots (id, username, server_id, server_name, game, snapshot_id, object_key, size_bytes, sha256, encrypted, note, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO cloud_snapshots (id, username, server_id, server_name, game, snapshot_id, object_key, size_bytes, sha256, encrypted, note, created_at, key_mode, auto_series)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       input.username.toLowerCase(),
@@ -608,6 +610,8 @@ export class PremiumStore {
       input.encrypted ? 1 : 0,
       input.note,
       now,
+      input.keyMode ?? 'unknown',
+      input.autoSeries ?? null,
     );
     return this.getCloudSnapshot(input.username, id)!;
   }

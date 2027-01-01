@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -147,6 +147,7 @@ export async function uploadServerSnapshotToCloud(options: {
   storeDir: string;
   snapshotId: string;
   note?: string | null;
+  automatic?: boolean;
   passphrase?: string;
   transfer?: CloudTransfer;
 }): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number; fileCount: number }> {
@@ -161,6 +162,8 @@ export async function uploadServerSnapshotToCloud(options: {
   const manifest = await readSnapshot(options.storeDir, options.snapshotId);
   checkAccount();
   if (!manifest.files.length) throw new Error('Snapshot contains no files to sync');
+  const keyMode = options.passphrase?.trim() ? 'passphrase' : 'device';
+  if (options.automatic && keyMode !== 'device') throw new Error('Automatic backups use this PC’s Cloud Sync key.');
   const key = await options.client.getOrCreateSyncKey(options.passphrase, options.account);
   checkAccount();
   return withScratch(transfer, async (dir) => {
@@ -174,6 +177,9 @@ export async function uploadServerSnapshotToCloud(options: {
       onVerified: (done, size) => reportTransfer(transfer, 'checking-archive', done, size),
     });
     checkAccount();
+    // Compressed size is known now. Count the authenticated envelope too; never evict a good backup to make room.
+    await options.client.checkCloudCapacity?.(bytes + HEADER_LEN, transfer?.signal);
+    checkAccount();
     await encryptFile(zip, sealed, key, bytes, transfer);
     await rm(zip, { force: true });
     checkAccount();
@@ -183,7 +189,10 @@ export async function uploadServerSnapshotToCloud(options: {
         serverName: options.serverName,
         game: options.game,
         snapshotId: options.snapshotId,
-        encrypted: true,
+        encrypted: true, keyMode,
+        // A second PC or a regenerated local key must not prune this PC's automatic copies.
+        // Never derive a public identifier from a passphrase.
+        ...(options.automatic ? { autoSeries: createHmac('sha256', key).update(`seedhost-auto-v1:${options.serverId}`).digest('hex').slice(0, 32) } : {}),
         note: options.note ?? null,
       },
       sealed, options.account, transfer,

@@ -76,7 +76,8 @@ test('A lost metadata acknowledgement cannot erase an already committed copy', a
   assert.equal((await f.upload()).ok, false);
   const { snapshots } = await f.list();
   assert.equal(snapshots.length, 1);
-  assert.deepEqual(await f.objectStore.getObject(snapshots[0].objectKey), bytes);
+  assert.equal('objectKey' in snapshots[0], false);
+  assert.deepEqual(await f.objectStore.getObject(f.store.getCloudSnapshot('river', snapshots[0].id).objectKey), bytes);
 });
 
 test('A deletion finishing after a rename removes the original row, never a second backup', async t => {
@@ -88,7 +89,8 @@ test('A deletion finishing after a rename removes the original row, never a seco
   const deleted = await f.api('DELETE', '/' + a.id);
   assert.deepEqual((await f.list()).snapshots.map(row => row.id), [b.id]);
   assert.equal(deleted.status, 409, 'check again after the account changed');
-  assert.deepEqual(await f.objectStore.getObject(b.objectKey), bytes);
+  assert.equal('objectKey' in b, false);
+  assert.deepEqual(await f.objectStore.getObject(f.store.getCloudSnapshot('forest', b.id).objectKey), bytes);
 });
 
 test('Only one deletion of a snapshot is in flight; another upload cannot change its target', async t => {

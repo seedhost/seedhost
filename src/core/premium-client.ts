@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { durableWriteJson } from './atomic-fs.js';
 import { CloudTransfers, reportTransfer, type CloudProgressEvent, type CloudTransfer } from './cloud-transfer.js';
 import { plainMessage } from './plain-errors.js';
+import type { CloudKeyMode } from '../premium/store.js';
 import type { IdentityVault } from './identity-store.js';
 import {
   EMPTY_SELECTION,
@@ -40,13 +41,14 @@ export interface CloudUsageView {
   reservedBytes?: number;
   availableBytes?: number;
   groupsAvailable?: boolean;
+  maxUploadBytes?: number;
 }
 
 export interface CloudInventory extends CloudUsageView {
   entitled: boolean;
   snapshotCount?: number;
   nextCursor?: string | null;
-  worlds?: Array<{ serverId: string; serverName: string; game: 'minecraft' | 'rust'; sizeBytes: number; snapshotCount: number }>;
+  worlds?: Array<{ serverId: string; serverName: string; game: 'minecraft' | 'rust'; sizeBytes: number; snapshotCount: number; automaticCount?: number }>;
   snapshots: CloudSnapshotView[];
 }
 
@@ -70,6 +72,8 @@ export interface PremiumSubscriptionView {
 }
 
 export interface CloudSnapshotView {
+  automatic?: boolean;
+  keyMode?: CloudKeyMode;
   id: string;
   username: string;
   serverId: string;
@@ -102,6 +106,7 @@ interface StoredPremiumSession {
   encryptedSyncKey?: string;
   plainSyncKey?: string;
   autoSyncOnStop?: boolean;
+  supportsCapacity?: boolean;
 }
 
 export class PremiumApiError extends Error {
@@ -181,10 +186,12 @@ export class PremiumClient {
   private sessionWrites = Promise.resolve();
   private accountEpoch = 0;
   private signedOut = false;
+  private capacityAdvertised?: boolean;
   readonly cloudTransfers: CloudTransfers;
 
   private advanceAccount(): void {
     this.accountEpoch++;
+    this.capacityAdvertised = undefined;
     this.cloudTransfers.disconnect();
   }
 
@@ -443,6 +450,9 @@ export class PremiumClient {
     if (!res.ok) {
       throw new PremiumApiError(String(data?.error ?? `Premium request failed (HTTP ${res.status})`), res.status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
     }
+    if (route === '/v1/subscription' || route.startsWith('/v1/cloud-sync/snapshots') && method === 'GET') {
+      this.capacityAdvertised = Number.isSafeInteger((data.cloudSync ?? data).maxUploadBytes);
+    }
     return data as T;
   }
 
@@ -502,6 +512,7 @@ export class PremiumClient {
         encryptedToken: tokenEnc.encrypted,
         plainToken: tokenEnc.plain,
         expiresAt,
+        supportsCapacity: Number.isSafeInteger(data.subscription.cloudSync?.maxUploadBytes),
         ...key,
         autoSyncOnStop: Boolean(prev?.baseUrl === baseUrl && (prev.username === account || previous.includes(prev.username)) && prev.autoSyncOnStop),
       }, async () => this.checkAccount(epoch));
@@ -653,8 +664,23 @@ export class PremiumClient {
     return list;
   }
 
+  /** Optional capability on older companion services. The server still rechecks at commit. */
+  async checkCloudCapacity(bytes: number, signal?: AbortSignal): Promise<void> {
+    if (!(this.capacityAdvertised ?? this.sessionCache?.supportsCapacity)) return;
+    const space = await this.requestJson<CloudUsageView & { entitled: boolean }>('GET', '/v1/cloud-sync/capacity', undefined, true, signal);
+    signal?.throwIfAborted();
+    if (space.entitled === false) throw new PremiumApiError('Cloud Sync is inactive. Your existing backups are still available.', 402, 'cloudSync');
+    const max = space.maxUploadBytes, free = space.availableBytes;
+    if (space.entitled !== true || max === undefined || free === undefined || !Number.isSafeInteger(max) ||
+        !Number.isSafeInteger(free) || max <= 0 || free < 0) throw new Error('Could not confirm available Cloud Sync space. Retry the backup.');
+    const size = (n: number) => n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${n.toLocaleString()} bytes`;
+    if (bytes > max) throw new Error(`This archive is ${size(bytes)}. The per-backup limit is ${size(max)}. Try a smaller backup.`);
+    if (bytes > free) throw new Error(`This backup needs ${size(bytes)}; ${size(free)} free. Remove older backups in Cloud Storage or increase storage. Nothing was deleted.`);
+  }
+
   async uploadCloudSnapshot(
-    meta: { serverId: string; serverName: string; game: 'minecraft' | 'rust'; snapshotId: string; encrypted: boolean; note?: string | null },
+    meta: { serverId: string; serverName: string; game: 'minecraft' | 'rust'; snapshotId: string; encrypted: boolean; note?: string | null;
+      keyMode?: CloudKeyMode; autoSeries?: string },
     payload: Buffer | string,
     account?: {username: string | null; baseUrl: string},
     transfer?: CloudTransfer,
@@ -672,6 +698,8 @@ export class PremiumClient {
       'x-seedhost-game': meta.game,
       'x-seedhost-snapshot-id': meta.snapshotId,
       'x-seedhost-encrypted': meta.encrypted ? '1' : '0',
+      ...(meta.keyMode ? { 'x-seedhost-key-mode': meta.keyMode } : {}),
+      ...(meta.autoSeries ? { 'x-seedhost-auto-series': meta.autoSeries } : {}),
       ...(meta.note ? { 'x-seedhost-note': encodeURIComponent(meta.note) } : {}),
     }, payload, () => this.confirmOwner(epoch, owner), transfer);
     // Once sent, a backup may already be saved. Never replay it or claim it for a new account.
@@ -682,6 +710,8 @@ export class PremiumClient {
     const row = data.snapshot;
     if (!row || !/^[a-f0-9]{32}$/.test(row.id) || row.username !== owner || row.serverId !== meta.serverId ||
         row.snapshotId !== meta.snapshotId || row.game !== meta.game || row.encrypted !== meta.encrypted ||
+        (row.keyMode !== undefined && row.keyMode !== (meta.keyMode ?? 'unknown')) ||
+        (row.automatic !== undefined && row.automatic !== Boolean(meta.autoSeries)) ||
         row.sizeBytes !== length || !sha256 || row.sha256 !== sha256) {
       throw new Error(UPLOAD_UNCONFIRMED);
     }

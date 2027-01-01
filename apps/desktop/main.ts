@@ -676,7 +676,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const transfer = premiumClient.cloudTransfers?.begin('automatic');
           try {
             await uploadServerSnapshotToCloud({client:premiumClient,account,transfer,serverId:stopped.id,serverName:stopped.name,
-              game:stopped.game==='rust'?'rust':'minecraft',storeDir:stopped.storeDir,snapshotId:stopped.snapshotId,note:'Auto-sync on server stop'});
+              game:stopped.game==='rust'?'rust':'minecraft',storeDir:stopped.storeDir,snapshotId:stopped.snapshotId,automatic:true,note:'Auto-sync on server stop'});
             pushToRenderer({type:'cloud-sync-updated'});
           } finally { transfer?.finish(); }
         },beforeServerStart:async server=>{

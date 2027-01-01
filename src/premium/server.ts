@@ -13,7 +13,7 @@ import {
   quoteModularSelection,
   validateModularSelection,
 } from './plans.js';
-import { currentPeriodYm, PremiumStore, type AiUsageRecord, type PremiumUserRecord } from './store.js';
+import { currentPeriodYm, PremiumStore, type AiUsageRecord, type CloudSnapshotRecord, type PremiumUserRecord } from './store.js';
 import { LocalDiskObjectStore, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
 import type { CloudHome } from '../cloud/cloud-home.js';
 import {
@@ -172,6 +172,11 @@ function formatAiQuota(periodYm: string, usage: AiUsageRecord, budgetMicroUsd: n
 }
 
 /** Who the directory says is signing in. An older directory sends no permanent ID or earlier names. */
+function snapshotView(record: CloudSnapshotRecord) {
+  const { objectKey, autoSeries, ...view } = record;
+  return { ...view, automatic: autoSeries !== null };
+}
+
 interface AccountIdentity { username: string; account?: string; previous?: string[] }
 
 const MAX_UPLOADS = 8;
@@ -223,7 +228,7 @@ export class PremiumService {
     const groupBytes = this.options.cloud?.ownerBytes(username) ?? 0;
     const reservedBytes = this.options.cloud?.reservedBytes?.(username) ?? 0;
     const usedBytes = soloBytes + groupBytes;
-    return { usedBytes, quotaBytes, snapshotCount, soloBytes, groupBytes, reservedBytes,
+    return { usedBytes, quotaBytes, snapshotCount, soloBytes, groupBytes, reservedBytes, maxUploadBytes: this.maxSnapshotBytes,
       availableBytes: Math.max(0, quotaBytes - usedBytes - reservedBytes), groupsAvailable: Boolean(this.options.cloud) };
   }
 
@@ -936,6 +941,11 @@ export class PremiumService {
     }
 
     // ---- Cloud Sync Snapshots (15 GB / 50 GB Encrypted World Storage) ----
+    if (method === 'GET' && pathname === '/v1/cloud-sync/capacity') {
+      const plan = this.store.getEntitlements(username);
+      sendJson(res, 200, { ...this.cloudUsage(username, plan.cloudSyncQuotaBytes), entitled: plan.active && plan.cloudSyncTier !== 'none' });
+      return;
+    }
     if (method === 'GET' && pathname === '/v1/cloud-sync/snapshots') {
       const serverId = url.searchParams.get('serverId') || undefined;
       const cursor = url.searchParams.get('before') || undefined, id = url.searchParams.get('id');
@@ -951,7 +961,7 @@ export class PremiumService {
         entitled: entitlements.active && entitlements.cloudSyncTier !== 'none',
         ...this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
         worlds: this.store.cloudWorlds(username),
-        snapshots: snapshots.slice(0, 200),
+        snapshots: snapshots.slice(0, 200).map(snapshotView),
         nextCursor: snapshots.length > 200 ? snapshots[199]!.id : null,
       });
       return;
@@ -972,6 +982,13 @@ export class PremiumService {
       const noteRaw = req.headers['x-seedhost-note'];
       const note = typeof noteRaw === 'string' && noteRaw ? decodeURIComponent(noteRaw).slice(0, 200) : null;
       const encrypted = req.headers['x-seedhost-encrypted'] !== '0';
+      const keyMode = req.headers['x-seedhost-key-mode'] ?? 'unknown';
+      const autoSeries = req.headers['x-seedhost-auto-series'] ?? null;
+      if ((keyMode !== 'device' && keyMode !== 'passphrase' && keyMode !== 'unknown') ||
+          (!encrypted && keyMode !== 'unknown') ||
+          (autoSeries !== null && (keyMode !== 'device' || typeof autoSeries !== 'string' || !/^[a-f0-9]{32}$/.test(autoSeries)))) {
+        throw new HttpError(400, 'Invalid Cloud Sync backup type.');
+      }
 
       if (!/^[a-f0-9]{32}$/.test(serverId) || !/^[a-f0-9]{64}$/.test(snapshotId)) {
         sendJson(res, 400, { error: 'Missing or invalid serverId / snapshotId headers' });
@@ -1030,14 +1047,14 @@ export class PremiumService {
           // A group hand-off, account move or dispute may have finished during storage I/O.
           quotaBytes = checkPublication();
           record = this.store.insertCloudSnapshot({ username, serverId, serverName, game, snapshotId,
-            objectKey, sizeBytes, sha256, encrypted, note });
+            objectKey, sizeBytes, sha256, encrypted, note, keyMode, autoSeries });
         } catch (error) {
           // A failed acknowledgement does not prove that the write failed. Never remove
           // a file that a committed row still references, even after a late SQLite error.
           if (!this.store.hasSnapshotCopy(objectKey)) await this.objectStore.deleteObject(objectKey).catch(() => undefined);
           throw error;
         }
-        sendJson(res, 201, { snapshot: record, ...this.cloudUsage(username, quotaBytes) });
+        sendJson(res, 201, { snapshot: snapshotView(record), ...this.cloudUsage(username, quotaBytes) });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOSPC') {
           throw new HttpError(507, 'Cloud storage is out of space. Keep your local backup and try again later.');
