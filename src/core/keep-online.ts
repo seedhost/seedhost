@@ -6,7 +6,7 @@ import { connectPeer, isRetryablePeerError, readFrame, writeFrame, type PeerIden
 import { RelayTooOld, type RelayOperation } from './relay-client.js';
 import { receiveSnapshot } from './transfers.js';
 import { friendName, fingerprintOK, alwaysOnModeOK, readRelayConfig, type AlwaysOnMode } from './relay-friends-store.js';
-import { syncDirectory } from './snapshots.js';
+import { syncDirectory, type SnapshotManifest } from './snapshots.js';
 import type { IdentityVault } from './identity-store.js';
 import type { RelayNode } from './relay.js';
 
@@ -141,7 +141,8 @@ export interface ReceivedHome { root: string; id: string; fingerprint: string }
  * final name, with a `home-pending.json` marker, only after every byte checked out. The caller then asks the old PC to
  * commit (finishHomeMove) and starts serving only after it did.
  */
-export async function receiveGroupHome(identity: PeerIdentity, relay: RelayPeer, root: string, vault: IdentityVault): Promise<ReceivedHome> {
+export async function receiveGroupHome(identity: PeerIdentity, relay: RelayPeer, root: string, vault: IdentityVault,
+  checkIncoming?: (snapshot: SnapshotManifest | null) => void): Promise<ReceivedHome> {
   const staging = `${root}.staging`;
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true });
@@ -192,9 +193,13 @@ export async function receiveGroupHome(identity: PeerIdentity, relay: RelayPeer,
     if (snapshotId !== null) {
       if (typeof snapshotId !== 'string' || !/^[a-f0-9]{64}$/.test(snapshotId)) throw new Error('Invalid move from the group');
       let got: string | null = null;
-      await receiveSnapshot(socket, relay.fingerprint, path.join(staging, 'store'), async (snapshot) => { got = snapshot.id; });
+      await receiveSnapshot(socket, relay.fingerprint, path.join(staging, 'store'), async snapshot => {
+        // Refuse before acknowledging the copy. The source remains the only home.
+        checkIncoming?.(snapshot);
+        got = snapshot.id;
+      });
       if (got !== snapshotId) throw new Error('The group sent a different world than it announced');
-    }
+    } else checkIncoming?.(null);
     // The group's key is kept with this PC's own OS key store, never in plain text.
     await durableWrite(path.join(staging, 'identity.json'), Buffer.from(JSON.stringify({ version: 1, certPem, fingerprint, encryptedKey: vault.encrypt(keyPem).toString('base64') })));
     await durableWrite(path.join(staging, 'home-pending.json'), Buffer.from(JSON.stringify({ version: 1, id, from: relay, committed: false })));

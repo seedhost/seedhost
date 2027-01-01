@@ -86,6 +86,9 @@ export interface RelayOptions {
 export interface RelayStorageTier {
   /** Fast check before a park is accepted: a reason to decline it (the host keeps the world), or null. */
   admit(storeDir: string, snapshot: SnapshotManifest): Promise<string | null>;
+  /** A shared storage account may change while the receiver verifies its copy. */
+  stillAdmitted?(snapshotId: string): boolean;
+  releaseAdmission?(snapshotId: string): void;
   /** A park or move committed this revision: copy it to durable storage in the background. Never throws. */
   committed(storeDir: string, snapshotId: string): void;
   /** Before a stored revision is sent: restore any files that were evicted. Returns the release callback. */
@@ -2026,13 +2029,16 @@ export class RelayNode {
           const reason = await this.storageTier.admit(this.store, snapshot);
           if (reason) { this.log(`Declined park from ${who}: ${reason}`); return false; }
         }
-        // Admission can wait on storage. Revalidate inside the lock before taking custody.
-        await verifyCopy();
-        await ledger.acceptTransfer(offer, authenticated, snapshot.id);
-        this.ownershipCache = undefined;
-        // Queue the newly accepted head before validation or lock cleanup can fail. The replay
-        // branch above must never enqueue an older revision over the current cloud copy.
-        this.storageTier?.committed(this.store, snapshot.id);
+        try {
+          // Admission can wait on storage. Revalidate inside the lock before taking custody.
+          await verifyCopy();
+          if (this.storageTier?.stillAdmitted?.(snapshot.id) === false) return false;
+          await ledger.acceptTransfer(offer, authenticated, snapshot.id);
+          this.ownershipCache = undefined;
+          // Queue the newly accepted head before validation or lock cleanup can fail. The replay
+          // branch above must never enqueue an older revision over the current cloud copy.
+          this.storageTier?.committed(this.store, snapshot.id);
+        } finally { this.storageTier?.releaseAdmission?.(snapshot.id); }
         await this.game?.validate();
         return true;
       });

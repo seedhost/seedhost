@@ -220,6 +220,10 @@ export class PremiumService {
     return this.store.getCloudSyncUsageBytes(username) + (this.options.cloud?.ownerBytes(username) ?? 0);
   }
 
+  private cloudHeadroom(username: string, quota: number): number {
+    return Math.max(0, quota - this.cloudUsedBytes(username) - (this.options.cloud?.reservedBytes?.(username) ?? 0));
+  }
+
   get address(): { host: string; port: number; baseUrl: string } | null {
     return this.listeningAddress;
   }
@@ -958,7 +962,7 @@ export class PremiumService {
         return;
       }
       // Bound disk use on the shared host and serialize quota checks for each account.
-      const remaining = entitlements.cloudSyncQuotaBytes - this.cloudUsedBytes(username);
+      const remaining = this.cloudHeadroom(username, entitlements.cloudSyncQuotaBytes);
       const max = Math.min(this.maxSnapshotBytes, remaining);
       const expected = Number(req.headers['content-length']) || max;
       if (max <= 0 || expected > max) throw new HttpError(413, 'Cloud Sync storage quota or snapshot size limit exceeded.');
@@ -998,7 +1002,7 @@ export class PremiumService {
           if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Check your backups before retrying.');
           const plan = this.store.getEntitlements(username);
           if (!plan.active || plan.cloudSyncTier === 'none') throw new HttpError(402, 'Cloud Sync is no longer active.');
-          if (sizeBytes > plan.cloudSyncQuotaBytes - this.cloudUsedBytes(username)) {
+          if (sizeBytes > this.cloudHeadroom(username, plan.cloudSyncQuotaBytes)) {
             throw new HttpError(413, 'Not enough Cloud Sync space. Remove an older backup or increase storage.');
           }
           return plan.cloudSyncQuotaBytes;

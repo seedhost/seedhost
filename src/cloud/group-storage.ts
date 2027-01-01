@@ -23,6 +23,8 @@ export interface GroupStorageOptions {
   dir: string;
   /** Bytes the owner's plan allows in R2 right now. */
   quota: () => number;
+  /** Also subtract other groups' temporary holds for admission, never for retention. */
+  admissionQuota?: () => number;
   retryMs?: number;
   log?: (line: string) => void;
 }
@@ -31,6 +33,7 @@ const gib = (n: number) => `${(n / 1024 ** 3).toFixed(n < 1024 ** 3 ? 2 : 1)} GB
 
 export class GroupStorage implements RelayStorageTier {
   private state: TierState = { version: 1, uploaded: {}, revisions: [], pending: [], problem: null };
+  private readonly pendingSizes = new Map<string, number>();
   private readonly inUse = new Map<string, number>();
   private readonly evicting = new Map<string, Promise<void>>();
   private readers = 0;
@@ -72,8 +75,11 @@ export class GroupStorage implements RelayStorageTier {
 
   async admit(_storeDir: string, snapshot: SnapshotManifest): Promise<string | null> {
     const bytes = uniqueBytes([snapshot]);
-    const quota = this.options.quota();
-    if (bytes <= quota) return null;
+    const quota = (this.options.admissionQuota ?? this.options.quota)();
+    if (quota > 0 && bytes <= quota) {
+      this.pendingSizes.set(snapshot.id, bytes);
+      return null;
+    }
     // Kept apart from the saved state: another upload can finish, or fail to save, while this answer is on its way.
     const refusal = quota <= 0
       ? 'Cloud Sync is not active for the group owner, so the world stays on the host\'s PC. The owner can renew Cloud Sync or move the group back to their PC.'
@@ -81,6 +87,16 @@ export class GroupStorage implements RelayStorageTier {
     this.state.problem = refusal;
     await this.save();
     return refusal;
+  }
+
+  stillAdmitted(snapshotId: string): boolean {
+    const quota = (this.options.admissionQuota ?? this.options.quota)();
+    const bytes = this.pendingSizes.get(snapshotId);
+    return bytes !== undefined && quota > 0 && bytes <= quota;
+  }
+
+  releaseAdmission(snapshotId: string): void {
+    if (!this.state.pending.includes(snapshotId)) this.pendingSizes.delete(snapshotId);
   }
 
   committed(_storeDir: string, snapshotId: string): void {
@@ -109,6 +125,15 @@ export class GroupStorage implements RelayStorageTier {
   }
 
   // ---- views and maintenance ----
+
+  // Reserve enough for the biggest accepted revision, not the sum: history can be
+  // trimmed to fit, but the current world cannot. Unknown size on restart fails closed.
+  get reservedBytes(): number {
+    let floor = 0;
+    for (const bytes of this.pendingSizes.values()) floor = Math.max(floor, bytes);
+    if (this.state.pending.some(id => !this.pendingSizes.has(id))) floor = Math.max(floor, this.options.quota());
+    return Math.max(0, floor - this.cloudBytes);
+  }
 
   get pendingUpload(): boolean { return this.state.pending.length > 0; }
   get revisions(): number { return this.state.revisions.length; }
@@ -198,8 +223,9 @@ export class GroupStorage implements RelayStorageTier {
       catch (error) {
         // Only skip an already pruned revision if a newer one is actually queued.
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.pending.length === 1) throw error;
-        this.state.pending.shift(); await this.save(); continue;
+        this.state.pending.shift(); this.pendingSizes.delete(id); await this.save(); continue;
       }
+      this.pendingSizes.set(id, uniqueBytes([manifest]));
       const files = uniqueFiles(manifest);
       const unchanged = await this.unchangedObjects(files);
       for (const file of files) {
@@ -231,6 +257,7 @@ export class GroupStorage implements RelayStorageTier {
         if (this.state.problem === null) this.state.problem = problem;
         throw error;
       }
+      this.pendingSizes.delete(id);
     }
     this.resuming = false;
     // A later queued revision may reuse an older object whose local copy was evicted.
@@ -416,7 +443,7 @@ function uniqueFiles(manifest: SnapshotManifest): Array<{ hash: string; size: nu
   return [...seen].map(([hash, size]) => ({ hash, size }));
 }
 
-function uniqueBytes(manifests: SnapshotManifest[]): number {
+export function uniqueBytes(manifests: SnapshotManifest[]): number {
   const seen = new Map<string, number>();
   for (const m of manifests) for (const f of m.files) seen.set(f.hash, f.size);
   let total = 0; for (const s of seen.values()) total += s; return total;

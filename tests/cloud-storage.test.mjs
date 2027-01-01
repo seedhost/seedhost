@@ -4,6 +4,7 @@ import path from 'node:path';
 import { readdir, readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { LocalDiskObjectStore } from '../dist/src/premium/storage.js';
+import { PremiumService } from '../dist/src/premium/server.js';
 import { relayKeepOnlineRequest, relayKeepOnlineApprove, receiveGroupHome, finishHomeMove } from '../dist/src/core/keep-online.js';
 import { fixture, eventually, vault } from './cloud-fixture.mjs';
 
@@ -228,4 +229,111 @@ test('while the owner\'s plan is paused or ended (quota 0), R2 never drops any r
   await storage.flush();
   assert.equal(storage.revisions, 3, 'nothing is deleted while the plan is paused');
   await storage.close();
+});
+
+test('The first move into Cloud checks remaining storage before transferring the group home', async t => {
+  const r2 = await fakeR2(t);
+  const f = await fixture(t, { objectStore: r2, quotaFor: () => 1 });
+  const { cloud } = await f.openCloud();
+  await assert.rejects(f.takeOver(cloud), /Cloud Sync|space|storage/i);
+  assert.deepEqual(await cloud.groups(), []);
+  assert.equal(r2.puts, 0);
+  await f.relay.settled();
+  await f.friend.startGroup(f.peer.fingerprint, true);
+  try {
+    const { server } = await f.friend.getState();
+    assert.equal(await readFile(path.join(server.serverDir, 'world.bin'), 'utf8'), 'the owner built a castle');
+  } finally { await f.friend.stopServer(); }
+});
+
+test('An accepted group copy reserves the owner’s shared space until R2 confirms it, even after restart', async t => {
+  const r2 = await fakeR2(t);
+  r2.failing = true;
+  const f = await fixture(t, { objectStore: r2, uploadRetryMs: 100 });
+  const free = 256 * 1024, root = path.join(f.root, 'premium');
+  for (const restarted of [false, true]) {
+    const { cloud } = await f.openCloud();
+    const service = new PremiumService({ root, cloud });
+    const { baseUrl } = await service.start();
+    f.closers.unshift(service); // Close the cloud before its quota database.
+    const { token } = service.store.createSession('angel');
+    const headers = { authorization: `Bearer ${token}`, 'x-seedhost-server-id': '1'.repeat(32),
+      'x-seedhost-snapshot-id': '2'.repeat(64), 'x-seedhost-encrypted': '1' };
+    if (!restarted) {
+      service.store.upsertUserSubscription({ username: 'angel', status: 'active', selection: { agent: 'none', cloudSync: 'sync_15gb' } });
+      service.store.insertCloudSnapshot({ username: 'angel', serverId: '3'.repeat(32), serverName: 'Another world',
+        snapshotId: '4'.repeat(64), objectKey: 'previous', sizeBytes: 15 * 1024 ** 3 - free,
+        sha256: 'a'.repeat(64), encrypted: true, note: null, game: 'minecraft' });
+      await f.takeOver(cloud);
+    }
+    assert.equal((await cloud.groups())[0].pendingUpload, true);
+    const response = await fetch(baseUrl + '/v1/cloud-sync/snapshots', { method: 'POST', body: Buffer.alloc(free), headers });
+    assert.equal(response.status, 413, 'do not spend bytes promised to a committed group world');
+    assert.equal(cloud.ownerBytes('angel'), 0);
+    assert.ok(cloud.reservedBytes('angel') > 0);
+    if (restarted) {
+      r2.failing = false;
+      await cloud.flushUploads();
+      assert.equal(cloud.reservedBytes('angel'), 0);
+      assert.ok(cloud.ownerBytes('angel') > 0);
+    }
+    for (const closer of f.closers.splice(0).reverse()) await closer.close();
+  }
+});
+
+test('A park holds space through final verification and releases it on a last-moment plan lapse', { timeout: 60_000 }, async t => {
+  const { GroupStorage } = await import('../dist/src/cloud/group-storage.js');
+  const r2 = await fakeR2(t);
+  let quota = 15 * 1024 ** 3;
+  const f = await fixture(t, { objectStore: r2, quotaFor: () => quota });
+  const { cloud } = await f.openCloud();
+  await f.takeOver(cloud);
+  await cloud.flushUploads();
+  const previous = cloud.ownerBytes('angel');
+  await f.friend.startGroup(f.peer.fingerprint, true);
+  const dir = (await f.friend.getState()).server.serverDir;
+  await writeFile(path.join(dir, 'map.bin'), Buffer.alloc(64 * 1024, 7));
+  const admit = GroupStorage.prototype.admit;
+  let held = 0, accepted = 0;
+  t.mock.method(GroupStorage.prototype, 'admit', async function (...args) {
+    const refusal = await admit.apply(this, args);
+    if (!refusal) { held = cloud.reservedBytes('angel'); accepted++; quota = 0; }
+    return refusal;
+  });
+  await f.friend.stopServer().catch(() => {});
+  assert.equal(accepted, 1);
+  assert.ok(held + previous >= 64 * 1024, `only ${held} held with ${previous} stored`);
+  assert.equal((await f.friend.getState()).server.ownership.state, 'owned');
+  assert.equal(cloud.reservedBytes('angel'), 0);
+  assert.equal(cloud.ownerBytes('angel'), previous);
+  t.mock.restoreAll();
+  quota = 15 * 1024 ** 3;
+  await f.friend.parkAtRelay();
+  await cloud.flushUploads();
+  assert.equal(cloud.reservedBytes('angel'), 0);
+  assert.equal((await cloud.groups())[0].custody, 'owned');
+});
+
+test('An incoming home reserves capacity before the verified copy is published', async t => {
+  const { default: fs } = await import('node:fs/promises');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const r2 = await fakeR2(t);
+  const f = await fixture(t, { objectStore: r2, quotaFor: () => 15 * 1024 ** 3 });
+  const { cloud } = await f.openCloud();
+  let seen;
+  const rename = fs.rename;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (from === `${to}.staging` && path.dirname(to) === path.join(f.cloudRoot, 'groups')) {
+      seen = [cloud.reservedBytes('angel'), cloud.reservedBytes('another'), cloud.reservedBytes('angel', f.peer.fingerprint)];
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { await f.takeOver(cloud); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.ok(seen, 'reached publication');
+  assert.ok(seen[0] > 0);
+  assert.deepEqual(seen.slice(1), [0, 0]);
+  await cloud.flushUploads();
+  assert.equal(cloud.reservedBytes('angel'), 0);
+  assert.equal(cloud.ownerBytes('angel'), seen[0]);
 });

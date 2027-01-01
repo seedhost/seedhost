@@ -13,7 +13,7 @@ import { finishHomeMove, readPendingHome, receiveGroupHome, relayKeepOnlineReque
 import type { PeerIdentity } from '../core/peer-transport.js';
 import { joinRelayInvite, relayLeaveGroup } from '../core/relay-client.js';
 import { validAddressLabel } from './address-router.js';
-import { GroupStorage } from './group-storage.js';
+import { GroupStorage, uniqueBytes } from './group-storage.js';
 import type { CloudObjectStore } from '../premium/storage.js';
 
 export interface CloudGroupRecord { group: string; label: string; owner: string; root: string; since: number; releasedAt?: number }
@@ -63,6 +63,7 @@ export class CloudHome {
   /** Groups SeedHost Cloud keeps online now (released groups only wait for their durable copy to be deleted). */
   private get active(): CloudGroupRecord[] { return this.records.filter(r => !r.releasedAt); }
   private readonly pending = new Set<string>();
+  private readonly incoming = new Map<string, { owner: string; bytes: number }>();
   private readonly jobs = new Map<string, Job>();
   private quotaSource: ((owner: string) => number) | undefined;
   private closed = false;
@@ -87,6 +88,22 @@ export class CloudHome {
     let total = 0;
     for (const served of this.served.values()) if (served.record.owner === owner && served.record.group !== except) total += served.storage?.cloudBytes ?? 0;
     return total;
+  }
+
+  /** Headroom held by verified worlds still being copied, separate from actual stored bytes. */
+  reservedBytes(owner: string, except?: string): number {
+    let held = 0;
+    for (const [group, move] of this.incoming) {
+      if (group !== except && move.owner === owner && !this.served.has(group)) held += move.bytes;
+    }
+    for (const record of this.active) {
+      if (record.owner !== owner || record.group === except) continue;
+      const served = this.served.get(record.group);
+      if (!served && this.incoming.has(record.group)) continue;
+      if (!served) return this.quotaFor(owner); // Still starting: do not guess the world's size.
+      held += served.storage?.reservedBytes ?? 0;
+    }
+    return held;
   }
 
   private groupQuota(record: CloudGroupRecord): number {
@@ -126,6 +143,7 @@ export class CloudHome {
   /** The owner changed their SeedHost username: their groups, and any takeover under way, stay theirs. */
   async renameOwner(from: string, to: string): Promise<void> {
     for (const job of this.jobs.values()) if (job.owner === from) job.owner = to;
+    for (const move of this.incoming.values()) if (move.owner === from) move.owner = to;
     const mine = this.records.filter(r => r.owner === from);
     if (!mine.length) return;
     for (const record of mine) record.owner = to;
@@ -256,13 +274,25 @@ export class CloudHome {
       root = path.join(this.groupsDir, randomUUID());
       const deadline = Date.now() + (input.approvalTimeoutMs ?? this.options.approvalTimeoutMs ?? 10 * 60_000);
       for (;;) {
-        try { await receiveGroupHome(me, peer, root, this.options.vault); break; }
+        try {
+          await receiveGroupHome(me, peer, root, this.options.vault, snapshot => {
+            if (!this.quotaSource && !this.options.quotaFor) return; // No Premium service attached.
+            const owner = this.jobs.get(group)?.owner ?? input.owner;
+            const remaining = this.quotaFor(owner) - this.ownerBytes(owner, group) - this.reservedBytes(owner, group);
+            const bytes = snapshot ? uniqueBytes([snapshot]) : 0;
+            if (remaining <= 0 || bytes > remaining) {
+              throw new Error('Not enough Cloud Sync space. The group has not moved. Free space or increase storage first.');
+            }
+            this.incoming.set(group, { owner, bytes });
+          });
+          break;
+        }
         catch (error) {
           if (!/allowed this PC/i.test(String((error as Error)?.message)) || Date.now() > deadline || this.closed) throw error;
           await new Promise(resolve => setTimeout(resolve, 500));
         }
       }
-      const record: CloudGroupRecord = { group, label, owner: String(this.jobs.get(group)?.owner ?? input.owner ?? '').slice(0, 64), root, since: Date.now() };
+      const record: CloudGroupRecord = { group, label, owner: String(this.incoming.get(group)?.owner ?? this.jobs.get(group)?.owner ?? input.owner ?? '').slice(0, 64), root, since: Date.now() };
       // From here the move may already be committed: the record must survive so a restart finishes serving it.
       this.records.push(record);
       await this.saveRecords();
@@ -280,7 +310,7 @@ export class CloudHome {
         if (/allowed this PC/i.test(String((error as Error)?.message))) throw new Error('The group owner didn’t approve SeedHost Cloud in time. Nothing was moved.');
       }
       throw error;
-    } finally { this.pending.delete(lock); }
+    } finally { this.incoming.delete(group); this.pending.delete(lock); }
   }
 
   /** Finish a received move if needed, then serve the group with its address. Idempotent. */
@@ -301,7 +331,9 @@ export class CloudHome {
     if (this.options.objectStore) {
       storage = new GroupStorage({
         objectStore: this.options.objectStore, prefix: `groups/${record.group}/`, dir: record.root,
-        quota: () => this.groupQuota(record), log: line => this.log(`${record.label}: ${line}`),
+        quota: () => this.groupQuota(record),
+        admissionQuota: () => Math.max(0, this.groupQuota(record) - this.reservedBytes(record.owner, record.group)),
+        log: line => this.log(`${record.label}: ${line}`),
         ...(this.options.uploadRetryMs ? { retryMs: this.options.uploadRetryMs } : {}),
       });
       await storage.open(path.join(record.root, 'store'));
