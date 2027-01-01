@@ -383,6 +383,11 @@ export class PremiumService {
     };
   }
 
+  private planChangeOwner(username: string) {
+    if (this.store.openDispute(username)) throw new HttpError(409, 'Plan changes are paused while a payment dispute is open.');
+    return this.store.getUser(username);
+  }
+
   private pauseInfo(username: string): { paused: 'dispute' | null; pausedReason: string | null } {
     return this.store.openDispute(username)
       ? { paused: 'dispute', pausedReason: 'Premium is paused while a payment dispute with your bank is open. Your worlds and backups are kept. It turns back on if the dispute is settled in SeedHost\'s favour.' }
@@ -629,7 +634,7 @@ export class PremiumService {
       return;
     }
     if (method === 'POST' && pathname === '/v1/subscription/resume') {
-      const user = this.store.getUser(username);
+      const user = this.planChangeOwner(username);
       if (!user.cancelAtPeriodEnd || (user.status !== 'active' && user.status !== 'trialing')) {
         sendJson(res, 400, { error: 'No cancellation is scheduled on this subscription.' });
         return;
@@ -669,14 +674,11 @@ export class PremiumService {
       const body = await readJsonBody(req);
       const selection = validateModularSelection(body.selection ?? body);
       const quote = quoteModularSelection(selection);
-      const user = this.store.getUser(username);
+      const user = this.planChangeOwner(username);
       const hasLiveSub = Boolean(user.stripeSubscriptionId && (user.status === 'active' || user.status === 'trialing'));
 
       // 1. Real Stripe path
       if (this.options.stripe?.secretKey) {
-        if (this.store.openDispute(username)) {
-          throw new HttpError(409, 'Plan changes are paused while a payment dispute is open.');
-        }
         if (user.status === 'past_due') {
           throw new HttpError(409, 'Update your payment method in Stripe to restore this subscription.');
         }

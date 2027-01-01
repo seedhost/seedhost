@@ -316,3 +316,22 @@ test('a Checkout that Stripe never opened blocks neither another plan nor a late
   const keys = f.calls.filter(c => c.route === 'POST /v1/checkout/sessions').map(c => c.key);
   assert.equal(new Set(keys).size, keys.length, 'a new try never reuses an old key');
 });
+
+test('Resume respects a bank dispute and leaves the scheduled end intact until it is settled', async t => {
+  const f = await fixture(t);
+  await f.verify();
+  const off = { agent: 'none', cloudSync: 'none' };
+  assert.equal((await f.post('checkout', { selection: off })).status, 200);
+  assert.equal(f.sub.cancel_at_period_end, true);
+  await f.event('charge.dispute.created', { id: f.dispute.id });
+  const before = f.calls.length;
+  const paused = await f.post('resume');
+  assert.equal(paused.status, 409);
+  assert.match((await paused.json()).error, /dispute/i);
+  assert.equal(f.calls.length, before, 'no remote billing mutation');
+  assert.equal(f.store.getUser('river').cancelAtPeriodEnd, true);
+  f.dispute.status = 'won';
+  await f.event('charge.dispute.closed', { id: f.dispute.id });
+  assert.equal((await f.post('resume')).status, 200);
+  assert.equal(f.sub.cancel_at_period_end, false);
+});
