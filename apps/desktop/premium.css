@@ -349,11 +349,27 @@ dialog.sheet.cloud-backups-dialog {
 .cloud-legend > span:nth-child(2)::before { background: var(--c-info); }
 #cloud-reserved::before, #cloud-reserved-bar { background: var(--c-text-3); }
 .cloud-legend strong { color: var(--c-text); font: var(--t-label); }
-#cloud-worlds { margin-top: var(--s-4); display: grid; gap: var(--s-2); max-height: 176px; overflow: auto; }
+.cloud-all-worlds { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); margin-top: var(--s-3); align-items: start; }
+@media (min-width: 800px) {
+  .cloud-split-worlds .cloud-all-worlds { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); column-gap: var(--s-5); }
+  .cloud-split-worlds #cloud-worlds-title { grid-area: 1 / 2; }
+  .cloud-split-worlds #cloud-worlds { grid-area: 2 / 2; }
+  .cloud-all-worlds:has(:is(.cloud-home-row, .cloud-world):nth-child(n+5)) { max-height: 38vh; overflow: auto; padding-inline-end: var(--s-2); }
+}
+.cloud-all-worlds h4 { margin: 0; color: var(--c-text-2); font: var(--t-label); }
+#cloud-worlds, #cloud-group-worlds { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-2); margin: 0; padding: 0; list-style: none; }
+.cloud-home-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); padding: var(--s-3) var(--s-5);
+  background: var(--c-surface-2); border-radius: var(--r-sm); font: var(--t-label); color: var(--c-text); }
+.cloud-home-row strong { font: var(--t-label); }
+.cloud-home-row .cloud-world-name { flex: 1 1 17rem; }
+.cloud-home-row[data-state="unavailable"] .field-help { color: var(--c-danger-text); }
+.cloud-home-actions { display: flex; gap: var(--s-4); align-items: center; flex-wrap: wrap; }
+.cloud-home-actions strong { font-variant-numeric: tabular-nums; }
+#cloud-solo-pending { color: var(--c-text-2); }
 .cloud-world { width: 100%; border: 1px solid var(--c-border); background: var(--c-surface-2); color: var(--c-text);
   font: var(--t-label); cursor: pointer; border-radius: var(--r-sm); padding: var(--s-3) var(--s-5); }
 .cloud-world:hover { background: var(--c-surface-3); }
-.cloud-world-name { text-align: left; }
+.cloud-world-name { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .cloud-world-name span { display: block; }
 .cloud-world strong { flex: none; font: var(--t-label); }
 .cloud-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--s-8); }

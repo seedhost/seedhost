@@ -1678,9 +1678,15 @@
             <span id="cloud-reserved">Pending <strong id="cloud-reserved-size"></strong></span>
           </div>
         </div>
+        <p id="cloud-solo-pending" class="field-help" hidden></p>
         <details id="cloud-breakdown" hidden>
           <summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Storage by world</span></summary>
-          <div id="cloud-worlds"></div>
+          <div class="cloud-all-worlds">
+            <h4 id="cloud-group-worlds-title" hidden>Cloud Groups</h4>
+            <ul id="cloud-group-worlds" aria-labelledby="cloud-group-worlds-title" hidden></ul>
+            <h4 id="cloud-worlds-title" hidden>Solo backups</h4>
+            <div id="cloud-worlds"></div>
+          </div>
         </details>
         <p id="cloud-capacity-help" class="field-help" hidden></p>
         <div id="cloud-lapse" hidden>

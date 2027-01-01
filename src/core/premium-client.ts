@@ -39,6 +39,7 @@ export interface CloudUsageView {
   quotaBytes: number;
   // Older services report only total usage and quota.
   soloBytes?: number;
+  pendingSoloBytes?: number;
   groupBytes?: number;
   groupCount?: number;
   reservedBytes?: number;

@@ -403,8 +403,13 @@
         ...(cloudFilter ? { serverId: cloudFilter.serverId } : {}), ...(cursor ? { cursor } : {}),
       });
       if (request !== cloudRequest) return;
-      if (!Array.isArray(res?.snapshots) || res.snapshots.some(row => row.username && row.username !== billingOwner(premiumData))) {
-        throw new Error('Could not confirm the cloud backup list. Try again.');
+      const owner = billingOwner(premiumData);
+      if (!Array.isArray(res?.snapshots) || res.snapshots.some(row => row.username && row.username !== owner) ||
+          (res.groupStorage !== undefined && (!owner || res.groupStorage?.owner !== owner || !Array.isArray(res.groupStorage?.entries)))) {
+        forgetCloudAccount();
+        cloudListError = 'Could not confirm the backup list for this account. Reload backups to try again.';
+        showCloudFeedback(); renderCloudSync(null);
+        return;
       }
       if (cursor && res.nextCursor === cursor) throw new Error('The backup list changed. Reload it to see older backups.');
       const next = cursor ? [...new Map([...cloudSnapshots, ...res.snapshots].map(row => [row.id, row])).values()] : res.snapshots;
@@ -421,7 +426,9 @@
       cloudUsage = res;
       cloudListError = '';
       if (premiumData.subscription && Number.isFinite(res.usedBytes)) {
-        const { snapshots, worlds, retention, progress, nextCursor, ...totals } = res;
+        const { snapshots, worlds, groupStorage, retention, progress, nextCursor, ...totals } = res;
+        if (groupStorage) totals.groupCount = groupStorage.entries.length;
+        totals.pendingSoloBytes ??= 0;
         premiumData.subscription.cloudSync = { ...premiumData.subscription.cloudSync, ...totals };
         renderPremium();
       }
@@ -479,7 +486,8 @@
     }
     const cloudBtn = $('premium-cloud-backups-btn'), ents = sub?.entitlements;
     if (cloudBtn) cloudBtn.hidden = checkingCloudAccount || !(signedIn && ((ents?.active && ents.cloudSyncTier && ents.cloudSyncTier !== 'none')
-      || sub?.cloudSync?.snapshotCount > 0 || sub?.cloudSync?.groupBytes > 0));
+      || sub?.cloudSync?.snapshotCount > 0 || sub?.cloudSync?.groupBytes > 0 || sub?.cloudSync?.groupCount > 0
+      || sub?.cloudSync?.pendingSoloBytes > 0));
     const toggle = $('premium-account-toggle-btn');
     if (toggle) {
       toggle.disabled = !data || checkingCloudAccount || (disconnected && busy);
@@ -805,27 +813,83 @@
       help.hidden = !full;
       put('cloud-capacity-help', full ? 'No upload space left. Delete an older backup or choose a larger plan. Automatic cleanup needs room for a new copy first.' : '');
     }
+    const pending = $('cloud-solo-pending');
+    if (pending) {
+      pending.hidden = !signed || !usage.pendingSoloBytes;
+      put('cloud-solo-pending', pending.hidden ? '' : `${fmtBytes(usage.pendingSoloBytes)} of solo storage is awaiting verification or cleanup. It still counts toward the limit.`);
+    }
     const lapse = $('cloud-lapse');
     if (lapse) {
       lapse.hidden = !signed || !!entitled;
-      const groupHelp = usage.groupBytes > 0 ? ' In Sharing → Group, choose Move back to my PC. The storage grace period starts only after the move is confirmed.' : '';
+      const homes = usage.groupStorage?.entries;
+      const live = homes ? homes.some(row => row.state === 'serving') : usage.groupBytes > 0;
+      const groupHelp = live ? ' In Sharing → Group, choose Move back to my PC. The storage grace period starts only after the move is confirmed.' : '';
       put('cloud-lapse-detail', !signed || entitled ? '' : 'You can still restore or delete existing backups. New uploads are paused.' + groupHelp);
     }
     return { entitled, full };
   }
 
-  function showCloudWorlds(res) {
+  function appendGroupStorage(host, entry, currentGroup, epoch, entitled) {
+    const { state, address, label, revisions, bytes, reservedBytes } = entry;
+    const row = part('li', 'cloud-home-row');
+    row.dataset.state = state;
+    const name = part('div', 'cloud-world-name');
+    const live = state === 'serving', retired = state === 'released';
+    name.append(part('strong', '', live ? address : label));
+    const info = [];
+    if (retired) {
+      info.push('Returned to a PC');
+      info.push(entry.purgeAfter <= Date.now() ? 'Cleanup pending' : `Cleanup after ${new Date(entry.purgeAfter).toLocaleString()}`);
+      if (bytes !== 0) info.push('Counts until removal is confirmed');
+    } else if (state === 'unavailable') info.push('Unavailable', 'Keep your local files and contact support');
+    else if (state === 'moving') info.push('Moving to Cloud');
+    else {
+      if (Number.isSafeInteger(revisions)) info.push(`${revisions} ${revisions === 1 ? 'revision' : 'revisions'}`);
+      if (entry.pendingUpload) info.push(entitled ? 'Saving' : 'Sync paused');
+    }
+    if (reservedBytes) info.push(`${fmtBytes(reservedBytes)} pending`);
+    if (live && entry.group !== currentGroup) info.push('Select this world, then open Sharing → Group');
+    if (info.length) name.append(part('span', 'field-help', info.join(' · ')));
+    row.append(name);
+    const controls = part('div', 'cloud-home-actions');
+    controls.append(part('strong', '', bytes === null ? (state === 'moving' ? 'Size pending' : 'Size unknown') : fmtBytes(bytes)));
+    if (live && entry.group === currentGroup) {
+      const open = part('button', 'button button-small', 'Open Sharing');
+      open.type = 'button';
+      open.addEventListener('click', () => {
+        if (epoch !== cloudAccountEpoch || !open.isConnected || !cloudBackupsOpen() ||
+            entry.group !== appState?.server?.group?.fingerprint) return;
+        $('cloud-backups-dialog').close();
+        window.seedNav.select('peers');
+        $('peers-tab')?.focus();
+      });
+      controls.append(open);
+    }
+    row.append(controls); host.append(row);
+  }
+
+  function showCloudWorlds(res, entitled) {
     const host = $('cloud-worlds');
     if (!host) return;
-    const worlds = res?.worlds ?? [];
-    const key = JSON.stringify([cloudAccountEpoch, worlds]);
+    const worlds = res?.worlds ?? [], groups = res?.groupStorage?.entries ?? [];
+    const groupList = $('cloud-group-worlds'), current = appState?.server?.group?.fingerprint;
+    const expired = groups.map(row => row.purgeAfter <= Date.now());
+    const key = JSON.stringify([cloudAccountEpoch, current, entitled, worlds, groups, expired]);
     if (key === renderedWorlds) return;
     renderedWorlds = key;
     const details = $('cloud-breakdown');
-    if (!worlds.length) details.open = false;
-    details.hidden = !worlds.length;
-    host.replaceChildren();
+    if (!worlds.length && !groups.length) details.open = false;
+    details.hidden = !worlds.length && !groups.length;
+    details.classList.toggle('cloud-split-worlds', !!(worlds.length && groups.length));
+    $('cloud-worlds-title').hidden = !worlds.length || !groups.length;
+    $('cloud-group-worlds-title').hidden = !groups.length;
+    host.hidden = !worlds.length;
+    groupList.hidden = !groups.length;
+    host.replaceChildren(); groupList.replaceChildren();
     const epoch = cloudAccountEpoch;
+    for (const entry of [...groups].sort((a, b) => Number(a.state === 'released') - Number(b.state === 'released') || (b.bytes ?? 0) - (a.bytes ?? 0))) {
+      appendGroupStorage(groupList, entry, current, epoch, entitled);
+    }
     for (const world of [...worlds].sort((a, b) => b.sizeBytes - a.sizeBytes)) {
       const btn = part('button', 'cloud-world');
       btn.type = 'button';
@@ -924,7 +988,7 @@
       for (const id of ['cloud-key-mode', 'cloud-sync-passphrase', 'cloud-sync-confirm']) $(id).disabled = blocked || !entitled;
       showKeyMode();
     }
-    showCloudWorlds(res);
+    showCloudWorlds(res, entitled);
     showRetention(res, entitled, blocked);
     showRestore(blocked);
     showCloudRows(res, entitled, blocked);
@@ -959,7 +1023,7 @@
       put('cloud-history-count', checkingCloudAccount ? '' : `${matches.length} shown${res?.nextCursor ? ' · More available' : ''}`);
     }
     const rows = JSON.stringify([cloudAccountEpoch, checkingCloudAccount, entitled, matches, deletingSnapshot, blocked,
-      !!filtered, !!res?.nextCursor, cloudLoading && !matches.length]);
+      !!filtered, !!res?.nextCursor, !!res?.groupStorage?.entries?.length, cloudLoading && !matches.length]);
     if (rows === renderedCloudRows) return;
     renderedCloudRows = rows;
     const focused = document.activeElement;
@@ -970,6 +1034,7 @@
     if (!matches.length) {
       const empty = checkingCloudAccount || cloudLoading ? 'Checking cloud backups…' : cloudListError ? 'Backup list unavailable.'
         : filtered ? (res?.nextCursor ? 'No matches here. Load older backups to search further.' : 'No matching backups. Clear the filters to see all.')
+        : res?.groupStorage?.entries?.length ? 'No solo backups. Find group homes under Storage by world.'
         : entitled ? 'No cloud backups uploaded yet.' : 'No backups to restore.';
       list.append(part('li', 'field-help', empty));
       if (index >= 0 && cloudBackupsOpen()) $('cloud-backups-close')?.focus();
