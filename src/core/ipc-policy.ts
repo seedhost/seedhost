@@ -583,8 +583,9 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       if(Object.keys(p).join(',')!=='cloudSnapshotId'||!isServerId(p.cloudSnapshotId))throw new Error('Invalid Cloud Sync snapshot id');
       return {cloudSnapshotId:p.cloudSnapshotId};
     case 'agentHelperSend':
-      if(Object.keys(p).join(',')!=='prompt'||!boundedString(p.prompt,4000)||!p.prompt.trim())throw new Error('Invalid Agentic Server Engineer message');
-      return {prompt:p.prompt.trim()};
+      if (!Object.keys(p).every(key => key === 'prompt' || key === 'requestId') || !boundedString(p.prompt,4000) || !p.prompt.trim()
+        || ('requestId' in p && !isServerId(p.requestId))) throw new Error('Invalid Agentic Server Engineer message');
+      return { prompt: p.prompt.trim(), ...(p.requestId ? {requestId: p.requestId} : {}) };
     case 'agentHelperApprove':{
       const allowed=new Set(['proposalId','stopAndRestartIfRunning']);
       if(!Object.keys(p).every(k=>allowed.has(k))||typeof p.proposalId!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.proposalId))throw new Error('Invalid proposal id');

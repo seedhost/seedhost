@@ -38,6 +38,15 @@ export interface AgentActionProposal {
   createdAt: number;
 }
 
+export interface EngineerProgress {
+  type: 'agent-helper-progress';
+  requestId: string;
+  phase: 'thinking' | 'checking' | 'checked' | 'unavailable' | 'proposing' | 'applying' | 'applied';
+  step: number;
+  summary: string;
+}
+interface EngineerStream { requestId: string; emit: (event: EngineerProgress) => void }
+
 export interface AgentToolTraceEntry {
   tool: string;
   summary: string;
@@ -96,16 +105,16 @@ const REQUIRES_STOPPED_TOOLS = new Set([
   'wipe_rust_map',
 ]);
 
-const TOOL_TRACE_LABELS: Record<string, string> = {
-  read_server_summary: 'Checked server status',
-  read_latest_logs: 'Read latest console logs',
-  read_crash_reports: 'Analyzed crash reports',
-  list_mods_or_plugins: 'Checked installed mods & plugins',
-  read_config_file: 'Read configuration file',
-  inspect_memory_advice: 'Analyzed PC & server RAM',
-  inspect_performance_and_backups: 'Checked performance & backups',
-  search_modrinth_mods: 'Searched Modrinth catalog',
-  check_mod_updates: 'Checked for mod updates',
+const TOOL_TRACE_LABELS: Record<string, [string, string]> = {
+  read_server_summary: ['Checking server status', 'Checked server status'],
+  read_latest_logs: ['Reading the latest logs', 'Read latest console logs'],
+  read_crash_reports: ['Checking crash reports', 'Analyzed crash reports'],
+  list_mods_or_plugins: ['Inspecting mods & plugins', 'Checked installed mods & plugins'],
+  read_config_file: ['Reading configuration', 'Read configuration file'],
+  inspect_memory_advice: ['Checking available memory', 'Analyzed PC & server RAM'],
+  inspect_performance_and_backups: ['Checking performance & backups', 'Checked performance & backups'],
+  search_modrinth_mods: ['Searching Modrinth', 'Searched Modrinth catalog'],
+  check_mod_updates: ['Looking for mod updates', 'Checked for mod updates'],
 };
 
 const SYSTEM_PROMPT = [
@@ -636,7 +645,7 @@ export class AgenticHelper {
     }
   }
 
-  async sendUserMessage(rawPrompt: string): Promise<{
+  async sendUserMessage(rawPrompt: string, stream?: EngineerStream): Promise<{
     reply: AgentUiMessage;
     quota: AgentQuotaView | null;
     autoApproveSafeFixes: boolean;
@@ -652,7 +661,7 @@ export class AgenticHelper {
     }
     this.turnGeneration = generation;
     const conversationStart = this.conversation.length, uiStart = this.uiMessages.length;
-    try { return await this.runTurn(redactEngineerText(prompt), generation); }
+    try { return await this.runTurn(redactEngineerText(prompt), generation, stream); }
     catch (error) {
       // Don't replay a partial tool exchange, stale evidence or a failed question with a later turn.
       if (this.currentConversation() === generation) {
@@ -663,7 +672,14 @@ export class AgenticHelper {
     } finally { if (this.turnGeneration === generation) this.turnGeneration = null; }
   }
 
-  private async runTurn(prompt: string, generation: number) {
+  private async runTurn(prompt: string, generation: number, stream?: EngineerStream) {
+    let stepNumber = 0;
+    const progress = (phase: EngineerProgress['phase'], summary: string) => {
+      if (!stream || this.currentConversation() !== generation) return;
+      // Only fixed labels leave this boundary. Observing progress never controls the work.
+      try { stream.emit({ type: 'agent-helper-progress', requestId: stream.requestId, step: stepNumber, phase, summary }); }
+      catch { /* the requesting view may have closed */ }
+    };
     const userMsg: AgentUiMessage = {
       id: randomUUID(),
       role: 'user',
@@ -706,6 +722,7 @@ export class AgenticHelper {
     for (let step = 0; step < 6; step++) {
       await checkSelection();
       this.checkConversation(generation);
+      progress('thinking', step ? 'Reviewing findings' : 'Checking your request');
       const response = await this.premium.chatAgent({
         messages: messagesToSend(this.conversation),
         tools: AGENT_TOOL_SPECS,
@@ -737,11 +754,14 @@ export class AgenticHelper {
 
       // Execute all read-only diagnostic tools right away
       for (const call of readOnlyCalls) {
-        const friendly = TOOL_TRACE_LABELS[call.function.name] || `Inspected ${call.function.name.replace(/_/g, ' ')}`;
+        const [active, friendly] = TOOL_TRACE_LABELS[call.function.name] ?? ['Inspecting server', 'Inspected server'];
+        stepNumber++;
+        progress('checking', active);
         try {
           const args = toolArguments(call.function.arguments);
           const output = await this.executeReadOnlyTool(call.function.name, args, target);
-          this.checkConversation(generation);
+          await checkSelection();
+          progress('checked', friendly);
           trace.push({ tool: call.function.name, summary: friendly, ok: true });
           this.conversation.push({
             role: 'tool',
@@ -750,7 +770,8 @@ export class AgenticHelper {
             content: diagnosticText(output).text.slice(0, 12_000),
           });
         } catch (error) {
-          this.checkConversation(generation);
+          await checkSelection();
+          progress('unavailable', 'Check unavailable');
           const msg = redactEngineerText(String((error as Error).message));
           trace.push({ tool: call.function.name, summary: `${friendly} (${msg})`, ok: false });
           this.conversation.push({
@@ -765,6 +786,8 @@ export class AgenticHelper {
       // Convert mutating tool calls into structured Approval-First Proposals!
       if (mutationCalls.length) {
         for (const call of mutationCalls) {
+          stepNumber++;
+          progress('proposing', 'Preparing a change for review');
           try {
             const args = toolArguments(call.function.arguments);
             if (!target) throw new Error('Select a world and ask again.');
@@ -785,8 +808,11 @@ export class AgenticHelper {
             createdProposals.push(proposal);
 
             if (this.autoApproveSafe && proposal.risk === 'safe' && SAFE_AUTO_APPROVE_TOOLS.has(proposal.tool)) {
+              progress('applying', 'Applying a safe change');
               await this.beginApproval(proposal.id, {}, true);
               this.checkConversation(generation);
+              if (proposal.status === 'applied') progress('applied', 'Applied a safe change');
+              else progress('unavailable', 'Could not apply the change');
               this.conversation.push({
                 role: 'tool',
                 tool_call_id: call.id,
