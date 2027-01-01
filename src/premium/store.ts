@@ -257,6 +257,10 @@ export class PremiumStore {
 
   // ---- Stripe Webhook Idempotency ----
 
+  hasStripeEvent(eventId: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM stripe_events WHERE event_id = ?').get(eventId));
+  }
+
   // Keep all network I/O outside this synchronous transaction. A failed update must be retryable.
   applyStripeEvent(eventId: string, eventType: string, apply: () => void): boolean {
     this.db.exec('BEGIN IMMEDIATE');

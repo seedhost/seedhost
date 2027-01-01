@@ -43,6 +43,7 @@ async function fixture(t) {
       case 'GET /v1/disputes/dp_1': reply = dispute; break;
       default: res.statusCode = 404; reply = {};
     }
+    self?.onReply?.(route);
     res.end(JSON.stringify(reply));
   });
   await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
@@ -335,3 +336,71 @@ test('Resume respects a bank dispute and leaves the scheduled end intact until i
   assert.equal((await f.post('resume')).status, 200);
   assert.equal(f.sub.cancel_at_period_end, false);
 });
+
+for (const action of ['resume', 'cancel', 'webhook']) {
+  for (const change of ['rename', 'replacement']) {
+    test(`${action} replies stay with the original subscription during ${change}`, async t => {
+      const f = await fixture(t);
+      f.sub.cancel_at_period_end = action === 'resume';
+      await f.verify();
+      f.store.linkAccount('a'.repeat(32), 'river');
+      let moved = false;
+      f.onReply = route => {
+        if (moved || route !== (action === 'webhook' ? 'GET' : 'POST') + ' /v1/subscriptions/sub_current') return;
+        moved = true;
+        if (change === 'rename') f.store.moveAccount({ from: 'river', to: 'forest', account: 'a'.repeat(32) });
+        else f.store.upsertUserSubscription({ username: 'river', stripeSubscriptionId: 'sub_replacement',
+          status: 'active', selection: { ...plan, agent: 'agent_pro' } });
+      };
+      if (action === 'webhook') f.sub.cancel_at_period_end = true;
+      const response = action === 'webhook' ? await f.event('customer.subscription.updated', f.sub)
+        : action === 'resume' ? await f.post('resume') : await f.post('checkout', { selection: { agent: 'none', cloudSync: 'none' } });
+      assert.ok(moved, 'the change landed during the request');
+      if (change === 'rename') {
+        assert.equal(f.store.getUser('river').stripeSubscriptionId, null, 'do not restore the old name');
+        assert.equal(f.store.getUser('forest').cancelAtPeriodEnd, action !== 'resume');
+      } else {
+        assert.equal(f.store.getUser('river').stripeSubscriptionId, 'sub_replacement');
+        assert.equal(f.store.getUser('river').selection.agent, 'agent_pro');
+      }
+      assert.equal(response.status, action === 'webhook' ? 200 : 409, 'no stale client confirmation');
+    });
+  }
+}
+
+for (const kind of ['charge.refunded', 'charge.dispute.closed']) {
+  test(`Redelivered ${kind} never acts on a later subscription`, async t => {
+    const f = await fixture(t);
+    await f.verify();
+    f.charge.refunded = true;
+    f.dispute.status = 'lost';
+    const event = () => f.event(kind, { id: kind === 'charge.refunded' ? f.charge.id : f.dispute.id }, 'evt_reversal');
+    const both = await Promise.all([event(), event()]);
+    assert.ok(both.every(r => r.ok));
+    assert.equal(cancels(f).length, 1);
+    assert.equal(f.store.getUser('river').status, 'canceled');
+    f.store.upsertUserSubscription({ username: 'river', stripeSubscriptionId: 'sub_new', status: 'active', selection: plan });
+    const count = f.calls.length;
+    assert.equal((await event()).status, 200);
+    assert.equal(f.calls.length, count, 'no calls for an already processed event');
+    assert.equal(f.store.getUser('river').stripeSubscriptionId, 'sub_new');
+  });
+}
+
+for (const change of ['rename', 'replacement']) {
+  test(`Full refund follows the original subscription through ${change} at cancellation`, async t => {
+    const f = await fixture(t);
+    await f.verify();
+    f.charge.refunded = true;
+    f.onReply = route => {
+      if (route !== 'DELETE /v1/subscriptions/sub_current') return;
+      if (change === 'rename') f.store.moveAccount({ from: 'river', to: 'forest' });
+      else f.store.upsertUserSubscription({ username: 'river', stripeSubscriptionId: 'sub_new', status: 'active', selection: plan });
+    };
+    assert.equal((await f.event('charge.refunded', { id: 'ch_1' })).status, 200);
+    assert.equal(cancels(f).length, 1);
+    assert.equal(f.store.getUser('river').status, change === 'rename' ? 'none' : 'active');
+    if (change === 'rename') assert.equal(f.store.getUser('forest').status, 'canceled');
+    else assert.equal(f.store.getUser('river').stripeSubscriptionId, 'sub_new');
+  });
+}

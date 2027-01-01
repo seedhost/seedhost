@@ -13,7 +13,7 @@ import {
   quoteModularSelection,
   validateModularSelection,
 } from './plans.js';
-import { currentPeriodYm, PremiumStore, type AiUsageRecord } from './store.js';
+import { currentPeriodYm, PremiumStore, type AiUsageRecord, type PremiumUserRecord } from './store.js';
 import { LocalDiskObjectStore, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
 import type { CloudHome } from '../cloud/cloud-home.js';
 import {
@@ -33,6 +33,7 @@ import {
   updateStripeModularSubscription,
   verifyStripeWebhookSignature,
   type StripeConfig,
+  type StripeSubscriptionState,
 } from './stripe.js';
 import {
   completeDeepSeekChat,
@@ -383,6 +384,24 @@ export class PremiumService {
     };
   }
 
+  // Stripe can finish after a rename, cancellation or replacement on another PC. Resolve the
+  // owner again by the subscription that was actually changed; never recreate the old name.
+  private applyPlanChange(before: PremiumUserRecord, update: StripeSubscriptionState): void {
+    const owner = this.store.findUsernameByStripeSubscription(update.subscriptionId);
+    const changed = new HttpError(409, 'Your subscription changed. Check your current plan before continuing.');
+    if (!owner || update.subscriptionId !== before.stripeSubscriptionId) throw changed;
+    const current = this.store.getUser(owner);
+    if (current.stripeCustomerId !== before.stripeCustomerId || (update.customerId && update.customerId !== current.stripeCustomerId)) throw changed;
+    this.store.upsertUserSubscription({
+      username: owner,
+      status: update.status,
+      selection: update.selection,
+      cancelAtPeriodEnd: update.cancelAtPeriodEnd,
+      currentPeriodEnd: update.currentPeriodEnd ?? current.currentPeriodEnd,
+    });
+    if (owner !== before.username) throw changed;
+  }
+
   private planChangeOwner(username: string) {
     if (this.store.openDispute(username)) throw new HttpError(409, 'Plan changes are paused while a payment dispute is open.');
     return this.store.getUser(username);
@@ -394,14 +413,32 @@ export class PremiumService {
       : { paused: null, pausedReason: null };
   }
 
-  /** Owner's policy: a full refund or a lost dispute ends Premium now (worlds and backups are kept). */
-  private async endPremiumNow(username: string, stripe: StripeConfig): Promise<void> {
-    const user = this.store.getUser(username);
-    if (user.stripeSubscriptionId) {
-      const sub = await retrieveStripeSubscription(stripe, user.stripeSubscriptionId);
-      if (sub.status !== 'canceled') await cancelStripeSubscriptionNow(stripe, user.stripeSubscriptionId);
-    }
-    this.store.upsertUserSubscription({ username, stripeSubscriptionId: null, status: 'canceled', selection: EMPTY_SELECTION, cancelAtPeriodEnd: false });
+  // Do remote work before the event transaction. Bind both sides to the same subscription;
+  // Stripe may already have canceled it on a previous attempt that lost its local commit.
+  private async prepareCancellation(customer: string, stripe: StripeConfig): Promise<() => void> {
+    const owner = this.store.findUsernameByStripeCustomer(customer);
+    const id = owner && this.store.getUser(owner).stripeSubscriptionId;
+    if (!id) return () => {};
+    const sub = await retrieveStripeSubscription(stripe, id);
+    if (sub.id !== id || sub.customer !== customer) throw new HttpError(502, 'Could not confirm the subscription owner.');
+    if (sub.status !== 'canceled') await cancelStripeSubscriptionNow(stripe, id);
+    return () => {
+      const username = this.store.findUsernameByStripeSubscription(id);
+      if (!username || this.store.getUser(username).stripeCustomerId !== customer) return;
+      this.store.upsertUserSubscription({ username, stripeSubscriptionId: null, status: 'canceled', selection: EMPTY_SELECTION, cancelAtPeriodEnd: false });
+    };
+  }
+
+  private readonly reversals = new Map<string, Promise<void>>();
+
+  private async processReversal(id: string, type: string, object: Record<string, unknown>, stripe: StripeConfig): Promise<void> {
+    if (!id) throw new HttpError(400, 'Missing Stripe event ID');
+    if (this.store.hasStripeEvent(id)) return;
+    const pending = this.reversals.get(id);
+    if (pending) return pending;
+    const work = this.handlePaymentReversal(id, type, object, stripe);
+    this.reversals.set(id, work);
+    try { await work; } finally { this.reversals.delete(id); }
   }
 
   /** Refunds and disputes: re-read the charge/dispute from Stripe, never trust the event snapshot. */
@@ -416,8 +453,8 @@ export class PremiumService {
       const username = found ? this.store.findUsernameByStripeCustomer(found.customer) : null;
       // Partial refunds are goodwill credits; only a full refund ends Premium.
       if (!found || !username || found.charge.refunded !== true) return;
-      await this.endPremiumNow(username, stripe);
-      this.store.applyStripeEvent(eventId, eventType, () => undefined);
+      const cancel = await this.prepareCancellation(found.customer, stripe);
+      this.store.applyStripeEvent(eventId, eventType, cancel);
       return;
     }
     if (typeof obj.id !== 'string' || !/^(dp|du)_[A-Za-z0-9]+$/.test(obj.id)) return;
@@ -426,10 +463,11 @@ export class PremiumService {
     if (!found) return;
     const status = String(dispute.status ?? 'needs_response');
     // Recorded by customer, so it applies even if this arrives before the checkout webhook links the account.
-    this.store.setDispute(String(dispute.id ?? obj.id), found.customer, status);
-    const username = this.store.findUsernameByStripeCustomer(found.customer);
-    if (status === 'lost' && username) await this.endPremiumNow(username, stripe);
-    this.store.applyStripeEvent(eventId, eventType, () => undefined);
+    const cancel = status === 'lost' ? await this.prepareCancellation(found.customer, stripe) : null;
+    this.store.applyStripeEvent(eventId, eventType, () => {
+      this.store.setDispute(String(dispute.id ?? obj.id), found.customer, status);
+      cancel?.();
+    });
   }
 
   /** Verify a Stripe Checkout Session by ID and immediately sync entitlements into SQLite. */
@@ -645,15 +683,7 @@ export class PremiumService {
           cancelAtPeriodEnd: false,
           fallbackSelection: user.selection,
         });
-        this.store.upsertUserSubscription({
-          username,
-          stripeCustomerId: updated.customerId ?? user.stripeCustomerId,
-          stripeSubscriptionId: updated.subscriptionId,
-          status: updated.status,
-          selection: updated.selection,
-          cancelAtPeriodEnd: updated.cancelAtPeriodEnd,
-          currentPeriodEnd: updated.currentPeriodEnd ?? user.currentPeriodEnd,
-        });
+        this.applyPlanChange(user, updated);
         sendJson(res, 200, { mode: 'updated', subscription: this.subscriptionSnapshot(username) });
         return;
       }
@@ -690,15 +720,7 @@ export class PremiumService {
             previousSelection: user.selection,
             nextSelection: selection,
           });
-          this.store.upsertUserSubscription({
-            username,
-            stripeCustomerId: updated.customerId ?? user.stripeCustomerId,
-            stripeSubscriptionId: updated.subscriptionId,
-            status: updated.status,
-            selection: updated.selection,
-            cancelAtPeriodEnd: updated.cancelAtPeriodEnd,
-            currentPeriodEnd: updated.currentPeriodEnd ?? user.currentPeriodEnd,
-          });
+          this.applyPlanChange(user, updated);
           sendJson(res, 200, {
             mode: 'updated',
             canceledAtPeriodEnd: updated.cancelAtPeriodEnd,
@@ -1022,7 +1044,7 @@ export class PremiumService {
     const eventType = String(event.type ?? '');
     let obj = event.data?.object ?? {};
     if (eventType === 'charge.refunded' || eventType.startsWith('charge.dispute.')) {
-      if (this.options.stripe?.secretKey) await this.handlePaymentReversal(eventId, eventType, obj, this.options.stripe);
+      if (this.options.stripe?.secretKey) await this.processReversal(eventId, eventType, obj, this.options.stripe);
       sendJson(res, 200, { received: true });
       return;
     }
@@ -1037,9 +1059,9 @@ export class PremiumService {
     const subId: string | undefined = invoice || subscriptionEvent ? (typeof ref === 'string' ? ref : ref?.id) : undefined;
     // Only paid Checkout links a subscription. Neither an unrelated invoice for the same customer
     // nor a delayed deletion for a previous subscription can change the current plan.
-    const username = subId ? this.store.findUsernameByStripeSubscription(subId) : null;
+    const knownOwner = subId ? this.store.findUsernameByStripeSubscription(subId) : null;
     let current = false;
-    if (username && subId && this.options.stripe?.secretKey) {
+    if (knownOwner && subId && this.options.stripe?.secretKey) {
       // Events arrive late, duplicated and out of order: apply what Stripe holds now, not the event snapshot.
       const sub = await retrieveStripeSubscription(this.options.stripe, subId);
       if (obj.customer && sub.customer !== obj.customer) {
@@ -1058,7 +1080,9 @@ export class PremiumService {
         this.applyCheckout(obj);
         return;
       }
-      if (!username || !subId) return;
+      if (!knownOwner || !subId) return;
+      const username = this.store.findUsernameByStripeSubscription(subId);
+      if (!username) return;
       const existing = this.store.getUser(username);
       if (obj.customer && existing.stripeCustomerId !== obj.customer) return;
       if (invoice && !current) {
