@@ -1785,7 +1785,16 @@
           </div>
           <div class="agent-toolbar-right">
             <label class="inline-check" data-hint="Safe config, RAM & backup tweaks apply automatically. Mod removal & Rust wipes always ask first."><input id="agent-auto-approve-toggle" type="checkbox"> Auto-apply safe fixes</label>
-            <button id="agent-reset-btn" type="button" class="text-button">New chat</button>
+            <span id="agent-history-mode" hidden></span>
+            <button id="agent-reset-btn" type="button" class="text-button" aria-expanded="false" aria-controls="agent-confirm-reset">Clear chat…</button>
+          </div>
+        </div>
+        <p id="agent-history-warning" class="field-help" role="status" hidden>New messages aren’t being saved. Existing history was kept.</p>
+        <div id="agent-confirm-reset" class="agent-bulk-bar" role="group" aria-labelledby="agent-clear-text" hidden>
+          <span id="agent-clear-text"></span>
+          <div>
+            <button type="button" class="button button-small" id="agent-clear-back">Keep chat</button>
+            <button type="button" class="button button-small button-stop" id="agent-clear-yes">Clear chat</button>
           </div>
         </div>
         <div id="agent-bulk-approve-bar" class="agent-bulk-bar" hidden>

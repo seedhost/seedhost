@@ -504,6 +504,12 @@ dialog.sheet.cloud-backups-dialog {
 
 .agent-quota-bar { width: 100%; height: 5px; margin: 0; }
 
+#agent-history-mode { font: var(--t-small); color: var(--c-text-2); }
+#agent-history-warning { color: var(--c-danger-text); margin: 0; padding: var(--s-3) var(--s-6); background: var(--c-danger-soft); }
+#agent-confirm-reset { flex-wrap: wrap; font: var(--t-label); overflow-wrap: anywhere; }
+#agent-confirm-reset > div { display: flex; gap: var(--s-3); }
+.agent-archived { display: block; font: var(--t-micro); color: var(--c-text-2); margin-bottom: var(--s-3); }
+
 .agent-toolbar-right {
   display: flex;
   align-items: center;

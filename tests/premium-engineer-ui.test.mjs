@@ -69,10 +69,10 @@ test('An auto-apply change submits the user’s actual checkbox value, never the
   const page = await engineer(t);
   await respond(page, { agentHelperState: history([], { autoApproveSafeFixes: true }) });
   await page.check('#agent-auto-approve-toggle');
-  assert.deepEqual(await calls(page, 'agentHelperSetAutoApprove'), [{ enabled: true }]);
+  assert.deepEqual(await calls(page, 'agentHelperSetAutoApprove'), [{ enabled: true, serverId: worldId }]);
   await respond(page, { agentHelperState: history() });
   await page.uncheck('#agent-auto-approve-toggle');
-  assert.deepEqual(await calls(page, 'agentHelperSetAutoApprove'), [{ enabled: true }, { enabled: false }]);
+  assert.deepEqual(await calls(page, 'agentHelperSetAutoApprove'), [{ enabled: true, serverId: worldId }, { enabled: false, serverId: worldId }]);
 });
 
 test('Receipt shows spent, pending and available quota plus the UTC renewal; a fresh month beats prior chat usage', async t => {
@@ -188,6 +188,7 @@ test('A paywall explains the real allowance and takes the user to a selection, n
   const page = await openShop(t, plan('none', 'none'));
   await page.evaluate(() => window.seedPremium.openAgent());
   await page.waitForSelector('#agent-paywall-card');
+  assert.deepEqual(await calls(page, 'agentHelperState'), []);
   assert.match(await page.innerText('#agent-paywall-card'), /\$1.50[\s\S]*\$3.00/);
   await page.click('#agent-paywall-upgrade-btn');
   assert.equal(await page.evaluate(() => window.seedNav.current()), 'premium');
@@ -251,4 +252,68 @@ test('A held request cannot refill an old question or accept late steps during a
   assert.doesNotMatch(await page.innerText(messages), /Question for river|Old activity/);
   await release(page, 'agentHelperSend'); await release(page, 'premiumStatus'); await tick(page);
   assert.equal(await page.inputValue(input), '');
+});
+
+test('A question and automatic edits carry the visible server, never a path or an account chosen by the renderer', async t => {
+  const page = await engineer(t);
+  await page.fill(input, 'Does it have enough memory?'); await page.click(send); await tick(page);
+  const [request] = await calls(page, 'agentHelperSend');
+  assert.deepEqual(Object.keys(request).sort(), ['prompt', 'requestId', 'serverId']);
+  assert.equal(request.serverId, worldId);
+  await page.click('#agent-auto-approve-toggle');
+  assert.deepEqual(await calls(page, 'agentHelperSetAutoApprove'), [{ enabled: true, serverId: worldId }]);
+});
+
+test('Local history identifies its lifetime and distinguishes archived fixes from current approvals', async t => {
+  const previous = history([proposal({ status: 'expired', archived: true }),
+    proposal({ status: 'applied', id: 'older', archived: true, undoLabel: 'Restore' })], { history: 'account' });
+  for (const m of previous.messages) m.archived = true;
+  const page = await engineer(t, previous);
+  assert.match(await page.innerText('#engineer-panel'), /saved on this PC/i);
+  assert.equal(await page.locator(`${messages} time[datetime]`).count(), 1);
+  assert.match(await page.innerText(messages), /earlier|history|saved conversation/i);
+  assert.match(await page.innerText(messages), /Expired/);
+  assert.equal(await page.locator(`${card} button`).count(), 0);
+  for (const [mode, label] of [['session', /this login/i], ['memory', /not saved/i], ['unavailable', /history unavailable/i]]) {
+    await respond(page, { agentHelperState: history([], { history: mode }) });
+    await page.evaluate(() => window.dispatchEvent(new Event('seedhost-page-changed'))); await tick(page);
+    assert.match(await page.innerText('#engineer-panel'), label);
+  }
+});
+
+test('Clear chat needs confirmation for the named world, cancels safely and never deletes a backup', async t => {
+  const page = await engineer(t, history([], { history: 'account' }));
+  const start = '#agent-reset-btn', again = '#agent-clear-yes', back = '#agent-clear-back';
+  await page.click(start);
+  assert.deepEqual(await calls(page, 'agentHelperReset'), []);
+  assert.match(await page.innerText('#agent-confirm-reset'), /Moss hollow.*(?:backup|world)/i);
+  assert.ok(await page.locator(back).evaluate(n => n === document.activeElement));
+  await page.keyboard.press('Escape'); await tick(page);
+  assert.ok(await page.locator(again).isHidden());
+  await page.click(start); await page.click(back);
+  assert.deepEqual(await calls(page, 'agentHelperReset'), []);
+  await page.click(start);
+  await respond(page, { agentHelperState: history([], { messages: [], history: 'account' }) });
+  await page.click(again); await tick(page);
+  assert.deepEqual(await calls(page, 'agentHelperReset'), [{ serverId: worldId }]);
+  assert.ok(await page.locator(again).isHidden());
+  assert.doesNotMatch(await page.innerText(messages), /Check my server/);
+  assert.deepEqual(await calls(page, 'deleteSnapshot'), []);
+});
+
+test('A switched world or a failed receipt closes the old Clear prompt and hides stale decisions', async t => {
+  const page = await engineer(t, history([proposal()], { history: 'account' }));
+  await page.click('#agent-reset-btn');
+  assert.equal((await calls(page, 'agentHelperReset')).length, 0);
+  await selectWorld(page); await tick(page);
+  assert.ok(await page.locator('#agent-confirm-reset').isHidden());
+  await selectWorld(page, 'a'); await tick(page);
+  assert.match(await page.innerText(messages), /Check my server/);
+  await page.evaluate(() => {
+    window.premiumTest.errors.agentHelperState = 'The account could not be confirmed.';
+    window.dispatchEvent(new Event('seedhost-page-changed'));
+  }); await tick(page);
+  assert.doesNotMatch(await page.innerText(messages), /Check my server/);
+  assert.equal(await page.locator(`${card} button`).count(), 0);
+  assert.match(await page.innerText('#engineer-panel'), /account could not be confirmed/i);
 });

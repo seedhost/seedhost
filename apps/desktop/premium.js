@@ -1320,7 +1320,62 @@
     }
   }
 
+  const selectedForAgent = () => appState?.server?.id ?? null;
+  let clearIntent = null;
+  function closeClearChat(focus = false) {
+    clearIntent = null;
+    if ($('agent-confirm-reset')) $('agent-confirm-reset').hidden = true;
+    $('agent-reset-btn')?.setAttribute('aria-expanded', 'false');
+    if (focus) $('agent-reset-btn')?.focus();
+  }
+
+  function renderHistory(blocked) {
+    const panel = $('agent-history-mode');
+    const reset = $('agent-reset-btn');
+    if (reset) {
+      reset.disabled = blocked;
+      reset.hidden = !agentState.messages?.length;
+    }
+    if (blocked || (clearIntent && clearIntent.message !== agentState.messages?.at(-1)?.id)) closeClearChat();
+    if (!panel) return;
+    const mode = agentState.history;
+    const label = { account: 'Saved on this PC', session: 'This login only', memory: 'Not saved', unavailable: 'History unavailable' }[mode];
+    const hint = {
+      account: 'Up to 24 turns per server, protected on this PC. Earlier approvals expire.',
+      session: 'Saved on this PC until you sign out. This service cannot link chats across logins.',
+      memory: 'Select a server and use a secure system key store to keep history.',
+      unavailable: 'Existing history was kept. New messages are available only in this window.',
+    }[mode];
+    panel.hidden = !label;
+    put('agent-history-mode', label || '');
+    panel.dataset.hint = hint || '';
+    const warning = $('agent-history-warning');
+    if (warning) warning.hidden = mode !== 'unavailable';
+  }
+
+  function requestClearChat() {
+    const prompt = $('agent-confirm-reset');
+    if (busy || checkingCloudAccount || !agentState.messages?.length || !prompt) return;
+    clearIntent = { scope: agentScopeEpoch, serverId: selectedForAgent(), message: agentState.messages.at(-1).id };
+    put('agent-clear-text', `Clear this chat for ${appState?.server?.name || 'this session'}? Your world and backups won’t change.`);
+    prompt.hidden = false;
+    $('agent-reset-btn')?.setAttribute('aria-expanded', 'true');
+    $('agent-clear-back')?.focus();
+  }
+
+  function confirmClearChat() {
+    const intent = clearIntent;
+    closeClearChat();
+    if (!intent || intent.scope !== agentScopeEpoch || intent.serverId !== selectedForAgent() ||
+        intent.message !== agentState.messages?.at(-1)?.id) return;
+    void agentAction(async current => {
+      await api().call('agentHelperReset', { serverId: intent.serverId });
+      if (current()) { clearAgentView(); await refreshAgentState(); }
+    });
+  }
+
   function clearAgentView() {
+    closeClearChat();
     ++agentScopeEpoch;
     ++agentRead;
     agentState = emptyAgentState();
@@ -1354,7 +1409,7 @@
   const usagePrice = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
   const preciseUsd = micro => usagePrice.format(micro / 1_000_000);
   function renderAgentQuota() {
-    const quota = agentUsage(), meter = $('agent-quota-bar');
+    const quota = checkingCloudAccount || !premiumData?.signedIn ? null : agentUsage(), meter = $('agent-quota-bar');
     if (meter) meter.hidden = !quota;
     if (quota) {
       const { usage, spent, held, available } = quota;
@@ -1412,7 +1467,11 @@
   }
 
   async function refreshAgentState() {
-    if (!premiumData?.signedIn || checkingCloudAccount || agentActivity) return;
+    if (!premiumData?.signedIn || !agentEntitled() || checkingCloudAccount) {
+      renderAgentDrawer();
+      return;
+    }
+    if (agentActivity) return;
     const epoch = cloudAccountEpoch, read = ++agentRead;
     const current = () => epoch === cloudAccountEpoch && read === agentRead && !agentActivity;
     try {
@@ -1421,7 +1480,7 @@
       agentState = next;
       renderAgentDrawer();
     } catch (err) {
-      if (current()) showAgentFeedback(errorText(err));
+      if (current()) { clearAgentView(); renderAgentDrawer(); showAgentFeedback(errorText(err)); }
     }
   }
 
@@ -1441,7 +1500,7 @@
       autoCheck.checked = Boolean(agentState.autoApproveSafeFixes);
       autoCheck.disabled = blocked;
     }
-    if ($('agent-reset-btn')) $('agent-reset-btn').disabled = blocked;
+    renderHistory(blocked);
 
     renderAgentQuota();
     const promptInput = $('agent-prompt-input');
@@ -1474,6 +1533,11 @@
       const bubble = document.createElement('div');
       bubble.className = `agent-bubble ${msg.role === 'user' ? 'is-user' : 'is-assistant'}`;
 
+      if (msg.archived && msg.role === 'assistant' && Number.isFinite(msg.timestamp)) {
+        const date = new Date(msg.timestamp);
+        const time = part('time', 'agent-archived', 'Earlier conversation · ' + date.toLocaleString());
+        if (Number.isFinite(date.valueOf())) { time.dateTime = date.toISOString(); bubble.append(time); }
+      }
       if (msg.toolTrace?.length) {
         const traceRow = document.createElement('div');
         traceRow.className = 'agent-trace-list';
@@ -1533,7 +1597,7 @@
     if (fromComposer && input) input.value = '';
     await agentAction(async current => {
       try {
-        await api().call('agentHelperSend', { prompt, ...(id ? { requestId: id } : {}) });
+        await api().call('agentHelperSend', { prompt, serverId: selectedForAgent(), ...(id ? { requestId: id } : {}) });
       } catch (error) {
         if (!current()) return;
         if (fromComposer && input && !input.value) input.value = prompt;
@@ -1773,14 +1837,18 @@
       // A busy render resets the checkbox. Capture the user's choice first.
       const enabled = Boolean(ev.target.checked);
       void agentAction(async current => {
-        await api().call('agentHelperSetAutoApprove', { enabled });
+        await api().call('agentHelperSetAutoApprove', { enabled, serverId: selectedForAgent() });
         if (current()) await refreshAgentState();
       });
     });
-    $('agent-reset-btn')?.addEventListener('click', () => void agentAction(async current => {
-      await api().call('agentHelperReset');
-      if (current()) { clearAgentView(); await refreshAgentState(); }
-    }));
+    $('agent-reset-btn')?.addEventListener('click', requestClearChat);
+    $('agent-clear-yes')?.addEventListener('click', confirmClearChat);
+    $('agent-clear-back')?.addEventListener('click', () => closeClearChat(true));
+    window.addEventListener('keydown', ev => {
+      if (!clearIntent || ev.key !== 'Escape' || window.seedNav?.current?.() !== 'engineer') return;
+      ev.preventDefault();
+      closeClearChat(true);
+    });
     $('agent-approve-all-safe-btn')?.addEventListener('click', approveSafeFixes);
 
     $('agent-prompt-input')?.addEventListener('keydown', ev => {
@@ -1819,6 +1887,7 @@
   });
 
   window.addEventListener('seedhost-page-changed', () => {
+    closeClearChat();
     if (window.seedNav?.current?.() === 'premium') void refreshPremium();
     if (window.seedNav?.current?.() === 'engineer') void refreshAgentState();
   });
