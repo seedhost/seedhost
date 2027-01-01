@@ -39,9 +39,7 @@
   const emptyAgentState = () => ({ autoApproveSafeFixes: false, quota: null, messages: [], pendingProposals: [] });
   let agentState = emptyAgentState();
   let agentPendingPrompt = null; // Optimistic user bubble while waiting for DeepSeek
-  let pendingCheckoutSessionId = null;
-  let stripePollTimer = null;
-  let stripePollDeadline = 0, stripeGeneration = 0;
+  let billingWait = null;
   let busy = false, premiumGeneration = 0, agentRead = 0;
 
   function fmtBytes(n) {
@@ -122,15 +120,22 @@
     void refreshCloudSync();
   }
 
-  function setAccountDrawerOpen(open) {
+  function setAccountDrawerOpen(open, restoreFocus = false) {
     accountDrawerOpen = Boolean(open);
-    const panel = $('premium-account-panel');
+    const panel = $('premium-account-panel'), toggle = $('premium-account-toggle-btn');
     if (panel) panel.hidden = !accountDrawerOpen;
+    toggle?.setAttribute('aria-expanded', String(accountDrawerOpen));
+    if (open) $('premium-account-close-btn')?.focus();
+    else if (restoreFocus) toggle?.focus();
+  }
+
+  function billingDate(sub) {
+    return sub?.currentPeriodEnd ? new Date(sub.currentPeriodEnd).toLocaleDateString() : 'at the end of the billing period';
   }
 
   /** Premium follows the SeedHost account. Signed out: open the account sign-in. Signed in but not linked yet: retry the link. */
   function openSeedHostSignIn() {
-    if (premiumData?.account?.signedIn) {
+    if (premiumData?.account?.signedIn || premiumData?.retryRequired) {
       void runPremiumAction(async () => {
         await refreshPremium();
         if (!premiumData?.signedIn) throw new Error('Could not connect to Premium. Try again in a moment.');
@@ -141,80 +146,114 @@
     window.dispatchEvent(new CustomEvent('seedhost-open-account'));
   }
 
-  function stopStripeSyncPoll() {
-    ++stripeGeneration;
-    if (stripePollTimer) {
-      clearInterval(stripePollTimer);
-      stripePollTimer = null;
+  const billingOwner = data => data?.account?.username ?? data?.subscription?.username;
+  function ownsReceipt(data, username) {
+    return Boolean(username && data?.signedIn && data.subscription?.username === username && data.subscription.entitlements
+      && (!data.account || (data.account.signedIn && data.account.username === username)));
+  }
+  const billingKey = sub => JSON.stringify([sub?.selection?.agent, sub?.selection?.cloudSync, sub?.status,
+    sub?.cancelAtPeriodEnd, sub?.paused, sub?.entitlements?.active]);
+
+  function showPendingBilling() {
+    const box = $('premium-checkout-pending');
+    if (!box) return;
+    const wait = billingWait;
+    box.hidden = !wait || checkingCloudAccount;
+    if (!wait) return;
+    const checkout = wait.source === 'checkout';
+    put('premium-pending-title', checkout ? 'Waiting for Stripe Checkout' : 'Checking Stripe billing');
+    const message = wait.error ? 'Not confirmed. Check again when you’re online.'
+      : checkout ? 'Finish in your browser. No need to pay again.' : 'Check again after saving changes in your browser.';
+    put('premium-pending-detail', wait.timer ? message : 'Automatic checks paused. You can still check again.');
+    const button = $('premium-recheck-btn');
+    if (button) {
+      button.disabled = busy || !!wait.flight || checkingCloudAccount;
+      put('premium-recheck-btn', wait.flight && wait.manual ? 'Checking…' : 'Check again');
     }
-    pendingCheckoutSessionId = null;
-    const pendingBox = $('premium-checkout-pending');
-    if (pendingBox) pendingBox.hidden = true;
   }
 
-  async function checkPendingStripeSync(explicitSessionId = null) {
-    const sid = explicitSessionId || pendingCheckoutSessionId;
-    if (!explicitSessionId && stripePollTimer && Date.now() > stripePollDeadline) {
-      stopStripeSyncPoll();
+  function stopStripeSyncPoll() {
+    if (billingWait?.timer) clearInterval(billingWait.timer);
+    billingWait = null;
+    showPendingBilling();
+  }
+
+  // Focus, the return link, the check button and the timer share one in-flight operation.
+  // The wait object itself is the generation: a late answer cannot finish a newer session.
+  async function checkPendingStripeSync(manual = false) {
+    const wait = billingWait;
+    if (!wait || checkingCloudAccount) return false;
+    if (wait.flight) return wait.flight;
+    if (!manual && Date.now() > wait.deadline) {
+      if (wait.timer) clearInterval(wait.timer);
+      wait.timer = null;
+      showPendingBilling();
       return false;
     }
-    if (!premiumData?.signedIn || checkingCloudAccount) return false;
-    const generation = stripeGeneration, account = cloudAccountEpoch;
-    const current = () => generation === stripeGeneration && account === cloudAccountEpoch;
-    const user = premiumData.account?.username ?? premiumData.subscription?.username;
-    try {
-      const prevSub = premiumData?.subscription;
-      if (sid) {
-        const res = await api().call('premiumVerifyCheckout', { sessionId: sid });
-        if (!current()) return false;
-        if (res?.synced && res.subscription?.username === user) {
-          stopStripeSyncPoll();
-          await refreshPremium();
-          if (account !== cloudAccountEpoch || !premiumData?.subscription?.entitlements?.active) return false;
-          toast('Your SeedHost Premium plan is active!', 'success');
-          return true;
+    const account = cloudAccountEpoch;
+    const current = () => billingWait === wait && account === cloudAccountEpoch && !checkingCloudAccount;
+    wait.manual = manual;
+    wait.flight = (async () => {
+      try {
+        let verified = false;
+        if (wait.sessionId && premiumData?.signedIn) {
+          const res = await api().call('premiumVerifyCheckout', { sessionId: wait.sessionId });
+          if (!current()) return false;
+          verified = res?.synced && res.subscription?.username === wait.username;
         }
-      }
-      const request = refreshId;
-      const next = await api().call('premiumStatus');
-      if (!current() || request !== refreshId || !next?.signedIn || !next.subscription || next.subscription.username !== user) return false;
-      const changed = JSON.stringify(next?.subscription?.selection) !== JSON.stringify(prevSub?.selection)
-        || next?.subscription?.status !== prevSub?.status
-        || next?.subscription?.cancelAtPeriodEnd !== prevSub?.cancelAtPeriodEnd;
-      if (changed) {
+        const request = refreshId;
+        const next = await api().call('premiumStatus');
+        if (!current() || request !== refreshId) return false;
+        if (!ownsReceipt(next, wait.username)) {
+          wait.error = true;
+          return false;
+        }
+        wait.error = false;
+        const changed = billingKey(next.subscription) !== wait.baseline;
+        // Checkout can be confirmed before our service sees the payment. Retain the session ID
+        // until a fresh receipt confirms activation, or the actual billing state changes.
+        if (!changed && !(verified && next.subscription.entitlements.active)) return false;
         stopStripeSyncPoll();
-        ++refreshId; // An older status read must not revert this confirmed change.
+        ++refreshId;
         premiumData = next;
         acceptSubscriptionSelection(next.subscription);
         renderPremium();
-        toast('SeedHost Premium subscription synced!', 'success');
+        renderAgentDrawer();
+        renderCloudSync(cloudUsage);
+        if (cloudBackupsOpen()) void refreshCloudSync();
+        toast(next.subscription.entitlements.active ? 'Premium plan updated.' : 'Billing status updated.', 'success');
         return true;
+      } catch {
+        wait.error = true;
+        return false;
       }
-    } catch { /* keep polling until deadline */ }
-    if (current() && Date.now() > stripePollDeadline) {
-      stopStripeSyncPoll();
+    })();
+    showPendingBilling();
+    try { return await wait.flight; }
+    finally {
+      wait.flight = null;
+      if (billingWait === wait) showPendingBilling();
     }
-    return false;
   }
 
-  function startStripeSyncPoll(sessionId = null) {
+  function startStripeSyncPoll(source, sessionId = null) {
     stopStripeSyncPoll();
-    pendingCheckoutSessionId = sessionId;
-    stripePollDeadline = Date.now() + 3 * 60 * 1000;
-    const pendingBox = $('premium-checkout-pending');
-    if (pendingBox) pendingBox.hidden = false;
-    stripePollTimer = setInterval(() => {
-      void checkPendingStripeSync();
-    }, 2500);
+    setAccountDrawerOpen(false);
+    billingWait = { source, sessionId, username: billingOwner(premiumData), baseline: billingKey(premiumData?.subscription),
+      deadline: Date.now() + 3 * 60 * 1000, timer: setInterval(() => { void checkPendingStripeSync(); }, 2500) };
+    renderModularBuilder();
   }
 
   // Usage refreshes and a reconnect to the same plan are not edits to the user's draft.
   function acceptSubscriptionSelection(subscription) {
     const selection = subscription?.selection;
     if (!selection) return;
-    const paid = subscription.hasActiveSubscription || subscription.entitlements?.active;
-    const next = { agent: selection.agent || 'none', cloudSync: selection.cloudSync || 'none' };
-    if ((paid || lastPaidSelection) && (next.agent !== lastPaidSelection?.agent || next.cloudSync !== lastPaidSelection?.cloudSync)) {
+    const paid = subscription.hasActiveSubscription || subscription.entitlements?.active
+      || subscription.status === 'past_due' || subscription.paused === 'dispute';
+    const next = paid ? { agent: selection.agent || 'none', cloudSync: selection.cloudSync || 'none' }
+      : { agent: 'none', cloudSync: 'none' };
+    if (subscription.status === 'past_due' || subscription.paused === 'dispute'
+        || ((paid || lastPaidSelection) && (next.agent !== lastPaidSelection?.agent || next.cloudSync !== lastPaidSelection?.cloudSync))) {
       draftSelection = { ...next };
     }
     lastPaidSelection = paid ? next : null;
@@ -222,27 +261,30 @@
 
   async function refreshPremium() {
     if (typeof api()?.call !== 'function') return;
-    try {
-      const id = ++refreshId;
-      const next = await api().call('premiumStatus');
-      if (id !== refreshId || !next) return;
-      const previousUser = premiumData?.account?.username ?? premiumData?.subscription?.username;
-      const currentUser = next.account?.username ?? next.subscription?.username;
-      const switched = previousUser && previousUser !== currentUser;
-      if (switched) forgetPremiumAccount();
-      const wasChecking = checkingCloudAccount;
-      premiumData = next;
-      checkingCloudAccount = false;
-      acceptSubscriptionSelection(next.subscription);
-      renderPremium();
-      if (wasChecking) renderAgentDrawer();
-      renderCloudSync(cloudUsage);
-      if (premiumData?.signedIn && cloudBackupsOpen()) {
-        await refreshCloudSync();
-      }
-    } catch {
-      /* fail silently on startup if stubbed */
+    const id = ++refreshId;
+    let next;
+    try { next = await api().call('premiumStatus'); }
+    catch {
+      if (id !== refreshId) return;
+      // An unavailable account check is not proof of the prior owner. A normal connection
+      // outage, on the other hand, retains the user's selection and the existing Engineer tab.
+      next = { signedIn: false, subscription: null, catalog: premiumData?.catalog, retryRequired: true,
+        account: checkingCloudAccount ? null : premiumData?.account };
     }
+    if (id !== refreshId || !next) return;
+    const previousUser = billingOwner(premiumData), currentUser = billingOwner(next);
+    if (next.signedIn && !ownsReceipt(next, currentUser)) {
+      forgetPremiumAccount();
+      next = { signedIn: false, subscription: null, catalog: next.catalog, account: next.account, retryRequired: true };
+    } else if (previousUser && previousUser !== currentUser) forgetPremiumAccount();
+    const wasChecking = checkingCloudAccount;
+    premiumData = next;
+    checkingCloudAccount = false;
+    acceptSubscriptionSelection(next.subscription);
+    renderPremium();
+    if (wasChecking) renderAgentDrawer();
+    renderCloudSync(cloudUsage);
+    if (premiumData.signedIn && cloudBackupsOpen()) await refreshCloudSync();
   }
 
   async function refreshCloudSync() {
@@ -293,60 +335,46 @@
     }
     placeEngineer();
 
+    const disconnected = !signedIn && (data?.account?.signedIn || data?.retryRequired);
+    const paused = sub?.paused === 'dispute', due = sub?.status === 'past_due';
+    const state = paused ? 'Paused' : due ? 'Payment needed' : sub?.entitlements.active ? sub.formattedMonthly : 'Free plan';
+    const user = billingOwner(data);
     const accountPill = $('premium-account-pill');
     if (accountPill) {
-      if (signedIn && sub) {
-        accountPill.textContent = sub.entitlements.active
-          ? `@${sub.username} · ${sub.formattedMonthly}`
-          : `@${sub.username} · Free plan`;
-        accountPill.className = `badge ${sub.entitlements.active ? 'is-ok' : ''}`;
-      } else {
-        accountPill.textContent = 'Free plan';
-        accountPill.className = 'badge';
-      }
+      accountPill.textContent = checkingCloudAccount ? 'Checking account…' : disconnected ? (user ? `@${user}` : 'Not connected')
+        : signedIn && user ? `@${user} · ${state}` : 'Free plan';
+      accountPill.className = `badge ${paused || due ? 'is-warn' : sub?.entitlements.active ? 'is-ok' : ''}`;
     }
-
-    // Shown with Cloud Sync, and after it ends while backups are still stored.
     const cloudBtn = $('premium-cloud-backups-btn'), ents = sub?.entitlements;
-    if (cloudBtn) cloudBtn.hidden = !(signedIn && ((ents?.active && ents.cloudSyncTier && ents.cloudSyncTier !== 'none') || sub?.cloudSync?.snapshotCount > 0));
-
-    const toggleBtn = $('premium-account-toggle-btn');
-    const disconnected = !signedIn && data?.account?.signedIn;
-    if (toggleBtn) {
-      toggleBtn.disabled = !data;
-      toggleBtn.textContent = !data ? 'Connecting…' : signedIn ? 'Account & Billing' : disconnected ? 'Retry Premium' : 'Sign in';
+    if (cloudBtn) cloudBtn.hidden = checkingCloudAccount || !(signedIn && ((ents?.active && ents.cloudSyncTier && ents.cloudSyncTier !== 'none')
+      || sub?.cloudSync?.snapshotCount > 0 || sub?.cloudSync?.groupBytes > 0));
+    const toggle = $('premium-account-toggle-btn');
+    if (toggle) {
+      toggle.disabled = !data || checkingCloudAccount || (disconnected && busy);
+      toggle.textContent = !data ? 'Connecting…' : signedIn ? 'Account & Billing' : disconnected ? 'Retry Premium' : 'Sign in';
     }
-    if (disconnected && accountPill) accountPill.textContent = `@${data.account.username}`;
-    if (disconnected && accountDrawerOpen) setAccountDrawerOpen(false);
-
-    const authFeedback = $('premium-auth-feedback');
-    if (authFeedback) {
-      authFeedback.hidden = !disconnected;
-      authFeedback.textContent = disconnected ? 'You’re signed in to SeedHost. Couldn’t reach Premium. Check your connection and retry.' : '';
+    if ((!signedIn || checkingCloudAccount) && accountDrawerOpen) setAccountDrawerOpen(false);
+    const feedback = $('premium-auth-feedback');
+    if (feedback) {
+      feedback.hidden = !disconnected;
+      put('premium-auth-feedback', !disconnected ? '' : data?.account?.signedIn
+        ? 'You’re signed in to SeedHost. Couldn’t reach Premium. Check your connection and retry.'
+        : 'Couldn’t confirm your plan. Retry Premium to reconnect.');
     }
-
-    const signedOutBox = $('premium-auth-signed-out');
-    const signedInBox = $('premium-auth-signed-in');
-    if (signedOutBox) signedOutBox.hidden = signedIn;
-    if (signedInBox) signedInBox.hidden = !signedIn;
-
-    if (signedIn && sub) {
-      const userLbl = $('premium-signed-in-user');
-      if (userLbl) {
-        userLbl.textContent = `@${sub.username}`;
-      }
-      const userDetail = $('premium-signed-in-detail');
-      if (userDetail) {
-        userDetail.textContent = sub.entitlements.active
-          ? `Active plan: ${sub.formattedMonthly}. Pick new add-ons below anytime.`
-          : 'Signed in on the free plan. Pick any add-on below to activate.';
-      }
-      const autoSyncToggle = $('cloud-sync-auto-toggle');
-      if (autoSyncToggle) autoSyncToggle.checked = Boolean(data.autoSyncOnStop);
-    }
+    const detail = paused ? 'Paused · Your bank is reviewing a payment. Your worlds and backups are kept.'
+      : due ? 'Payment needed · Update your payment method in Stripe.'
+      : sub?.entitlements.active ? `${sub.formattedMonthly} · ${sub.cancelAtPeriodEnd ? 'Access ends' : 'Renews'} ${billingDate(sub)}`
+      : 'Free plan · No recurring charge';
+    put('premium-signed-in-user', signedIn && !checkingCloudAccount ? `@${user}` : '');
+    put('premium-signed-in-detail', signedIn && !checkingCloudAccount ? detail : '');
+    const autoSync = $('cloud-sync-auto-toggle');
+    if (autoSync && signedIn) autoSync.checked = Boolean(data.autoSyncOnStop);
 
     renderModularBuilder();
   }
+
+  const planLocked = () => busy || checkingCloudAccount || !!billingWait
+    || premiumData?.subscription?.status === 'past_due' || premiumData?.subscription?.paused === 'dispute';
 
   // Polls must not replace a focused radio or close a screen reader's current group.
   function tierCards(containerId, category, plans, fallback) {
@@ -371,6 +399,7 @@
         btn.append(top, part('span', 'modular-tier-price', id === 'none' ? 'Free' : `${fmtUsd(plan.priceCents)}/mo`),
           part('span', 'modular-tier-sub', desc));
         btn.addEventListener('click', () => {
+          if (planLocked() || btn.disabled) return;
           draftSelection = { ...draftSelection, [category]: id };
           renderModularBuilder();
         });
@@ -390,6 +419,7 @@
     }
     for (const button of container.children) {
       const selected = button.dataset.tier === draftSelection[category];
+      button.disabled = planLocked();
       button.tabIndex = selected ? 0 : -1;
       button.classList.toggle('is-selected', selected);
       button.setAttribute('aria-checked', String(selected));
@@ -466,7 +496,7 @@
       const match = agent === draftSelection.agent && cloudSync === draftSelection.cloudSync;
       pill.classList.toggle('is-active', match);
       pill.setAttribute('aria-pressed', String(match));
-      pill.disabled = (agent !== 'none' && !plan.agent) || (cloudSync !== 'none' && !plan.cloud);
+      pill.disabled = planLocked() || (agent !== 'none' && !plan.agent) || (cloudSync !== 'none' && !plan.cloud);
       const price = pill.querySelector('strong'), label = `${fmtUsd(plan.cents)}/mo`;
       if (price && price.textContent !== label) price.textContent = label;
     }
@@ -495,8 +525,13 @@
 
     const planBadge = $('premium-plan-badge');
     const disputePaused = Boolean(signedIn && sub?.paused === 'dispute');
+    const reset = $('premium-revert-btn');
+    if (reset) reset.disabled = planLocked();
     if (planBadge) {
-      if (disputePaused) {
+      if (checkingCloudAccount || (!signedIn && (premiumData.account?.signedIn || premiumData.retryRequired))) {
+        planBadge.textContent = 'Not confirmed';
+        planBadge.className = 'badge is-warn';
+      } else if (disputePaused) {
         planBadge.textContent = 'Paused';
         planBadge.className = 'badge is-warn';
       } else if (sub?.status === 'past_due') {
@@ -553,7 +588,10 @@
     const checkoutBtn = $('premium-checkout-btn');
     if (checkoutBtn) {
       checkoutBtn.classList.toggle('is-current-plan', matchesCurrent);
-      if (checkingCloudAccount) {
+      if (billingWait && signedIn && !checkingCloudAccount) {
+        checkoutBtn.disabled = true;
+        checkoutBtn.textContent = 'Waiting for Stripe…';
+      } else if (checkingCloudAccount) {
         checkoutBtn.disabled = true;
         checkoutBtn.textContent = 'Checking your account…';
       } else if (disputePaused) {
@@ -562,7 +600,7 @@
       } else if (signedIn && sub?.status === 'past_due') {
         checkoutBtn.disabled = true;
         checkoutBtn.textContent = 'Update payment method first';
-      } else if (!signedIn && premiumData?.account?.signedIn) {
+      } else if (!signedIn && (premiumData?.account?.signedIn || premiumData?.retryRequired)) {
         checkoutBtn.disabled = busy;
         checkoutBtn.textContent = busy ? 'Connecting…' : 'Retry Premium';
       } else if (!signedIn) {
@@ -587,8 +625,14 @@
     }
 
     const portalBtn = $('premium-portal-btn');
-    if (portalBtn) portalBtn.disabled = busy || checkingCloudAccount || !signedIn || !sub?.hasStripeCustomer;
-    if (alertBtn && checkingCloudAccount) alertBtn.disabled = true;
+    if (portalBtn) {
+      portalBtn.hidden = !sub?.hasStripeCustomer;
+      portalBtn.disabled = busy || checkingCloudAccount || !signedIn || !sub?.hasStripeCustomer || !!billingWait;
+    }
+    const refresh = $('premium-refresh-btn');
+    if (refresh) refresh.disabled = busy || checkingCloudAccount;
+    showPendingBilling();
+    if (alertBtn && (checkingCloudAccount || billingWait)) alertBtn.disabled = true;
     const autoSync = $('cloud-sync-auto-toggle');
     if (autoSync) autoSync.disabled = busy || checkingCloudAccount || !signedIn;
   }
@@ -1109,7 +1153,7 @@
   }
 
   function openBillingPortal() {
-    if (checkingCloudAccount || !premiumData?.signedIn) return;
+    if (billingWait || checkingCloudAccount || !premiumData?.signedIn) return;
     const epoch = cloudAccountEpoch;
     void runPremiumAction(async () => {
       const res = await api().call('premiumPortal');
@@ -1117,7 +1161,7 @@
       if (res?.detail) return toast(res.detail, 'info');
       if (!res?.portalUrl?.startsWith('https://')) throw new Error('Could not open the billing portal. Try again.');
       toast('Opened Stripe Billing Portal in your browser.', 'info');
-      startStripeSyncPoll(null);
+      startStripeSyncPoll('portal');
     });
   }
 
@@ -1127,7 +1171,7 @@
     });
     $('premium-manage-cloud')?.addEventListener('click', openCloudBackups);
     $('premium-revert-btn')?.addEventListener('click', () => {
-      if (!premiumData?.subscription?.selection || checkingCloudAccount) return;
+      if (!premiumData?.subscription?.selection || planLocked()) return;
       draftSelection = { ...premiumData.subscription.selection };
       renderModularBuilder();
       $('modular-agent-tiers')?.querySelector?.('[aria-checked=true]')?.focus();
@@ -1140,11 +1184,10 @@
       if (premiumData?.signedIn) setAccountDrawerOpen(!accountDrawerOpen);
       else openSeedHostSignIn();
     });
-    $('premium-account-signin-btn')?.addEventListener('click', () => openSeedHostSignIn());
     // Signing in, creating an account or signing out anywhere in the app links or unlinks Premium.
     window.addEventListener('seedhost-account-changed', () => {
       forgetCloudAccount();
-      renderModularBuilder();
+      renderPremium();
       renderAgentDrawer();
       void refreshPremium();
     });
@@ -1154,10 +1197,27 @@
       renderPremium();
       void refreshPremium();
     });
-    $('premium-account-close-btn')?.addEventListener('click', () => setAccountDrawerOpen(false));
+    $('premium-account-close-btn')?.addEventListener('click', () => setAccountDrawerOpen(false, true));
+    window.addEventListener('keydown', ev => {
+      if (!accountDrawerOpen || ev.key !== 'Escape') return;
+      ev.preventDefault();
+      setAccountDrawerOpen(false, true);
+    });
+    const dismiss = ev => {
+      if (accountDrawerOpen && !ev.target?.closest?.('#premium-account-panel, #premium-account-toggle-btn')) setAccountDrawerOpen(false);
+    };
+    document.addEventListener?.('pointerdown', dismiss);
+    document.addEventListener?.('focusin', dismiss);
+    $('premium-recheck-btn')?.addEventListener('click', () => void checkPendingStripeSync(true));
+    $('premium-stop-checking')?.addEventListener('click', () => {
+      stopStripeSyncPoll();
+      renderModularBuilder();
+      $('premium-account-toggle-btn')?.focus();
+    });
 
     for (const pill of document.querySelectorAll('.premium-preset-pill')) {
       pill.addEventListener('click', () => {
+        if (planLocked() || pill.disabled) return;
         draftSelection = {
           agent: pill.dataset.presetAgent || 'none',
           cloudSync: pill.dataset.presetSync || 'none',
@@ -1166,8 +1226,8 @@
       });
     }
 
-    $('premium-checkout-btn')?.addEventListener('click', () => {
-      if (checkingCloudAccount) return;
+    $('premium-checkout-btn')?.addEventListener('click', ev => {
+      if (ev.currentTarget.disabled || checkingCloudAccount || (premiumData?.signedIn && planLocked())) return;
       if (!premiumData?.signedIn) {
         openSeedHostSignIn();
         return;
@@ -1190,14 +1250,16 @@
         } else {
           if (res?.mode !== 'stripe' || !res.checkoutUrl?.startsWith('https://')) throw new Error('Could not open checkout. Try again.');
           toast('Opened Stripe Checkout in your browser — SeedHost will unlock automatically once payment finishes.', 'info');
-          startStripeSyncPoll(res?.sessionId || null);
+          startStripeSyncPoll('checkout', res.sessionId || null);
         }
       });
     });
 
-    $('premium-billing-alert-btn')?.addEventListener('click', (ev) => {
-      if (checkingCloudAccount || !premiumData?.signedIn) return;
-      if (ev.currentTarget?.dataset?.action !== 'resume') return openBillingPortal();
+    $('premium-billing-alert-btn')?.addEventListener('click', ev => {
+      const sub = premiumData?.subscription;
+      if (ev.currentTarget.disabled || ev.currentTarget.hidden || checkingCloudAccount || !premiumData?.signedIn || billingWait || sub?.paused === 'dispute') return;
+      if (sub?.status === 'past_due') return openBillingPortal();
+      if (!sub?.cancelAtPeriodEnd || !sub.entitlements?.active || ev.currentTarget.dataset.action !== 'resume') return;
       const epoch = cloudAccountEpoch;
       void runPremiumAction(async () => {
         await api().call('premiumResume');
@@ -1209,7 +1271,10 @@
 
     $('premium-portal-btn')?.addEventListener('click', openBillingPortal);
 
-    $('premium-refresh-btn')?.addEventListener('click', () => void refreshPremium());
+    $('premium-refresh-btn')?.addEventListener('click', () => void runPremiumAction(async current => {
+      await refreshPremium();
+      if (current() && premiumData?.signedIn) toast('Your plan is up to date.', 'success');
+    }));
 
     $('cloud-sync-auto-toggle')?.addEventListener('change', (ev) => void runPremiumAction(async current => {
       const enabled = Boolean(ev.target.checked);
@@ -1322,25 +1387,26 @@
   });
 
   window.addEventListener('focus', () => {
-    if (stripePollTimer) void checkPendingStripeSync();
+    if (billingWait?.timer) void checkPendingStripeSync();
   });
 
   if (api()?.onEvent) {
     api().onEvent((ev) => {
       if (ev?.type === 'cloud-sync-updated') void refreshCloudSync();
       if (ev?.type === 'premium-return') {
-        // Browser returns can outlive an account; older cancel links carry no identity at all.
-        if (checkingCloudAccount || (ev.sessionId && pendingCheckoutSessionId && ev.sessionId !== pendingCheckoutSessionId)) return;
-        if (ev.status === 'canceled' && (!ev.sessionId || ev.sessionId !== pendingCheckoutSessionId)) return;
-        if (ev.sessionId && !pendingCheckoutSessionId && premiumGeneration > 0) return;
+        // Only the matching browser session can end a pending checkout. A return is never proof of payment.
+        if (checkingCloudAccount || !premiumData?.signedIn || (billingWait && ev.sessionId && ev.sessionId !== billingWait.sessionId)) return;
+        if (ev.status === 'canceled' && (!ev.sessionId || ev.sessionId !== billingWait?.sessionId)) return;
+        if (ev.sessionId && !billingWait && premiumGeneration > 0) return;
         window.seedNav?.select?.('premium');
         if (ev.status === 'canceled') {
           stopStripeSyncPoll();
-          toast('Stripe Checkout canceled — no charge was made.', 'info');
+          renderModularBuilder();
+          toast('Stripe Checkout closed.', 'info');
         } else {
-          void checkPendingStripeSync(ev.sessionId || null).then((synced) => {
-            if (!synced) void refreshPremium();
-          });
+          if (ev.sessionId && !billingWait) startStripeSyncPoll('checkout', ev.sessionId);
+          if (billingWait) void checkPendingStripeSync(true);
+          else void refreshPremium();
         }
       }
     });

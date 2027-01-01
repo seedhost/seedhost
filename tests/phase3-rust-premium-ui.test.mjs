@@ -332,7 +332,12 @@ test('past-due Premium shows card repair without offering a duplicate subscripti
   };
   const page = await openUi(t, { state: makeBaseState(null), premiumStatus });
   await page.locator('#premium-tab').click();
-  await page.locator('[data-category="agent"][data-tier="agent_pro"]').click();
+  const pro = page.locator('[data-category="agent"][data-tier="agent_pro"]');
+  assert.ok(await pro.isDisabled());
+  // Native clicks can't reach disabled radios. A queued event must not edit the repairable plan either.
+  await pro.dispatchEvent('click');
+  assert.equal(await pro.getAttribute('aria-checked'), 'false');
+  assert.equal(await page.evaluate(() => window.phase3Fixture.calls.filter(c => c.method === 'premiumCheckout').length), 0);
   assert.match(await page.locator('#premium-billing-alert-btn').innerText(), /Update payment method/);
   assert.equal(await page.locator('#premium-checkout-btn').isDisabled(), true);
   assert.doesNotMatch(await page.locator('#premium-checkout-btn').innerText(), /Subscribe with Stripe/);
@@ -353,7 +358,12 @@ test('a dispute pause explains itself, keeps worlds visible, and offers no plan 
   assert.equal(await page.locator('#premium-billing-alert').isVisible(), true);
   assert.match(await page.locator('#premium-billing-alert-text').textContent(), /dispute.*worlds and backups are kept/i);
   assert.equal(await page.locator('#premium-billing-alert-btn').isVisible(), false, 'nothing to click: the bank decides');
-  await page.locator('[data-category="agent"][data-tier="agent_pro"]').click();
+  const pro = page.locator('[data-category="agent"][data-tier="agent_pro"]');
+  assert.ok(await pro.isDisabled());
+  // Native clicks can't reach disabled radios. A queued event must not edit the repairable plan either.
+  await pro.dispatchEvent('click');
+  assert.equal(await pro.getAttribute('aria-checked'), 'false');
+  assert.equal(await page.evaluate(() => window.phase3Fixture.calls.filter(c => c.method === 'premiumCheckout').length), 0);
   assert.equal(await page.locator('#premium-checkout-btn').isDisabled(), true);
 });
 

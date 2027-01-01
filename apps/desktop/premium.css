@@ -59,15 +59,17 @@
   flex-wrap: wrap;
 }
 
-.premium-drawer-head h3 {
-  margin: 0 0 2px;
-  font: var(--t-heading);
-  color: var(--c-text);
+#premium-panel #premium-auth-feedback {
+  margin: var(--s-1) 0 0;
+  color: var(--stage-ink, var(--c-landscape-ink));
 }
-
-.premium-drawer-head .field-help {
-  margin: 0;
-}
+.premium-header-copy:has(#premium-auth-feedback:not([hidden])) .page-lead { display: none; }
+.premium-drawer-head > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.premium-drawer-head strong { font: var(--t-heading); }
+.premium-drawer-head .field-help { margin: var(--s-2) 0 0; color: var(--c-text-2); }
+.premium-billing-actions { display: flex; align-items: center; gap: var(--s-4); flex-wrap: wrap; }
+.premium-billing-actions .text-button { font: var(--t-small); }
+.premium-account-drawer .premium-billing-actions { border-top: 1px solid var(--c-border); padding-top: var(--s-5); }
 
 /* Quick picks describe the selection, not just a bundle name. */
 .premium-presets {
@@ -102,7 +104,8 @@
 }
 .premium-preset-pill small { grid-column: 1 / -1; font: var(--t-small); color: var(--c-text-2); }
 .premium-preset-pill strong { font: var(--t-small); font-weight: 600; }
-.premium-preset-pill:hover, .modular-tier:hover { background: var(--c-surface-3); border-color: var(--accent-text); }
+.premium-preset-pill:disabled, .modular-tier:disabled { cursor: default; }
+.premium-preset-pill:hover:not(:disabled), .modular-tier:hover:not(:disabled) { background: var(--c-surface-3); border-color: var(--accent-text); }
 .premium-preset-pill.is-active, .modular-tier.is-selected {
   border-color: var(--accent-text);
   background: color-mix(in srgb, var(--accent) 11%, var(--c-surface-1));
@@ -250,8 +253,7 @@
 }
 
 .premium-pending-box {
-  display: flex;
-  align-items: center;
+  display: grid;
   gap: var(--s-4, 8px);
   padding: var(--s-4, 8px) var(--s-5, 12px);
   border-radius: var(--r-md, 10px);
@@ -679,7 +681,9 @@
 #premium-panel.is-compact .premium-receipt:has(> :is(.premium-billing-alert, .premium-pending-box, .premium-plan-change):not([hidden])) .premium-free-box { display: none; }
 @media (min-width: 861px) {
   /* Ownership is already shown above each working shortcut, and the badge names the current plan. */
-  #premium-panel.is-compact .premium-cta.is-current-plan { display: none; }
+  #premium-panel.is-compact .premium-cta.is-current-plan,
+  #premium-panel.is-compact .premium-pending-box:not([hidden]) + .premium-cta:disabled { display: none; }
+  #premium-panel.is-compact .premium-receipt:has(.premium-pending-box:not([hidden])) .premium-allowance { display: none; }
 }
 @media (min-width: 861px) and (max-width: 1080px) {
   .premium-preset-pill { padding-inline: var(--s-4); font: var(--t-small); font-weight: 600; }
