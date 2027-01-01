@@ -1,10 +1,12 @@
-# SeedHost 1.4.0
+# SeedHost 1.4.1
 
 Stable release for Windows and Linux x64. Both downloads are unsigned.
 
-SeedHost 1.4.0 rebuilds the Premium screens, adds saved Server Engineer chats and progress for Cloud Sync, and fixes a set of billing, backup and group-hosting problems.
+SeedHost 1.4.1 rebuilds the Premium screens, adds saved Server Engineer chats and progress for Cloud Sync, and fixes a set of billing, backup and group-hosting problems.
 
 Core hosting stays free. Keep an independent backup before updating. Update every PC in your hosting group, including the one that keeps it online.
+
+Version 1.4.0 was tagged but never published: a test failed on the Windows build machines. 1.4.1 is the first release of these changes.
 
 **Plans and billing**
 
@@ -34,4 +36,4 @@ Core hosting stays free. Keep an independent backup before updating. Update ever
 
 **For self-hosted services**
 
-Updating the desktop app does not update a hosted service. The billing, storage and allowance changes need a separate deployment, and an older service cannot enforce them. Back up the service and its keys first, and do not point an older service at upgraded data. See the [Premium deployment checklist](https://github.com/seedhost/seedhost/blob/v1.4.0/docs/premium-deploy.md). Older services can still provide basic backups.
+Updating the desktop app does not update a hosted service. The billing, storage and allowance changes need a separate deployment, and an older service cannot enforce them. Back up the service and its keys first, and do not point an older service at upgraded data. See the [Premium deployment checklist](https://github.com/seedhost/seedhost/blob/v1.4.1/docs/premium-deploy.md). Older services can still provide basic backups.
