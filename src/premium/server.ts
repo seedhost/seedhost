@@ -425,6 +425,7 @@ export class PremiumService {
   // Stripe can finish after a rename, cancellation or replacement on another PC. Resolve the
   // owner again by the subscription that was actually changed; never recreate the old name.
   private applyPlanChange(before: PremiumUserRecord, update: StripeSubscriptionState): void {
+    this.subscriptionChanged(update.subscriptionId);
     const owner = this.store.findUsernameByStripeSubscription(update.subscriptionId);
     const changed = new HttpError(409, 'Your subscription changed. Check your current plan before continuing.');
     if (!owner || update.subscriptionId !== before.stripeSubscriptionId) throw changed;
@@ -438,6 +439,50 @@ export class PremiumService {
       currentPeriodEnd: update.currentPeriodEnd ?? current.currentPeriodEnd,
     });
     if (owner !== before.username) throw changed;
+  }
+
+  // A form or a Stripe reply can outlive the name it was started under.
+  private sameAccount(req: IncomingMessage, username: string): void {
+    if (this.requireAuth(req) !== username) throw new HttpError(409, 'Your account changed. Check your plan before continuing.');
+  }
+
+  private readonly changingPlan = new Set<string>();
+
+  /** One billing write per account at a time. Keyed by account, so a rename cannot open a second one. */
+  private async changePlan(username: string, change: () => Promise<void>): Promise<void> {
+    const key = this.store.accountIdOf(username) ?? username;
+    if (this.changingPlan.has(key)) throw new HttpError(409, 'Another plan change is still finishing. Please wait.');
+    this.changingPlan.add(key);
+    try { await change(); } finally { this.changingPlan.delete(key); }
+  }
+
+  private readonly subscriptionVersions = new Map<string, number>();
+
+  private subscriptionChanged(id: string): number {
+    const version = (this.subscriptionVersions.get(id) ?? 0) + 1;
+    this.subscriptionVersions.set(id, version);
+    return version;
+  }
+
+  /** Proration must start from what Stripe holds: a renewal can fail before its webhook arrives. */
+  private async confirmPaidUp(before: PremiumUserRecord, stripe: StripeConfig): Promise<void> {
+    const id = before.stripeSubscriptionId!;
+    const sub = await retrieveStripeSubscription(stripe, id);
+    const status = normalizeStripeStatus(sub.status);
+    if (status === 'active' || status === 'trialing') return;
+    const owner = this.store.findUsernameByStripeSubscription(id);
+    if (owner && sub.id === id && sub.customer === before.stripeCustomerId) {
+      this.subscriptionChanged(id);
+      this.store.upsertUserSubscription({
+        username: owner,
+        status,
+        selection: status === 'canceled' ? EMPTY_SELECTION : this.store.getUser(owner).selection,
+        ...(status === 'canceled' ? { stripeSubscriptionId: null, cancelAtPeriodEnd: false } : {}),
+      });
+    }
+    throw new HttpError(409, status === 'past_due'
+      ? 'Update your payment method in Stripe to restore this subscription.'
+      : 'Your subscription is no longer active. Check your plan before continuing.');
   }
 
   private planChangeOwner(username: string) {
@@ -549,44 +594,36 @@ export class PremiumService {
     return username;
   }
 
-  private readonly openingCheckout = new Set<string>();
-
   private async startCheckout(username: string, selection: ReturnType<typeof validateModularSelection>, stripe: StripeConfig) {
-    if (this.openingCheckout.has(username)) throw new HttpError(409, 'Checkout is already opening. Please wait.');
-    this.openingCheckout.add(username);
-    try {
-      this.store.dropUnopenedCheckout(username);
-      let attempt = this.store.checkoutAttempt(username, selection);
-      if (attempt.session_id) {
-        const previous = await retrieveStripeCheckoutSession(stripe, attempt.session_id);
-        if (previous.status === 'complete') {
-          if (this.applyCheckout(previous, username)) return null;
-          throw new HttpError(409, 'Waiting for Stripe to confirm the previous payment.');
-        }
-        if (previous.status === 'open') {
-          if (attempt.selection_json === JSON.stringify(selection) && previous.url) {
-            return { sessionId: attempt.session_id, url: String(previous.url) };
-          }
-          // Expiration fails if the other device has already paid. Never create a second subscription then.
-          await expireStripeCheckout(stripe, attempt.session_id);
-        } else if (previous.status !== 'expired') {
-          throw new HttpError(409, 'Could not confirm the state of your last Checkout.');
-        }
-        this.store.finishCheckout(attempt.session_id);
-        attempt = this.store.checkoutAttempt(username, selection);
+    this.store.dropUnopenedCheckout(username);
+    let attempt = this.store.checkoutAttempt(username, selection);
+    if (attempt.session_id) {
+      const previous = await retrieveStripeCheckoutSession(stripe, attempt.session_id);
+      if (previous.status === 'complete') {
+        if (this.applyCheckout(previous, username)) return null;
+        throw new HttpError(409, 'Waiting for Stripe to confirm the previous payment.');
       }
-      const user = this.store.getUser(username);
-      if (user.stripeSubscriptionId) throw new HttpError(409, 'Refresh your existing subscription before continuing.');
-      const base = this.address!.baseUrl;
-      const checkout = await createStripeModularCheckout(stripe, {
-        username, accountId: this.store.accountIdOf(username), customerId: user.stripeCustomerId, selection, idempotencyKey: attempt.attempt_id,
-        successUrl: `${base}/premium/success`, cancelUrl: `${base}/premium/cancel`,
-      });
-      this.store.linkCheckout(attempt.attempt_id, checkout.sessionId);
-      return checkout;
-    } finally {
-      this.openingCheckout.delete(username);
+      if (previous.status === 'open') {
+        if (attempt.selection_json === JSON.stringify(selection) && previous.url) {
+          return { sessionId: attempt.session_id, url: String(previous.url) };
+        }
+        // Expiration fails if the other device has already paid. Never create a second subscription then.
+        await expireStripeCheckout(stripe, attempt.session_id);
+      } else if (previous.status !== 'expired') {
+        throw new HttpError(409, 'Could not confirm the state of your last Checkout.');
+      }
+      this.store.finishCheckout(attempt.session_id);
+      attempt = this.store.checkoutAttempt(username, selection);
     }
+    const user = this.store.getUser(username);
+    if (user.stripeSubscriptionId) throw new HttpError(409, 'Refresh your existing subscription before continuing.');
+    const base = this.address!.baseUrl;
+    const checkout = await createStripeModularCheckout(stripe, {
+      username, accountId: this.store.accountIdOf(username), customerId: user.stripeCustomerId, selection, idempotencyKey: attempt.attempt_id,
+      successUrl: `${base}/premium/success`, cancelUrl: `${base}/premium/cancel`,
+    });
+    this.store.linkCheckout(attempt.attempt_id, checkout.sessionId);
+    return checkout;
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -700,6 +737,7 @@ export class PremiumService {
     }
     if (method === 'POST' && pathname === '/v1/subscription/verify-checkout') {
       const body = await readJsonBody(req);
+      this.sameAccount(req, username);
       const sessionId = String(body.sessionId ?? '').trim();
       if (!sessionId) {
         sendJson(res, 400, { error: 'Missing sessionId' });
@@ -713,16 +751,17 @@ export class PremiumService {
       return;
     }
     if (method === 'POST' && pathname === '/v1/subscription/resume') {
-      const user = this.planChangeOwner(username);
-      if (!user.cancelAtPeriodEnd || (user.status !== 'active' && user.status !== 'trialing')) {
-        sendJson(res, 400, { error: 'No cancellation is scheduled on this subscription.' });
-        return;
-      }
-      if (this.options.stripe?.secretKey && user.stripeSubscriptionId) {
-        const updated = await setStripeCancelAtPeriodEnd(this.options.stripe, {
-          subscriptionId: user.stripeSubscriptionId,
-          cancelAtPeriodEnd: false,
-          fallbackSelection: user.selection,
+      await this.changePlan(username, async () => {
+        const user = this.planChangeOwner(username);
+        if (!user.cancelAtPeriodEnd || (user.status !== 'active' && user.status !== 'trialing')) {
+          sendJson(res, 400, { error: 'No cancellation is scheduled on this subscription.' });
+          return;
+        }
+        if (this.options.stripe?.secretKey && user.stripeSubscriptionId) {
+          const updated = await setStripeCancelAtPeriodEnd(this.options.stripe, {
+            subscriptionId: user.stripeSubscriptionId,
+            cancelAtPeriodEnd: false,
+            fallbackSelection: user.selection,
         });
         this.applyPlanChange(user, updated);
         sendJson(res, 200, { mode: 'updated', subscription: this.subscriptionSnapshot(username) });
@@ -740,26 +779,31 @@ export class PremiumService {
       }
       sendJson(res, 503, { error: 'Stripe billing is not configured on this Premium server' });
       return;
+      });
+      return;
     }
     if (method === 'POST' && pathname === '/v1/subscription/checkout') {
       const body = await readJsonBody(req);
       const selection = validateModularSelection(body.selection ?? body);
       const quote = quoteModularSelection(selection);
-      const user = this.planChangeOwner(username);
-      const hasLiveSub = Boolean(user.stripeSubscriptionId && (user.status === 'active' || user.status === 'trialing'));
+      this.sameAccount(req, username);
+      await this.changePlan(username, async () => {
+        const user = this.planChangeOwner(username);
+        const hasLiveSub = Boolean(user.stripeSubscriptionId && (user.status === 'active' || user.status === 'trialing'));
 
-      // 1. Real Stripe path
-      if (this.options.stripe?.secretKey) {
-        if (user.status === 'past_due') {
-          throw new HttpError(409, 'Update your payment method in Stripe to restore this subscription.');
-        }
-        // Active subscriber changing add-ons or scheduling cancel at period end -> update in-place with proration!
-        if (hasLiveSub) {
-          const updated = await updateStripeModularSubscription(this.options.stripe, {
-            username,
-            subscriptionId: user.stripeSubscriptionId!,
-            previousSelection: user.selection,
-            nextSelection: selection,
+        // 1. Real Stripe path
+        if (this.options.stripe?.secretKey) {
+          if (user.status === 'past_due') {
+            throw new HttpError(409, 'Update your payment method in Stripe to restore this subscription.');
+          }
+          // Active subscriber changing add-ons or scheduling cancel at period end -> update in-place with proration!
+          if (hasLiveSub) {
+            if (quote.items.length) await this.confirmPaidUp(user, this.options.stripe);
+            const updated = await updateStripeModularSubscription(this.options.stripe, {
+              username,
+              subscriptionId: user.stripeSubscriptionId!,
+              previousSelection: user.selection,
+              nextSelection: selection,
           });
           this.applyPlanChange(user, updated);
           sendJson(res, 200, {
@@ -777,6 +821,7 @@ export class PremiumService {
         }
 
         const checkout = await this.startCheckout(username, selection, this.options.stripe);
+        this.sameAccount(req, username);
         if (!checkout) {
           sendJson(res, 200, { mode: 'updated', subscription: this.subscriptionSnapshot(username) });
           return;
@@ -813,15 +858,19 @@ export class PremiumService {
 
       sendJson(res, 503, { error: 'Stripe billing is not configured on this Premium server' });
       return;
+      });
+      return;
     }
     if (method === 'POST' && pathname === '/v1/subscription/portal') {
       const user = this.store.getUser(username);
       if (this.options.stripe?.secretKey && user.stripeCustomerId) {
         await readJsonBody(req);
+        this.sameAccount(req, username);
         const portal = await createStripePortalSession(this.options.stripe, {
           customerId: user.stripeCustomerId,
           returnUrl: `${this.address!.baseUrl}/premium/billing-return`,
         });
+        this.sameAccount(req, username);
         sendJson(res, 200, { portalUrl: portal.url });
         return;
       }
@@ -1234,7 +1283,15 @@ export class PremiumService {
     let current = false;
     if (knownOwner && subId && this.options.stripe?.secretKey) {
       // Events arrive late, duplicated and out of order: apply what Stripe holds now, not the event snapshot.
-      const sub = await retrieveStripeSubscription(this.options.stripe, subId);
+      // A newer event or plan change can land while Stripe is answering, so that answer is read again.
+      this.subscriptionChanged(subId);
+      let sub: Awaited<ReturnType<typeof retrieveStripeSubscription>>;
+      for (let tries = 1; ; tries++) {
+        const version = this.subscriptionVersions.get(subId);
+        sub = await retrieveStripeSubscription(this.options.stripe, subId);
+        if (this.subscriptionVersions.get(subId) === version) break;
+        if (tries === 3) throw new HttpError(503, 'The subscription is still changing. Retry this event.');
+      }
       if (obj.customer && sub.customer !== obj.customer) {
         sendJson(res, 200, { received: true });
         return;

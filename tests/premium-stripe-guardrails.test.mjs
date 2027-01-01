@@ -43,8 +43,9 @@ async function fixture(t) {
       case 'GET /v1/disputes/dp_1': reply = dispute; break;
       default: res.statusCode = 404; reply = {};
     }
-    self?.onReply?.(route);
-    res.end(JSON.stringify(reply));
+    const snapshot = JSON.stringify(reply);
+    await self?.onReply?.(route);
+    res.end(snapshot);
   });
   await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
   const service = new PremiumService({ root, stripe: { secretKey: randomUUID(), webhookSecret,
@@ -404,3 +405,122 @@ for (const change of ['rename', 'replacement']) {
     else assert.equal(f.store.getUser('river').stripeSubscriptionId, 'sub_new');
   });
 }
+
+// Make the provider commit a response and delay delivery, rather than racing the clock.
+function pauseReply(f, route) {
+  const started = Promise.withResolvers(), finished = Promise.withResolvers();
+  f.onReply = path => {
+    if (path !== route) return;
+    f.onReply = null;
+    started.resolve();
+    return finished.promise;
+  };
+  return { started: started.promise, release: finished.resolve };
+}
+const originalAccount = 'd'.repeat(32);
+function moveBilling(f) {
+  f.store.moveAccount({ account: originalAccount, from: 'river', to: 'forest' });
+}
+for (const action of ['checkout', 'portal', 'verify-checkout']) {
+  test(`A rename during ${action} form delivery cannot act on the previous name`, { timeout: 15000 }, async t => {
+    const f = await fixture(t);
+    if (action === 'portal') await f.verify();
+    f.store.linkAccount(originalAccount, 'river');
+    const before = f.calls.length;
+    const accepted = Promise.withResolvers();
+    const session = f.store.resolveSession.bind(f.store);
+    t.mock.method(f.store, 'resolveSession', (...args) => { accepted.resolve(); return session(...args); });
+    let stream;
+    const body = new ReadableStream({ start(c) { stream = c; stream.enqueue(Buffer.from('{')); } });
+    const pending = fetch(`${f.baseUrl}/v1/subscription/${action}`, { method: 'POST',
+      body, duplex: 'half', headers: { authorization: 'Bearer ' + f.token } });
+    await accepted.promise;
+    moveBilling(f);
+    stream.enqueue(Buffer.from(JSON.stringify({ selection: plan, sessionId: f.session.id }).slice(1)));
+    stream.close();
+    const result = await pending;
+    assert.equal(f.calls.length, before, 'the form was no longer current when it was complete');
+    assert.equal(result.status, 409);
+    assert.equal(f.store.getUser('river').stripeSubscriptionId, null);
+    assert.equal(f.store.checkoutUsername(f.session.id), null);
+  });
+}
+
+test('Renaming while Checkout opens does not create a second payment page, and the original can be resumed', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  f.store.linkAccount(originalAccount, 'river');
+  Object.assign(f.session, { status: 'open', payment_status: 'unpaid', url: 'https://checkout.stripe.com/c/pay/test' });
+  const creates = () => f.calls.filter(c => c.route === 'POST /v1/checkout/sessions');
+  const held = pauseReply(f, 'POST /v1/checkout/sessions');
+  const first = f.post('checkout', { selection: plan });
+  await held.started;
+  let second;
+  try {
+    moveBilling(f);
+    second = await f.post('checkout', { selection: plan });
+  } finally { held.release(); }
+  const old = await first;
+  assert.equal(creates().length, 1, 'one idempotency key and one payment page across the rename');
+  assert.equal(old.status, 409);
+  assert.ok(!(await old.json()).checkoutUrl);
+  assert.equal(second.status, 409);
+  assert.equal(f.store.checkoutUsername(f.session.id), 'forest');
+  const current = await f.post('checkout', { selection: plan });
+  assert.equal((await current.json()).sessionId, f.session.id);
+  assert.equal(creates().length, 1);
+});
+
+test('A late billing portal response is not returned to a stale account view', async t => {
+  const f = await fixture(t);
+  await f.verify();
+  f.store.linkAccount(originalAccount, 'river');
+  f.onReply = route => { if (route === 'POST /v1/billing_portal/sessions') moveBilling(f); };
+  const result = await f.post('portal');
+  assert.equal(result.status, 409);
+  assert.ok(!(await result.json()).portalUrl);
+  assert.equal(f.store.getUser('forest').stripeCustomerId, f.session.customer);
+});
+
+test('One paid change at a time, including while its confirmation is delayed', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  await f.verify();
+  const held = pauseReply(f, 'POST /v1/subscriptions/sub_current');
+  const cancel = () => f.post('checkout', { selection: { agent: 'none', cloudSync: 'none' } });
+  const first = cancel();
+  await held.started;
+  let second;
+  try { second = await cancel(); } finally { held.release(); }
+  assert.equal((await first).status, 200);
+  assert.equal(second.status, 409, 'retry once the first write has finished');
+  assert.equal(f.calls.filter(x => x.route === 'POST /v1/subscriptions/sub_current').length, 1);
+  assert.equal((await f.post('resume')).status, 200, 'the write guard must be released');
+  assert.equal(f.store.getUser('river').cancelAtPeriodEnd, false);
+});
+
+test('An in-flight webhook read cannot erase a newer payment failure for the same subscription', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  await f.verify();
+  const held = pauseReply(f, 'GET /v1/subscriptions/sub_current');
+  const earlier = f.event('customer.subscription.updated', f.sub);
+  await held.started;
+  try {
+    f.sub.status = 'past_due';
+    const later = await f.event('invoice.payment_failed', { subscription: f.sub.id, customer: f.sub.customer });
+    assert.ok(later.ok);
+    assert.equal(f.store.getUser('river').status, 'past_due');
+  } finally { held.release(); }
+  assert.ok((await earlier).ok);
+  assert.equal(f.store.getUser('river').status, 'past_due');
+  assert.equal(f.store.getEntitlements('river').active, false);
+});
+
+test('A paused renewal reported by Stripe before a plan edit cannot be prorated against a stale local subscription', async t => {
+  const f = await fixture(t);
+  await f.verify();
+  f.sub.status = 'past_due';
+  const result = await f.post('checkout', { selection: { agent: 'agent_pro', cloudSync: 'none' } });
+  assert.equal(f.calls.filter(c => c.route.startsWith('POST ')).length, 0, 'no billing changes until the card is repaired');
+  assert.equal(result.status, 409);
+  assert.match((await result.json()).error, /payment|card/i);
+  assert.equal(f.store.getEntitlements('river').active, false);
+});
