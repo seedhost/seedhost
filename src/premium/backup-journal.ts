@@ -107,8 +107,7 @@ export class BackupJournal {
         // A committed index with a lost response is not evidence of a complete
         // archive. Only a writer holding the reservation may repair the pointer.
         if (writer && !await this.intact(pending)) {
-          const restored = await this.restoreBefore();
-          if (restored) return restored;
+          return this.restoreBefore();
         }
         this.settle(pending);
         this.recovered = true;
@@ -140,10 +139,19 @@ export class BackupJournal {
   // Repair only this journal's in-flight index, never an unrelated or newer
   // pointer. Leave the reservation pending: a crash on either side of this PUT
   // is recoverable, and the usual grace and byte checks still apply.
-  private async restoreBefore(): Promise<Latest | undefined> {
+  private async restoreBefore(): Promise<Latest | null> {
     const prior = this.state.before;
+    if (!prior && this.state.history.length === 0) {
+      // First publication: retract only our own exact pending pointer. Leave
+      // the object itself under the ordinary journal and grace-period rules.
+      await this.guard();
+      await this.store.deleteObject(LATEST);
+      this.pointer = null;
+      await this.guard();
+      return null;
+    }
     if (!prior || prior.key !== this.state.history.at(-1) || !same(prior.history, this.state.history)
-        || !await this.intact(prior)) return;
+        || !await this.intact(prior)) throw Error('Cannot verify the previous backup. Check storage before retrying.');
     const index = Buffer.from(JSON.stringify(prior));
     await this.guard();
     await this.store.putObject(LATEST, index, 'application/json');
@@ -198,14 +206,19 @@ export class BackupJournal {
     await this.save(); // Before sending any archive bytes.
   }
 
-  async publish() {
+  async publish(firstRevision?: string) {
     const next = this.state.pending!;
     const index = Buffer.from(JSON.stringify(next));
     await this.guard();
     await this.store.putObject(LATEST, index, 'application/json');
     if (!(await this.store.getObject(LATEST))?.equals(index)) throw Error('The server backup index could not be verified');
     this.pointer = index;
-    if (!await this.intact(next)) {
+    // A newly created local archive was read back byte-for-byte between
+    // these revision checks. Never rely on metadata for a rotation, for
+    // settling an interrupted write, or for a provider without revisions.
+    const sameFirst = firstRevision && !this.state.before && !this.state.history.length
+      && await this.store.archiveRevision?.(next.key) === firstRevision;
+    if (!sameFirst && !await this.intact(next)) {
       const prior = await this.restoreBefore();
       throw Error(prior ? 'The new server backup was lost or damaged. Restored the previous index. Check storage and retry.'
         : 'The new server backup was lost or damaged. Verify the archive storage before attempting recovery.');

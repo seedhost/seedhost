@@ -401,3 +401,33 @@ test('S01/S02: lost index acknowledgement and missing new payload do not evict a
   assert.equal(await mark(s,a.key,'previous'),'A');
   assert.ok(!JSON.parse(await stored(s.store,index)).history.includes(incomplete));
 });
+
+for (const fault of ['missing','same length','lost reply','provider without revisions']) {
+  test(`S01: first index interrupted by ${fault} cannot become a recovery point`, async t=>{
+    const s = await sandbox(t);
+    await write(s,'first');
+    if (fault === 'provider without revisions') s.store.archiveRevision = undefined;
+    const put = s.store.putObject.bind(s.store);
+    let bad;
+    s.store.putObject = async (name,...args)=>{
+      await put(name,...args);
+      if (name !== index || bad) return;
+      bad = JSON.parse(await stored(s.store,index)).key;
+      if (fault === 'missing') await s.store.deleteObject(bad);
+      else {
+        const data = await stored(s.store,bad);
+        data[data.length-1] ^= 1;
+        await put(bad,data);
+      }
+      if (fault === 'lost reply') throw Error('lost reply after writing the index');
+    };
+    await assert.rejects(s.worker.backupNow(),/lost reply|archive|backup/i);
+    assert.ok(bad);
+    if (fault !== 'lost reply') assert.equal(await stored(s.store,index),null,'unverified first point');
+    await assert.rejects(mark(s,undefined,'unusable'));
+    const ok=await worker(s).backupNow();
+    assert.ok(ok.uploaded);
+    assert.deepEqual(JSON.parse(await stored(s.store,index)).history,[ok.key]);
+    assert.equal(await mark(s,undefined,'real-restore'),'first');
+  });
+}

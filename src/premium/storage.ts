@@ -12,6 +12,8 @@ export interface CloudObjectStore {
   getObject(key: string): Promise<Buffer | null>;
   deleteObject(key: string): Promise<void>;
   listBackupArchives?(): Promise<string[]>;
+  /** Identity of an immutable, locally written archive, or undefined for a full reread. */
+  archiveRevision?(key: string): Promise<string | undefined>;
 }
 
 const SAFE_OBJECT_KEY = /^[A-Za-z0-9/_.-]{1,256}$/;
@@ -37,6 +39,19 @@ export class LocalDiskObjectStore implements CloudObjectStore {
       throw new Error(`Cloud object key escapes storage root: ${key}`);
     }
     return target;
+  }
+
+  async archiveRevision(key: string): Promise<string | undefined> {
+    // Our local writes always replace the file; they never edit it in place.
+    try {
+      const s = await lstat(this.resolve(key), { bigint: true });
+      if (s.isFile() && s.ino !== 0n && s.nlink === 1n) {
+        return [s.dev, s.ino, s.size, s.birthtimeNs, s.mtimeNs, s.ctimeNs].join(':');
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    return undefined;
   }
 
   async listBackupArchives(): Promise<string[]> {

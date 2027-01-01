@@ -307,16 +307,18 @@ export class DataBackups {
     let item = await journal.resume(unchanged ? null : contentSha256);
     const pending = await journal.reconcile(async () => !!previous && this.stillRestorable(previous));
     if (unchanged) return { uploaded: false, cleanupPendingBytes: pending };
+    let firstRevision: string | undefined;
     if (!item) {
       const blob = seal(key, files);
       const name = `${PREFIX}${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}.shb`;
       item = { name, content: contentSha256, bytes: blob.length, hash: sha256(blob) };
       await journal.reserve(item, keep, cloudCatalog, cloudDevice);
       await store.putObject(name, blob);
+      if (!previous) firstRevision = await store.archiveRevision?.(name);
       await verifyUpload(store, name, blob);
     }
     this.verified = item;
-    await journal.publish();
+    await journal.publish(firstRevision);
     const cleanupPendingBytes = await journal.reconcile(async () => {
       const latest = await readLatest(store);
       if (latest?.key !== item.name) throw Error('The backup index changed during retention. Check storage before retrying.');
