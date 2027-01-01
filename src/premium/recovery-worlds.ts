@@ -7,13 +7,12 @@ import path from 'node:path';
 import { cloudGroupRecords, type CloudGroupRecord as CatalogEntry } from '../cloud/group-records.js';
 import { tierState } from '../cloud/group-storage.js';
 import { parseManifest } from '../core/snapshots.js';
-import { LocalDiskObjectStore, type CloudObjectStore } from './storage.js';
+import { LocalDiskObjectStore, matchesSoloKey, type CloudObjectStore } from './storage.js';
 
 export interface BackupFile { path: string; data: Buffer; cacheKey?: string }
 interface Reference { key: string; size: number; hash: string; solo?: boolean }
 const hex = /^[a-f0-9]{64}$/;
 const groupPath = /^(cloud\/groups\/[A-Za-z0-9_-]+)\/(ownership\.sqlite|cloud-storage\.json)$/;
-const soloPath = /^users\/[A-Za-z0-9_.-]+\/worlds\/([a-f0-9]{32})\/([a-f0-9]{64})-[a-f0-9-]{36}\.shsync$/;
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 
 export const overCapacity = 'The server backup is too large. Any previous recovery point was kept. Check backup storage and make a separate synchronized copy before retrying.';
@@ -71,8 +70,8 @@ export class RecoveryWorlds {
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_snapshots'").get()) return;
       const rows = db.prepare('SELECT object_key, server_id, snapshot_id, size_bytes, sha256 FROM cloud_snapshots ORDER BY object_key');
       for (const row of rows.iterate()) {
-        const key = String(row.object_key), match = soloPath.exec(key);
-        if (!match || key.includes('..') || match[1] !== row.server_id || match[2] !== row.snapshot_id) {
+        const key = String(row.object_key);
+        if (!matchesSoloKey(key, row.server_id, row.snapshot_id)) {
           throw new Error('A world backup record does not match its storage key');
         }
         this.require(`objects/${key}`, { key, size: Number(row.size_bytes), hash: String(row.sha256), solo: true });

@@ -16,6 +16,14 @@ export interface CloudObjectStore {
   archiveRevision?(key: string): Promise<string | undefined>;
 }
 
+const soloPath = /^users\/[A-Za-z0-9_.-]+\/worlds\/([a-f0-9]{32})\/([a-f0-9]{64})-[a-f0-9-]{36}\.shsync$/;
+
+/** Object paths retain the name at upload even after a user renames their account. */
+export function matchesSoloKey(key: string, serverId: unknown, snapshotId: unknown): boolean {
+  const match = soloPath.exec(key);
+  return !!match && !key.includes('..') && match[1] === serverId && match[2] === snapshotId;
+}
+
 const SAFE_OBJECT_KEY = /^[A-Za-z0-9/_.-]{1,256}$/;
 
 function assertSafeKey(key: string): string {

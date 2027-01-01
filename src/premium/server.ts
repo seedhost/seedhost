@@ -14,7 +14,7 @@ import {
   validateModularSelection,
 } from './plans.js';
 import { currentPeriodYm, PremiumStore, type AiUsageRecord } from './store.js';
-import { LocalDiskObjectStore, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
+import { LocalDiskObjectStore, matchesSoloKey, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
 import type { CloudHome } from '../cloud/cloud-home.js';
 import {
   createStripeModularCheckout,
@@ -946,9 +946,21 @@ export class PremiumService {
         await this.objectStore.putFile(objectKey, file, sha256);
         let record;
         try {
+          // A slow upload can outlive a rename, sign-out or a group taking the
+          // last space. Check again immediately before the synchronous insert.
+          if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Sign in again before retrying.');
+          const current = this.store.getEntitlements(username);
+          if (!current.active || current.cloudSyncTier === 'none' || this.cloudUsedBytes(username) + sizeBytes > current.cloudSyncQuotaBytes) {
+            throw new HttpError(413, 'Cloud Sync storage quota changed. Check available space and try again.');
+          }
           record = this.store.insertCloudSnapshot({ username, serverId, serverName, game, snapshotId,
             objectKey, sizeBytes, sha256, encrypted, note });
         } catch (error) {
+          // INSERT commits before its receipt is read. Never roll back a committed
+          // or uncertain object merely because that read failed.
+          let retained = true;
+          try { retained = this.store.referencesObject(objectKey); } catch { /* keep it */ }
+          if (retained) throw new HttpError(503, 'Upload could not be confirmed. Check Cloud backups before retrying.');
           await this.objectStore.deleteObject(objectKey).catch(() => undefined);
           throw error;
         }
@@ -989,14 +1001,28 @@ export class PremiumService {
         sendJson(res, 404, { error: 'Cloud snapshot not found' });
         return;
       }
-      if (!this.store.hasOtherSnapshotCopy(deleted.objectKey, deleted.id)) {
-        await this.objectStore.deleteObject(deleted.objectKey);
+      if (!matchesSoloKey(deleted.objectKey, deleted.serverId, deleted.snapshotId)) {
+        throw new HttpError(409, 'The backup does not match its storage record. Contact support before deleting it.');
       }
-      this.store.deleteCloudSnapshot(username, deleted.id);
-      sendJson(res, 200, {
-        deleted: true,
-        usedBytes: this.store.getCloudSyncUsageBytes(username),
-      });
+      if (!this.store.referencesObject(deleted.objectKey, deleted.id)) {
+        // Observe the result even on a lost reply. A positive DELETE alone
+        // isn't proof of removal. Keep the row and its charge until confirmed.
+        try {
+          await this.objectStore.deleteObject(deleted.objectKey).catch(() => undefined);
+          const remaining = await this.objectStore.openStream(deleted.objectKey);
+          if (remaining) {
+            remaining.destroy();
+            throw new Error('Still present');
+          }
+        } catch {
+          throw new HttpError(503, 'Deletion could not be confirmed. Retry deleting this backup before relying on the available space.');
+        }
+      }
+      if (!this.store.finishCloudDeletion(deleted)) {
+        throw new HttpError(409, 'The backup list changed. Check Cloud backups before trying again.');
+      }
+      if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Sign in again to check Cloud backups.');
+      sendJson(res, 200, { deleted: true, usedBytes: this.cloudUsedBytes(username) });
       return;
     }
 

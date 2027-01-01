@@ -531,14 +531,15 @@ export class PremiumStore {
     return this.getCloudSnapshot(input.username, id)!;
   }
 
-  hasOtherSnapshotCopy(objectKey: string, id: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM cloud_snapshots WHERE object_key = ? AND id != ? LIMIT 1').get(objectKey, id));
+  referencesObject(objectKey: string, exceptId?: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM cloud_snapshots WHERE object_key = ? AND id IS NOT ? LIMIT 1')
+      .get(objectKey, exceptId ?? null));
   }
 
-  deleteCloudSnapshot(username: string, id: string): CloudSnapshotRecord | null {
-    const existing = this.getCloudSnapshot(username, id);
-    if (!existing) return null;
-    this.db.prepare('DELETE FROM cloud_snapshots WHERE username = ? AND id = ?').run(username.toLowerCase(), id);
-    return existing;
+  /** Finish exactly the deletion authorized before contacting storage. A rename
+   * can move that same row (and the session) while the provider is replying. */
+  finishCloudDeletion(record: CloudSnapshotRecord): boolean {
+    return this.db.prepare('DELETE FROM cloud_snapshots WHERE id = ? AND object_key = ? AND sha256 = ?')
+      .run(record.id, record.objectKey, record.sha256).changes === 1;
   }
 }
