@@ -13,12 +13,11 @@ export const PACKAGE_IGNORE = [
   /^\/src(?:\/|$)/,
   /^\/tools(?:\/|$)/,
   /^\/dist\/(?:tests|tools)(?:\/|$)/,
-  /^\/AGENTS\.md$/,
+  // Packaging reads the filesystem, not git. Keep private work notes out of both desktop builds.
+  /^\/(?!README\.md$|CHANGELOG\.md$|SECURITY\.md$|LICENSE\.md$|NOTICE\.md$)[^/]+\.md$/i,
   // Developer material: the app never reads these at runtime (in-app help links to GitHub).
   /^\/docs(?:\/|$)/,
   /^\/tsconfig\.json$/,
-  /^\/CONTRIBUTING\.md$/,
-  /^\/CODE_OF_CONDUCT\.md$/,
   // Source maps of the compiled app.
   /^\/dist\/.*\.map$/,
 ];

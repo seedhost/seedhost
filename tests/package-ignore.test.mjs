@@ -39,3 +39,14 @@ test('nothing the app loads at runtime lives under docs/', async () => {
     assert.doesNotMatch(codeOnly.replace(/https:\/\/github\.com\/[^'"\s)]+/g, ''), /['"(]\.{0,2}\/?docs\//, file);
   }
 });
+
+test('Local work notes stay out of both desktop packages, and all referenced scripts ship', async () => {
+  for (const name of ['SEEDHOST_LOCAL_NOTES.md', 'release-checks.md', 'private handoff.md']) assert.ok(ignored('/' + name), name);
+  const index = await readFile('apps/desktop/index.html', 'utf8');
+  const scripts = [...index.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(m => 'apps/desktop/' + m[1]);
+  assert.ok(scripts.includes('apps/desktop/premium.js'));
+  for (const script of scripts) {
+    assert.equal(ignored('/' + script), false, script);
+    assert.ok((await readFile(script, 'utf8')).length > 0, script);
+  }
+});
