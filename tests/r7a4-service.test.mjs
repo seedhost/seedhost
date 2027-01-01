@@ -273,6 +273,11 @@ for (const phase of ['queue save', 'queue held']) {
     // A restart with local files saved but an upload not yet queued.
     const stateFile = path.join(head.root, 'cloud-storage.json');
     await fs.rename(stateFile, path.join(f.root, 'preserved-before-start'));
+    // The first queue checkpoint precedes the mirror and all remote PUTs.
+    // A surviving mirror instead signals a lost inventory (separate case below).
+    await fs.rename(path.join(head.root, 'cloud-manifests'), path.join(f.root, 'preserved-mirrors'));
+    await fs.rename(path.join(f.root, 'provider', 'groups'), path.join(f.root, 'preserved-provider'));
+    assert.deepEqual(await fs.readFile(path.join(head.root, 'store', 'objects', f.a.files[0].hash)), marker('A'));
     const original = fs.rename;
     let hit = false, during, unpause;
     const blocked = new Promise(resolve => { unpause = resolve; });
@@ -320,9 +325,35 @@ for (const phase of ['queue save', 'queue held']) {
     await opened.stop();
     const recovered = await f.start();
     await recovered.cloud.flushUploads(5000);
+    assert.deepEqual(await f.store.getObject(`groups/${f.fingerprint}/objects/${f.a.files[0].hash}`), marker('A'));
     const copy = await f.fetchCopy(recovered);
     assert.deepEqual(copy.manifest, f.a);
     assert.ok(copy.bytes.equals(marker('A')));
     assert.equal(during, null, 'a page refresh may happen before the startup checkpoint finishes');
   });
 }
+
+test('Cloud holds a missing inventory with prior uploads until the matching record returns', {timeout: 30000}, async t => {
+  const f = await serviceFixture(t);
+  const head = await f.first.inspect();
+  assert.ok(await f.first.cloud.evictAll() > 0);
+  await f.first.stop();
+  const state = path.join(head.root, 'cloud-storage.json');
+  const saved = path.join(f.root, 'detached');
+  await fs.rename(state, saved);
+  const opened = await f.start();
+  assert.equal((await opened.inspect()).serving, false);
+  assert.equal(opened.cloud.resolve(head.label), null);
+  assert.equal(opened.cloud.endpointOf(f.fingerprint), null);
+  const [owner] = await opened.cloud.ownerGroups(head.owner);
+  assert.notEqual(owner.state, 'serving');
+  assert.match(owner.problem ?? '', /could not start|couldn.t start|not ready/i);
+  assert.equal(await exists(state), false);
+  assert.deepEqual(await f.store.getObject(`groups/${f.fingerprint}/objects/${f.a.files[0].hash}`), marker('A'));
+  await opened.stop();
+  await fs.rename(saved, state);
+  const recovered = await f.start();
+  const copy = await f.fetchCopy(recovered);
+  assert.deepEqual(copy.manifest, f.a);
+  assert.ok(copy.bytes.equals(marker('A')));
+});

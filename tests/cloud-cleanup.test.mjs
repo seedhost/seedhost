@@ -259,3 +259,25 @@ test('S04: a verified PUT whose response was lost is never invisible to accounti
   await Promise.all([two.tier.purge(),two.tier.purge()]);
   assert.equal(await stored(sand.store,'groups/fixture/objects/'+b.files[0].hash),null);
 });
+
+for(const bad of [{label:''},{releasedAt:'1'},{objectsCleared:'yes'}]) {
+  test(`S04: a damaged service record cannot silently drop or purge a group (${Object.keys(bad)[0]})`,async t=>{
+    const f=await releasedHome(t);
+    await f.write([{...f.record,...bad}]);
+    const before=await fs.readFile(f.data);
+    await assert.rejects(f.start(),/damaged|invalid|group/i);
+    assert.deepEqual(await fs.readFile(f.data),before);
+    assert.equal((await stored(f.store,f.key)).toString(),'map A');
+    await fs.stat(path.join(f.dir,'identity.json'));
+  });
+}
+
+test('S04: missing storage records cannot be silently replaced while a manifest mirror survives', async t => {
+  const sand = await sandbox(t), one = await tierFor(t, sand);
+  const a = await one.park('map A');
+  await one.tier.close();
+  await fs.rename(path.join(one.dir, 'cloud-storage.json'), path.join(sand.home, 'original'));
+  await assert.rejects(tierFor(t, sand), /storage record.*missing/i);
+  await assert.rejects(fs.stat(path.join(one.dir, 'cloud-storage.json')), {code: 'ENOENT'});
+  assert.equal((await stored(sand.store, a.key)).toString(), 'map A');
+});

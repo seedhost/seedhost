@@ -4,7 +4,7 @@
 // R2 keeps the current revision plus as many older revisions as fit; the current one is never dropped.
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { durableWriteFile } from '../core/atomic-fs.js';
@@ -86,7 +86,12 @@ export class GroupStorage implements RelayStorageTier {
     this.storeDir = storeDir;
     await mkdir(this.manifestsDir, { recursive: true });
     try { this.state = tierState(await readFile(this.stateFile, 'utf8'), this.options.prefix); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if ((await readdir(this.manifestsDir)).some(name => name.endsWith('.json'))) {
+        throw new Error('The group storage record is missing. Check the storage location before retrying.');
+      }
+    }
     if (this.state.purging) throw new Error('This group has left SeedHost Cloud. Finish clearing its old copy before using it again.');
     this.cleanupDue = Object.keys(this.state.removals).length > 0;
     if (this.state.pending.length) this.resuming = true;

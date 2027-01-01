@@ -297,7 +297,7 @@ export class DataBackups {
     // Do not let a detached volume look like a deliberate empty group list.
     const cloudCatalog = result.hasGroups;
     const cloudDevice = files.some(f => f.path === 'cloud/device/identity.json');
-    if (previous?.cloudCatalog && !files.some(f => f.path === 'cloud/cloud-groups.json') || previous?.cloudDevice && !cloudDevice) {
+    if (previous?.cloudCatalog && !result.validCatalog || previous?.cloudDevice && !cloudDevice) {
       throw new Error('A cloud group catalog or device identity is missing. Check the data folder before retrying.');
     }
     const unchanged = previous?.contentSha256 === contentSha256 && await this.stillRestorable(previous);

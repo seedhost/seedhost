@@ -14,10 +14,11 @@ import { finishHomeMove, readPendingHome, receiveGroupHome, relayKeepOnlineReque
 import type { PeerIdentity } from '../core/peer-transport.js';
 import { joinRelayInvite, relayLeaveGroup } from '../core/relay-client.js';
 import { validAddressLabel } from './address-router.js';
+import { cloudGroupRecords, type CloudGroupRecord } from './group-records.js';
 import { GroupStorage } from './group-storage.js';
 import type { CloudObjectStore } from '../premium/storage.js';
 
-export interface CloudGroupRecord { group: string; label: string; owner: string; root: string; since: number; releasedAt?: number; objectsCleared?: true }
+export type { CloudGroupRecord } from './group-records.js';
 export interface CloudGroupView {
   group: string; label: string; owner: string; since: number; custody: string; storedBytes: number; serving: boolean; root: string;
   /** Durable storage (R2): bytes held, revisions kept, a copy still on its way, and any plan problem for the owner. */
@@ -170,8 +171,7 @@ export class CloudHome {
     await mkdir(this.groupsDir, { recursive: true });
     try {
       const saved = JSON.parse(await readFile(this.recordsFile, 'utf8'));
-      if (saved?.version !== 1 || !Array.isArray(saved.groups)) throw new Error('Damaged cloud group list');
-      this.records = saved.groups.filter((g: CloudGroupRecord) => /^[a-f0-9]{64}$/.test(g?.group) && validAddressLabel(g?.label) && typeof g.root === 'string');
+      this.records = cloudGroupRecords(saved);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       this.records = [];

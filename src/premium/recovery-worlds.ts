@@ -3,13 +3,13 @@
 import { createHash, X509Certificate } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import { cloudGroupRecords, type CloudGroupRecord as CatalogEntry } from '../cloud/group-records.js';
 import { tierState } from '../cloud/group-storage.js';
 import { parseManifest } from '../core/snapshots.js';
 import { LocalDiskObjectStore, type CloudObjectStore } from './storage.js';
 
 export interface BackupFile { path: string; data: Buffer; cacheKey?: string }
 interface Reference { key: string; size: number; hash: string; solo?: boolean }
-interface CatalogEntry { group: string; root: string; releasedAt?: number }
 const hex = /^[a-f0-9]{64}$/;
 const groupPath = /^(cloud\/groups\/[A-Za-z0-9_-]+)\/(ownership\.sqlite|cloud-storage\.json)$/;
 const soloPath = /^users\/[A-Za-z0-9_.-]+\/worlds\/([a-f0-9]{32})\/([a-f0-9]{64})-[a-f0-9-]{36}\.shsync$/;
@@ -43,6 +43,7 @@ export async function cacheIntact(store: CloudObjectStore, file: BackupFile): Pr
 }
 
 export class RecoveryWorlds {
+  private validCatalog = false;
   private readonly heads = new Map<string, string>();
   private readonly required = new Map<string, Reference>();
   readonly cached = new Set<string>();
@@ -86,12 +87,13 @@ export class RecoveryWorlds {
     try { parsed = JSON.parse(data.toString('utf8')); }
     catch { if (!groups.size) return records; }
     if (parsed?.version === undefined && !this.heads.size && !parsed?.groups?.some?.((g: CatalogEntry) => g?.group)) return records;
-    if (parsed?.version !== 1 || !Array.isArray(parsed.groups)) throw new Error('Damaged cloud world catalog');
-    for (const record of parsed.groups as CatalogEntry[]) {
+    const entries = cloudGroupRecords(parsed);
+    this.validCatalog = true;
+    for (const record of entries) {
       // Never follow an absolute path copied from another machine.
       const name = path.posix.basename(String(record?.root).replaceAll('\\', '/'));
       const dir = `cloud/groups/${name}`;
-      if (!/^[A-Za-z0-9_-]+$/.test(name) || !hex.test(record?.group) || records.has(dir)
+      if (!/^[A-Za-z0-9_-]+$/.test(name) || records.has(dir)
           || !record.releasedAt && !this.heads.has(dir)) {
         throw new Error('A cloud world is missing its group folder or ownership record');
       }
@@ -113,14 +115,22 @@ export class RecoveryWorlds {
   async include(root: string, files: BackupFile[], store: CloudObjectStore, remaining: number, verifyOnly = false) {
     const captured = new Map(files.map(f => [f.path, f.data]));
     const groups = new Set(this.heads.keys());
-    for (const rel of captured.keys()) if (groupPath.test(rel)) groups.add(path.posix.dirname(rel));
+    for (const rel of captured.keys()) {
+      if (groupPath.test(rel)) groups.add(path.posix.dirname(rel));
+      const mirror = /^(cloud\/groups\/[A-Za-z0-9_-]+)\/cloud-manifests\/[^/]+\.json$/.exec(rel);
+      if (mirror && !captured.has(`${mirror[1]}/cloud-storage.json`)) {
+        throw new Error('Missing cloud storage record for a retained world');
+      }
+    }
     const records = this.catalog(captured, groups);
     for (const dir of groups) {
       const record = records.get(dir);
+      if (!record && captured.has(`${dir}/identity.json`)) throw new Error('A cloud group is missing from the catalog');
       if (record?.releasedAt) continue; // Returned to the owner. Never resurrect a retired group.
       const prefix = `groups/${record?.group ?? path.posix.basename(dir)}/`;
       const state = captured.get(`${dir}/cloud-storage.json`);
       const tier = state && tierState(state.toString('utf8'), prefix);
+      if (tier?.purging && record) throw new Error('An active group has an incomplete purge');
       const ids = new Set([...(tier?.revisions.map(r => r.id) ?? []), ...(tier?.pending ?? [])]);
       if (this.heads.has(dir)) ids.add(this.heads.get(dir)!);
       for (const id of ids) {
@@ -162,6 +172,6 @@ export class RecoveryWorlds {
         files.push({ path: rel, data, ...(!ref.solo && { cacheKey: ref.key }) });
       }
     }
-    return { checked: this.required.size, missing, hasGroups: records.size > 0 };
+    return { checked: this.required.size, missing, hasGroups: records.size > 0, validCatalog: this.validCatalog };
   }
 }
