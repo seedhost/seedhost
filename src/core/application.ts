@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, writeFile, readdir, lstat, realpath, open, re
 import { constants, createReadStream, existsSync } from 'node:fs';
 import path from 'node:path';
 import { ModWrites } from './mod-writes.js';
+import { CloudTransferCancelled } from './cloud-transfer.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
@@ -669,6 +670,7 @@ export class SeedHostApplication {
     const send = this.options.onCleanStop;
     if (!send) return;
     void this.trackUpload(server, send).catch(error => {
+      if (error instanceof CloudTransferCancelled) return;
       this.log('Cloud Sync failed: ' + String(error).slice(0, 180), server.id);
       this.emitEvent({ type: 'backup-failed', serverId: server.id, message: 'Could not confirm the cloud backup. Your local copy is saved. Check Cloud backups before retrying.' });
     });

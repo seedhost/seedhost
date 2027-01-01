@@ -31,6 +31,12 @@ export interface CloudProgressEvent extends CloudProgress {
   direction: 'upload' | 'restore' | 'automatic';
   transferId: string;
   finished: boolean;
+  cancelled?: true;
+}
+
+/** Only the explicit cancel control creates this outcome. Lost connections and account changes are failures. */
+export class CloudTransferCancelled extends Error {
+  constructor() { super('Cloud Sync cancelled. Your existing backups are unchanged.'); }
 }
 
 /** The desktop owns one transfer slot. Handles are scoped to that particular run, not the selected world. */
@@ -74,7 +80,8 @@ export class CloudTransfers {
       finish: () => {
         if (this.current !== slot) return;
         this.current = undefined;
-        this.publish({ ...slot.event, finished: true, cancellable: false });
+        this.publish({ ...slot.event, finished: true, cancellable: false,
+          ...(controller.signal.reason instanceof CloudTransferCancelled ? { cancelled: true } : {}) });
       },
     };
   }
@@ -82,7 +89,7 @@ export class CloudTransfers {
   cancel(id: string): { cancelled: boolean } {
     const slot = this.current;
     if (!slot || slot.event.transferId !== id || !slot.event.cancellable || slot.controller.signal.aborted) return { cancelled: false };
-    slot.controller.abort(new Error('Cloud Sync cancelled. Your existing backups are unchanged.'));
+    slot.controller.abort(new CloudTransferCancelled());
     return { cancelled: true };
   }
 

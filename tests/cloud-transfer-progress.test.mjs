@@ -114,3 +114,18 @@ test('Pre-cancelled upload never creates a key or touches the provider', async t
   assert.equal(key.mock.callCount(), 0);
   assert.deepEqual((await f.client.listCloudSnapshots()).snapshots, []);
 });
+
+for (const field of ['note', 'serverName']) test(`The passphrase never leaves the PC as unencrypted ${field} metadata`, async t => {
+  const f = await setup(t);
+  const send = t.mock.method(f.client, 'uploadCloudSnapshot');
+  const key = t.mock.method(f.client, 'getOrCreateSyncKey');
+  const passphrase = randomUUID();
+  await assert.rejects(f.upload(undefined, { passphrase: ` ${passphrase} `, [field]: `label ${passphrase}` }), error => {
+    assert.match(error.message, /passphrase.*(?:name|label)/i);
+    assert.ok(!error.message.includes(passphrase));
+    return true;
+  });
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(key.mock.callCount(), 0);
+  assert.deepEqual((await f.client.listCloudSnapshots()).snapshots, []);
+});

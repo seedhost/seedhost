@@ -162,6 +162,10 @@ export async function uploadServerSnapshotToCloud(options: {
   const generation = options.client.accountGeneration;
   const { transfer } = options;
   reportTransfer(transfer, 'preparing');
+  const phrase = options.passphrase?.trim();
+  if (phrase && (options.note?.includes(phrase) || options.serverName.includes(phrase))) {
+    throw new Error('Keep the passphrase out of the backup label and server name. These are not encrypted.');
+  }
   const checkAccount = () => {
     transfer?.signal?.throwIfAborted();
     if (generation !== options.client.accountGeneration) throw new Error('Cloud account changed. Try again.');
