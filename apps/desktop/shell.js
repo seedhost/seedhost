@@ -14,7 +14,12 @@
     const name = ($('profile-name')?.textContent || '').replace(/^@/, '').trim();
     if (avatar) {
       if (name) avatar.textContent = name.slice(0, 1).toUpperCase();
-      else if (!avatar.querySelector('svg')) avatar.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-1a7 5 0 0 1 14 0v1"/><circle cx="12" cy="7.5" r="4"/></svg>';
+      else if (!avatar.querySelector('svg')) {
+        const portrait = window.seedDom.svg('svg', { class: 'icon', viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+        portrait.append(window.seedDom.svg('path', { d: 'M5 20v-1a7 5 0 0 1 14 0v1' }),
+          window.seedDom.svg('circle', { cx: 12, cy: 7.5, r: 4 }));
+        avatar.replaceChildren(portrait);
+      }
       avatar.classList.toggle('is-signed-in', Boolean(name));
     }
     $('profile-open')?.classList.toggle('is-signed-in', Boolean(name));
@@ -28,7 +33,7 @@
   const title = document.querySelector('.server-identity .server-title');
   if (title && !title.querySelector('.server-avatar') && !document.getElementById('server-photo-trigger')) {
     const tile = document.createElement('span'); tile.className = 'server-avatar'; tile.setAttribute('aria-hidden', 'true');
-    tile.innerHTML = '<svg class="icon"><use href="#i-cube"/></svg>';
+    tile.append(window.seedDom.icon('i-cube'));
     title.prepend(tile);
   }
 })();

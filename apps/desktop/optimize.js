@@ -61,59 +61,7 @@
     const section = el('section', 'card dashboard-card optimize-card');
     section.id = 'optimize-card';
     section.setAttribute('aria-labelledby', 'optimize-title');
-    section.innerHTML = [
-      '<div class="compact-heading optimize-head">',
-      '  <div><h2 id="optimize-title" data-hint="Detects this PC’s CPU, memory and disk, previews every change, backs up first, test-starts, and can be undone.">Optimize server</h2>',
-      '  <p id="optimize-summary" class="field-help" role="status">Tune this world for your PC.</p></div>',
-      '  <div class="optimize-head-actions">',
-      '    <span id="optimize-done-badge" class="badge is-running optimize-done-badge" hidden>Optimized</span>',
-      '    <button id="optimize-undo-btn" type="button" class="button button-small button-quiet" hidden>Undo optimization</button>',
-      '    <button id="optimize-preview-btn" type="button" class="button button-small">Optimize server</button>',
-      '  </div>',
-      '</div>',
-      '<div id="optimize-undo-confirm" class="inline-confirm optimize-undo-confirm" role="group" aria-label="Confirm undo optimization" hidden>',
-      '  <span class="optimize-undo-question">Undo optimization and restore previous files and flags?</span>',
-      '  <div class="optimize-undo-actions">',
-      '    <button id="optimize-undo-yes" type="button" class="button button-small button-danger">Undo</button>',
-      '    <button id="optimize-undo-no" type="button" class="button button-small button-quiet">Keep</button>',
-      '  </div>',
-      '</div>',
-      '<div id="optimize-progress" class="optimize-progress" role="status" aria-live="polite" hidden>',
-      '  <span class="loading-spinner" aria-hidden="true"></span>',
-      '  <span id="optimize-progress-text">Optimizing server…</span>',
-      '</div>',
-      '<div id="optimize-preview" class="optimize-preview" hidden>',
-      '  <p id="optimize-hardware" class="optimize-hardware"></p>',
-      '  <div id="optimize-fabric-offer" class="optimize-fabric-offer" hidden>',
-      '    <label class="inline-check" data-hint="Keeps your world; players still join with normal Minecraft. Unlocks server-side performance mods.">',
-      '      <input id="optimize-switch-fabric" type="checkbox">',
-      '      <span>Switch to Fabric for performance mods</span>',
-      '    </label>',
-      '    <p id="optimize-fabric-mods" class="field-help"></p>',
-      '  </div>',
-      '  <label id="optimize-redstone-offer" class="inline-check" hidden><input type="checkbox" id="optimize-redstone"><span>Faster redstone (may change dust update order)</span></label>',
-      '  <p id="optimize-empty" class="field-help optimize-empty" hidden>Already optimized for this PC.</p>',
-      '  <ul id="optimize-changes-list" class="optimize-changes-list" aria-label="Planned optimizations"></ul>',
-      '  <p id="optimize-present" class="field-help optimize-present" hidden></p>',
-      '  <details id="optimize-skipped" class="optimize-skipped" hidden>',
-      '    <summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span id="optimize-skipped-title" class="summary-title">Left out</span></summary>',
-      '    <ul id="optimize-skipped-list" class="optimize-skipped-list"></ul>',
-      '  </details>',
-      '  <p class="field-help optimize-backup-note" data-hint="Creates a pinned backup, measures before and after, test-starts, and rolls back automatically if anything fails.">Saves a pinned backup before changing.</p>',
-      '  <div class="page-actions optimize-preview-actions">',
-      '    <button id="optimize-apply-btn" type="button" class="button button-primary">Back up &amp; optimize</button>',
-      '    <button id="optimize-cancel-btn" type="button" class="button button-quiet">Cancel</button>',
-      '  </div>',
-      '</div>',
-      '<div id="optimize-result" class="optimize-result" role="status" aria-live="polite" hidden>',
-      '  <div class="optimize-result-head"><strong id="optimize-result-title"></strong><button id="optimize-result-close" type="button" class="text-button">Dismiss</button></div>',
-      '  <p id="optimize-result-gain" class="optimize-result-gain" hidden></p>',
-      '  <div id="optimize-result-metrics" class="optimize-result-metrics" hidden></div>',
-      '  <p id="optimize-result-note" class="field-help" hidden></p>',
-      '  <div id="optimize-result-pack" class="optimize-result-pack" hidden><span>Your client pack changed. Press K in game to toggle installed shaders.</span><button id="optimize-add-launcher" type="button" class="button button-small">Add to launcher…</button></div>',
-      '</div>',
-      '<p id="optimize-error" class="field-help optimize-error" role="alert" hidden></p>',
-    ].join('\n');
+    section.append(window.seedDom.fragment('template-optimize'));
     return section;
   }
 
@@ -408,7 +356,7 @@
       overviewBtn = el('button', 'button button-small button-primary optimize-overview-btn');
       overviewBtn.type = 'button';
       overviewBtn.id = 'overview-optimize';
-      overviewBtn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg><span>Optimize server</span>';
+      overviewBtn.append(window.seedDom.icon('i-sparkle'), el('span', '', 'Optimize server'));
       overviewBtn.dataset.hint = 'Tune memory, Java, settings and performance mods for this PC.';
       overviewBadge = el('span', 'badge is-running optimize-overview-badge', 'Optimized');
       overviewBadge.id = 'overview-optimized-badge';

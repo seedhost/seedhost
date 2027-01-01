@@ -96,7 +96,7 @@
   function makeMenu(label,buildItems){
     const menu=element('details','card-menu');
     const summary=element('summary','');summary.setAttribute('aria-label',label);summary.title=label;
-    summary.innerHTML='<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>';
+    summary.append(window.seedDom.icon('i-more'));
     const list=element('div','card-menu-list');
     list.append(...buildItems(menu));
     menu.append(summary,list);
@@ -145,7 +145,7 @@
         const head=element('div','group-card-head');
         const title=!closed&&g.pending&&g.localAuthority?'Your group — no world yet':g.name;
         const tile=element('span','group-tile');tile.setAttribute('aria-hidden','true');
-        tile.innerHTML='<svg class="icon"><use href="#i-users"/></svg>';
+        tile.replaceChildren(window.seedDom.icon('i-users'));
         head.append(tile,element('p','group-name',title),element('span','group-pill',closed?'Closed':g.localAuthority?'Your group':'Joined'));
         li.append(head);
         const unreachable=!closed&&Boolean(check)&&!check.reachable;

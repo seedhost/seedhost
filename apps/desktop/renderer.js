@@ -3598,7 +3598,7 @@
           const value = element('code', 'mono', k.address);
           const copy = element('button', 'icon-button icon-button-small copy-button'); copy.type = 'button'; copy.id = 'keep-online-address-copy';
           copy.setAttribute('aria-label', 'Copy the group’s address'); copy.title = 'Copy the group’s address'; copy.dataset.copyValue = k.address;
-          copy.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon copy-check" aria-hidden="true"><use href="#i-check"/></svg>';
+          copy.replaceChildren(window.seedDom.icon('i-copy'), window.seedDom.icon('i-check', 'icon copy-check'));
           address.replaceChildren(value, copy); address.dataset.shown = k.address;
         }
         address.classList.add('copy-field'); address.classList.remove('is-missing');

@@ -392,3 +392,18 @@ test('Premium connection failures offer retry, not another login, and keep the c
   assert.deepEqual(await page.evaluate(() => window.phase3Fixture.calls.filter(c => c.method === 'premiumCheckout').map(c => c.payload)),
     [{selection: {agent: 'none', cloudSync: 'sync_15gb'}}]);
 });
+
+test('Rust server telemetry is text, even when a display label includes angle brackets', async t => {
+  const rustSrv = { id: '7'.repeat(32), name: 'Harbor', game: 'rust', state: 'running', playerPort: 28015,
+    serverDir: '/fixture/rust', storeDir: '/fixture/store', snapshotId: 'a'.repeat(64),
+    ownership: { state: 'owned', owner: 'a'.repeat(64) }, profile: { executable: '/fixture/RustDedicated', args: [] },
+    mods: { server: [], client: [] }, rust: { runtimeInstalled: true, pluginCount: 0, rconConnected: true, config: { modFramework: 'vanilla' } } };
+  const rustInfo = { serverId: rustSrv.id, runtimeInstalled: true, oxide: null, rconConnected: true,
+    liveStatus: { playersOnline: 10, maxPlayers: 60, fps: '<em>unstable</em>', entities: 9000 },
+    livePlayers: [], plugins: [], config: { identity: 'seedhost', modFramework: 'vanilla', port: 28015, maxPlayers: 60 } };
+  const page = await openUi(t, { state: makeBaseState(rustSrv), rustInfo });
+  await page.evaluate(() => window.seedNav.select('operate'));
+  await page.waitForSelector('#rust-live-stats strong', { timeout: 5000 });
+  assert.match(await page.locator('#rust-live-stats').textContent(), /10\/60.*<em>unstable<\/em>/);
+  assert.equal(await page.locator('#rust-live-stats em').count(), 0);
+});

@@ -1170,7 +1170,7 @@
   // ---- DeepSeek V4.1 Flash Personal Agentic Server Engineer Drawer ----
 
   function appendInlineFormatted(parent, text) {
-    // Pure-DOM inline parser for **bold** and `code` (zero innerHTML).
+    // Format **bold** and `code` using only DOM nodes.
     const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
     let last = 0;
     let m;

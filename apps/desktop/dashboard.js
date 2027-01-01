@@ -33,7 +33,7 @@
   let state = null, blocked = true, currentPage = 'home', hooks = null, selectionGeneration = 0;
   const button = (text, cls = 'button button-small') => { const n = el('button', cls, text); n.type = 'button'; return n; };
   const homeTab = button('Home', 'nav-tab'); homeTab.id = 'home-tab'; homeTab.setAttribute('role', 'tab'); homeTab.setAttribute('aria-controls', 'home-panel');
-  const navIcon = el('span', 'nav-icon'); navIcon.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>';
+  const navIcon = el('span', 'nav-icon'); navIcon.append(window.seedDom.icon('i-server'));
   const navCopy = el('span', 'nav-copy'); navCopy.append(el('span', 'nav-text', 'Home'), el('span', 'nav-sub', 'Your server library')); homeTab.replaceChildren(navIcon, navCopy);
   document.querySelector('.nav-tabs').prepend(homeTab);
   const home = el('section', 'page'); home.id = 'home-panel'; home.setAttribute('role', 'tabpanel'); home.setAttribute('aria-labelledby', 'home-tab');
@@ -65,7 +65,7 @@
 
   function addPage(name, title, subtitle, icon) {
     const tab = button('', 'nav-tab'); tab.id = name + '-tab'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', name + '-panel');
-    const art = el('span', 'nav-icon'); art.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#${icon}"/></svg>`;
+    const art = el('span', 'nav-icon'); art.append(window.seedDom.icon(icon));
     const copy = el('span', 'nav-copy'); copy.append(el('span', 'nav-text', title), el('span', 'nav-sub', subtitle)); tab.append(art, copy); $('peers-tab').before(tab);
     const panel = el('section', 'page'); panel.id = name + '-panel'; panel.hidden = true; panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', tab.id);
     const body = el('div', 'page-inner'); const heading = el('header', 'page-header'); heading.append(el('h1', '', title)); body.append(heading); panel.append(body); $('settings-panel').before(panel); pages.splice(pages.length - 1, 0, name); return body;
@@ -108,7 +108,7 @@
       .finally(() => { headPending.delete(key); });
   }
   const playersBody = addPage('players', 'Players', 'Online, whitelist & moderation', 'i-friends');
-  playersBody.innerHTML += '<section id="players-online-card" class="card dashboard-card"><div class="compact-heading"><div class="players-heading-copy"><h2 id="players-count" data-hint="Players currently on this server. OP, Kick, and Ban update live.">Server offline</h2><span id="whitelist-state" class="whitelist-state" data-state="unknown" role="status"></span></div><div class="page-actions"><button id="whitelist-toggle" type="button" class="button button-small" data-hint="When on, only whitelisted players can join." disabled>Turn whitelist on</button></div></div><p id="players-help" class="field-help" hidden></p><div id="player-confirm" class="inline-confirm" role="alertdialog" aria-labelledby="player-confirm-title" aria-describedby="player-confirm-text" hidden><strong id="player-confirm-title" class="inline-confirm-title"></strong><p id="player-confirm-text" class="field-help"></p><div id="player-confirm-reason-row" class="inline-confirm-reason" hidden><label for="player-confirm-reason" class="sr-only">Reason (optional)</label><input id="player-confirm-reason" type="text" maxlength="120" autocomplete="off" placeholder="Optional reason…"></div><div class="inline-confirm-actions"><button id="player-confirm-yes" type="button" class="button button-danger"></button><button id="player-confirm-cancel" type="button" class="button button-small">Cancel</button></div></div><div id="operator-confirm" class="inline-confirm" role="alertdialog" aria-labelledby="operator-confirm-title" aria-describedby="operator-confirm-text" hidden><strong id="operator-confirm-title" class="inline-confirm-title"></strong><p id="operator-confirm-text" class="field-help"></p><div class="inline-confirm-actions"><button id="operator-confirm-yes" type="button" class="button button-danger"></button><button id="operator-confirm-cancel" type="button" class="button button-small">Cancel</button></div></div><ul id="players-list" class="player-rows" aria-label="Online players"></ul><p id="player-feedback" class="field-help" role="status"></p><p id="operator-feedback" class="field-help" role="status"></p></section><section id="players-previous-card" class="card dashboard-card"><div class="compact-heading"><h2 data-hint="Everyone who joined before or is on a server list. OP, Ban, and Whitelist work while stopped too.">Played before <span id="players-previous-count" class="mods-count">0</span></h2></div><ul id="players-previous-list" class="player-rows" aria-label="Players who played before"></ul><form id="player-form" class="player-add-bar" aria-label="Add player by username"><label for="player-name" class="sr-only">Minecraft username</label><input type="text" id="player-name" maxlength="16" autocomplete="off" spellcheck="false" required pattern="[A-Za-z0-9_]{1,16}" placeholder="Add player by username…" data-hint="Type a Minecraft username (1–16 letters, numbers, or underscores)."><div class="player-add-actions"><button id="player-submit" type="submit" class="button button-small" data-hint="Add this username to the whitelist">Whitelist</button><button id="player-add-op" type="button" class="button button-small" data-hint="Grant operator (OP) powers">OP</button><button id="player-add-ban" type="button" class="button button-small button-danger" data-hint="Ban this username from the server">Ban</button></div></form></section>';
+  playersBody.append(window.seedDom.fragment('template-players'));
   const locallyOwned = () => state?.server?.ownership?.owner === state?.deviceId && ['owned', 'hosting'].includes(state?.server?.ownership?.state);
   const canManagePlayers = () => !blocked && locallyOwned() && state?.server?.state === 'running';
   const canManageOfflineLists = () => !blocked && ((locallyOwned() && state?.server?.state === 'running') || stoppedShared());
@@ -440,8 +440,7 @@
   // Bedrock players (phones, consoles, Windows Bedrock Edition) need an address AND a port. The switch itself stays in
   // Settings → Server; this row shows what to share, or where to turn it on.
   const addressesBedrock = el('section', 'card dashboard-card addresses-bedrock'); addressesBedrock.id = 'addresses-bedrock';
-  addressesBedrock.innerHTML = '<div class="addresses-bedrock-head"><h2>Bedrock players</h2><button id="addresses-bedrock-open" type="button" class="button button-small">Bedrock setting</button></div>'
-    + '<p id="addresses-bedrock-status" class="field-help"></p><div id="addresses-bedrock-slot" class="addresses-bedrock-slot"></div>';
+  addressesBedrock.replaceChildren(window.seedDom.fragment('template-bedrock-address'));
   tunnelsBody.append(tunnelsScope, $('old-address'), $('public-card'), addressesBedrock, ...[$('group-address'), $('group-address-kept')].filter(Boolean), $('playit-panel'));
   let bedrockCopyNotice = null;
   function renderAddressesBedrock() {
@@ -502,7 +501,7 @@
   // What Hardcore sets and locks while it is on.
   const HARDCORE_LOCKS = { difficulty: { value: 'hard', reason: 'Hardcore worlds always use Hard difficulty' }, gamemode: { value: 'survival', reason: 'Hardcore worlds are always Survival' } };
   const PROPERTY_FIELDS = PROPERTY_GROUPS.flatMap(([, fields]) => fields);
-  settingsBody.insertAdjacentHTML('beforeend', '<section class="card dashboard-card properties-card"><h2>Server properties</h2><p id="properties-help" class="field-help"></p><form id="properties-form" class="properties-form"></form><p id="properties-feedback" class="field-help" role="status"></p></section>');
+  settingsBody.append(window.seedDom.fragment('template-server-properties'));
   const propertyInput = field => $('property-' + field);
   const propertiesDirty = new Set();
   // Bind the draft when editing starts. A poll can show the same world id but a restored revision.
@@ -870,7 +869,7 @@
     if (bedrockSwitch) seedBedrock.render(bedrockSwitch, state?.server ?? null, { editable: stoppedShared(), blocker: groupEditBlocker(), busy: blocked, group: Boolean(state?.server?.group) });
   }
   const memoryCard = el('section', 'card dashboard-card'); memoryCard.id = 'server-memory-card';
-  memoryCard.innerHTML = '<div class="memory-card-head"><h2 data-hint="Java heap (-Xmx). The range fits this world and this PC.">Memory allocation</h2><output id="settings-memory-value" class="ram-value-readout" for="settings-memory-slider">2 GB (2,048 MiB)</output></div><p id="settings-memory-help" class="field-help">Adjust Java heap (-Xmx). 4 GB suits vanilla and light mods; 6–8 GB suits larger modpacks.</p><label class="sr-only" for="settings-memory-slider">Server memory allocation</label><input id="settings-memory-slider" class="ram-slider" type="range" min="512" max="32768" step="512" value="2048" aria-describedby="settings-memory-help settings-memory-zone"><p id="settings-memory-zone" class="ram-zone" hidden></p><div id="settings-memory-presets" class="ram-presets" role="group" aria-label="Memory presets"><button type="button" class="button button-small ram-preset" data-ram="2048">2 GB</button><button type="button" class="button button-small ram-preset" data-ram="4096">4 GB</button><button type="button" class="button button-small ram-preset" data-ram="6144">6 GB</button><button type="button" class="button button-small ram-preset" data-ram="8192">8 GB</button><button type="button" class="button button-small ram-preset" data-ram="12288">12 GB</button></div><div class="memory-card-actions"><span id="settings-memory-feedback" class="field-help" role="status"></span><button id="settings-memory-save" type="button" class="button button-small button-primary" disabled>Save memory</button></div>';
+  memoryCard.replaceChildren(window.seedDom.fragment('template-memory-settings'));
   settingsBody.append(memoryCard);
   let memoryDirty = false;
   const formatRam = mib => mib % 1024 === 0 ? `${mib / 1024} GB` : `${(mib / 1024).toFixed(1)} GB`;
@@ -929,7 +928,7 @@
     if (ok) { memoryDirty = false; renderMemoryCard(); $('settings-memory-feedback').textContent = `Saved · ${formatRam(memoryMiB)} allocated.`; window.seedToast?.(`Memory set to ${formatRam(memoryMiB)}`, 'success'); }
     else $('settings-memory-feedback').textContent = 'Could not save memory. Check the error above.';
   });
-  settingsBody.insertAdjacentHTML('beforeend', '<section id="hosting-prefs-card" class="card dashboard-card"><h2 data-hint="Control unattended startup and automatic crash recovery for this world.">Automation &amp; crash recovery</h2><div class="prefs-stack"><label class="inline-check" data-hint="Solo worlds only; one server can run at a time."><input id="pref-autostart" type="checkbox" disabled> <span>Auto-start when SeedHost opens</span></label><label class="inline-check" data-hint="On by default; up to 3 retries in 10 minutes with backoff."><input id="pref-autorestart" type="checkbox" disabled> <span>Auto-restart if Minecraft crashes</span></label></div><p id="pref-crash-status" class="field-help" hidden></p><p id="hosting-prefs-feedback" class="field-help" role="status"></p></section><section id="server-upgrade-card" class="card dashboard-card"><h2 data-hint="Backs up first, updates mods, then checks the server starts.">Minecraft version</h2><p id="upgrade-current" class="field-help">Stop the server to switch versions.</p><form id="upgrade-form" class="dashboard-inline-form upgrade-form"><div><label for="upgrade-version">Version</label><select id="upgrade-version" required></select></div><div><label for="upgrade-loader">Server type</label><select id="upgrade-loader"><option value="">Keep current</option><option value="vanilla">Vanilla</option><option value="fabric">Fabric</option><option value="paper">Paper (plugins)</option><option value="purpur">Purpur (plugins)</option><option value="neoforge">NeoForge</option><option value="forge">Forge</option></select></div><button id="upgrade-check" type="submit" class="button">Review switch</button></form><div class="upgrade-list-tools"><label id="upgrade-test-versions-label" class="inline-check" data-hint="Snapshots and pre-releases. They can break worlds."><input id="upgrade-show-test" type="checkbox"> Show test versions</label><span id="upgrade-versions-status" class="field-help" role="status" hidden></span><button id="upgrade-versions-retry" type="button" class="button button-small" hidden>Try again</button></div><div id="upgrade-preview" class="upgrade-preview" hidden><p id="upgrade-preview-summary" class="field-help"></p><ul id="upgrade-plan" class="upgrade-plan" aria-label="What the switch does"></ul><div id="upgrade-downgrade" class="upgrade-warning" role="alert" hidden><p id="upgrade-downgrade-text"></p><label class="inline-check"><input id="upgrade-downgrade-ok" type="checkbox"> I understand</label></div><details id="upgrade-details" class="upgrade-details"><summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Details</span></summary><ul id="upgrade-mod-list" class="dashboard-list compact-list" aria-label="Mod check"></ul></details><label class="inline-check" data-hint="Each mod gets its build for the new version; mods without one are turned off."><input id="upgrade-update-mods" type="checkbox" checked> Update mods</label><div class="page-actions"><button id="upgrade-apply" type="button" class="button button-primary">Back up &amp; switch</button><button id="upgrade-clear" type="button" class="button">Cancel</button></div></div><div id="upgrade-result" class="upgrade-result" role="status" hidden><h3 id="upgrade-result-title"></h3><ul id="upgrade-result-list"></ul></div><p id="upgrade-feedback" class="field-help" role="status"></p></section>');
+  settingsBody.append(window.seedDom.fragment('template-hosting-preferences'));
   let upgradePreview = null, upgradeBusy = false;
   // Version lists, per world and server type, for this session: { versions, at } or { error, at }.
   const upgradeVersionCache = new Map(); let upgradeVersionsLoading = null;
@@ -1226,31 +1225,7 @@
   settingsBody.append(el('p', 'field-help', 'The setup guide can also change memory and Java.'));
 
   const filesBody = addPage('server-files', 'Files', 'Folder & storage location', 'i-folder');
-  filesBody.insertAdjacentHTML('beforeend',
-    '<section class="card dashboard-card files-storage-card">' +
-      '<div class="compact-heading">' +
-        '<div><h2 data-hint="Where this world’s files and backups live on this PC. Shared Java runtimes stay in SeedHost’s folder.">Server files &amp; storage</h2>' +
-        '<p class="field-help">Stop the server before moving files.</p></div>' +
-        '<span id="file-location-badge" class="badge">Default folder</span>' +
-      '</div>' +
-      '<dl class="location-summary">' +
-        '<div class="location-summary-row"><dt>Server files</dt><dd class="copy-field"><code id="file-current-path" class="mono location-path">—</code>' + '<button id="file-copy-current" type="button" class="icon-button icon-button-small copy-button" aria-label="Copy the server files folder" data-hint="Copy folder path"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon copy-check" aria-hidden="true"><use href="#i-check"/></svg></button>' + '</dd></div>' +
-        '<div class="location-summary-row"><dt>Backups</dt><dd class="copy-field"><code id="file-store-path" class="mono location-path">—</code>' + '<button id="file-copy-store" type="button" class="icon-button icon-button-small copy-button" aria-label="Copy the backups folder" data-hint="Copy backups path"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon copy-check" aria-hidden="true"><use href="#i-check"/></svg></button>' + '</dd></div>' +
-      '</dl>' +
-      '<div class="page-actions location-card-actions">' +
-        '<button id="file-open-folder" type="button" class="button">Open folder</button>' +
-        '<button id="file-change-location" type="button" class="button">Change location…</button>' +
-        '<button id="file-move-default" type="button" class="text-button" hidden>Move back to default</button>' +
-      '</div>' +
-      '<p id="file-move-hint" class="field-help" hidden></p>' +
-      '<div id="file-move-progress" class="move-progress well" hidden aria-live="polite">' +
-        '<div class="move-progress-head"><strong id="file-move-phase">Moving server files…</strong><span id="file-move-percent" class="mono">0%</span></div>' +
-        '<progress id="file-move-bar" class="move-progress-bar" max="100" value="0"></progress>' +
-        '<p id="file-move-detail" class="field-help"></p>' +
-      '</div>' +
-      '<p id="file-feedback" class="field-help" role="status" aria-live="polite"></p>' +
-      '<p id="file-move-feedback" class="field-help" role="status" aria-live="polite"></p>' +
-    '</section>');
+  filesBody.append(window.seedDom.fragment('template-server-files'));
   let filesToken = 0, filesBusy = false, moveWorking = false, moveStatusText = '', moveStatusTone = '';
   const fmtMoveBytes = bytes => window.seedLocationDialog ? window.seedLocationDialog.formatBytes(bytes) : `${Math.max(1, Math.ceil((bytes || 0) / 1024))} KB`;
   function setMoveFeedback(text, tone = '') {
@@ -1428,7 +1403,9 @@
   multiBody.querySelector('h1').textContent = 'Group';
   const multiScope = el('p', 'field-help multi-host-scope', 'This is this world’s group. Invite from the Friends page.'); multiScope.id = 'multi-host-scope'; multiScope.dataset.hint = 'Add friends on the Friends page, then invite them to host this world here.';
   multiBody.querySelector('.page-header').after(multiScope, $('relay-card'));
-  const groupDanger = el('section', 'card dashboard-card group-danger'); groupDanger.id = 'group-danger'; groupDanger.innerHTML = '<h2 data-hint="Owner only, with the world stopped. If the group is keeping the world, it comes back to this PC first. Older versions of SeedHost can’t confirm disbanding. Worlds, backups, and friendships stay; disbanding can’t be undone.">Disband hosting group</h2><p class="field-help">Ends this group for everyone. Worlds stay safe.</p><button id="disband-group" type="button" class="button button-danger">Disband group…</button><p id="disband-feedback" class="field-help" role="status"></p>'; multiBody.append(groupDanger);
+  const groupDanger = el('section', 'card dashboard-card group-danger'); groupDanger.id = 'group-danger';
+  groupDanger.replaceChildren(window.seedDom.fragment('template-group-disband'));
+  multiBody.append(groupDanger);
   let groupMembership = null;
   function updateGroupMembership(value) {
     if (groupMembership && value &&
@@ -1446,12 +1423,12 @@
   // Leaving deletes this PC's copy of the world, so it takes a deliberate second click in the app (no native popup).
   const leaveConfirm = el('div', 'inline-confirm'); leaveConfirm.id = 'leave-confirm'; leaveConfirm.hidden = true;
   leaveConfirm.setAttribute('role', 'alertdialog'); leaveConfirm.setAttribute('aria-labelledby', 'leave-confirm-title'); leaveConfirm.setAttribute('aria-describedby', 'leave-confirm-text');
-  leaveConfirm.innerHTML = '<strong id="leave-confirm-title" class="inline-confirm-title"></strong><p id="leave-confirm-text" class="field-help"></p><div class="inline-confirm-actions"><button id="leave-confirm-yes" type="button" class="button button-danger">Leave and delete from this PC</button><button id="leave-confirm-no" type="button" class="button button-small">Cancel</button></div>';
+  leaveConfirm.replaceChildren(window.seedDom.fragment('template-confirm-leave'));
   $('disband-feedback').before(leaveConfirm);
   // Disband ends the group for everyone, so it takes a deliberate second click in the app too (Cancel first).
   const disbandConfirm = el('div', 'inline-confirm'); disbandConfirm.id = 'disband-confirm'; disbandConfirm.hidden = true;
   disbandConfirm.setAttribute('role', 'alertdialog'); disbandConfirm.setAttribute('aria-labelledby', 'disband-confirm-title'); disbandConfirm.setAttribute('aria-describedby', 'disband-confirm-text');
-  disbandConfirm.innerHTML = '<strong id="disband-confirm-title" class="inline-confirm-title"></strong><p id="disband-confirm-text" class="field-help">Every member and every open invitation loses access to the group. Members’ copies and backups are deleted after your PC gets the latest world. Your world, its backups and your friendships stay. This can’t be undone.</p><div class="inline-confirm-actions"><button id="disband-confirm-no" type="button" class="button button-small">Cancel</button><button id="disband-confirm-yes" type="button" class="button button-danger">Disband group</button></div>';
+  disbandConfirm.replaceChildren(window.seedDom.fragment('template-confirm-disband'));
   $('disband-feedback').before(disbandConfirm);
   let pendingDisband = null;
   function clearDisbandConfirm() { pendingDisband = null; disbandConfirm.hidden = true; }
@@ -1550,17 +1527,8 @@
   });
 
   const schedulerBody = addPage('scheduler', 'Scheduler', 'Jobs while app is open', 'i-settings');
-  schedulerBody.innerHTML += '<section class="card dashboard-card"><p id="scheduler-help" class="field-help">Schedules run only while this app is open on this PC. Restart, stop and command schedules need the world running here.</p><ul id="schedule-list" class="dashboard-list" aria-label="Server schedules"></ul><h2 id="schedule-form-title">New schedule</h2><form id="schedule-form" class="dashboard-form"><div><label for="schedule-name">Name</label><input type="text" id="schedule-name" maxlength="80" required autocomplete="off"></div><div><label for="schedule-action">Action</label><select id="schedule-action"><option value="backup">Save backup</option><option value="restart">Restart server (with countdown)</option><option value="stop">Stop server</option><option value="command">Console command</option><option value="announce">Announcement</option><option value="welcome">Welcome players</option><option value="idle">Stop when empty</option></select></div><div id="schedule-warn-field" hidden><label for="schedule-warn">In-game warning before restart</label><select id="schedule-warn"><option value="600">10 minutes before</option><option value="300">5 minutes before</option><option value="60" selected>1 minute before</option><option value="30">30 seconds before</option><option value="0">No countdown</option></select></div><div id="schedule-command-field" hidden><label id="schedule-label" for="schedule-command">One console command</label><input type="text" id="schedule-command" maxlength="4096" autocomplete="off" spellcheck="false"></div><div><label for="schedule-cadence">Timing</label><select id="schedule-cadence"><option value="interval">Every N minutes</option><option value="daily">Daily at clock time</option></select></div><div id="schedule-interval-field"><label id="schedule-mins" for="schedule-interval">Interval (minutes)</label><input id="schedule-interval" type="number" min="1" step="1" value="60" required></div><div id="schedule-daily-field" hidden><label for="schedule-daily-time">Daily time (24h local)</label><input id="schedule-daily-time" type="time" value="04:00"></div><label id="restart-copy" hidden>Countdown message<input id="warn-copy" type="text" maxlength="160" placeholder="Restarting in {time}"></label><label id="restart-skip" class="inline-check" hidden><input id="schedule-skip" type="checkbox"> Skip if empty</label><label id="first-join" class="inline-check" hidden><input id="schedule-first" type="checkbox"> First welcome only on this PC</label><label class="inline-check"><input id="schedule-enabled" type="checkbox" checked> Enabled</label><div class="page-actions"><button id="schedule-save" type="submit" class="button button-primary">Save schedule</button><button id="schedule-cancel" type="button" class="button" hidden>Cancel edit</button></div></form><p id="schedule-feedback" class="field-help" role="status"></p></section>';
-  schedulerBody.querySelector('.page-header').insertAdjacentHTML('afterend', `<section class="card dashboard-card" id="auto-presets">
-    <div class="compact-heading"><h2>Quick setup</h2><span class="field-help">Edit before saving</span></div>
-    <div class="auto-presets">
-      <button class="button" type="button" data-preset="restart"><strong>Nightly restart</strong><small>04:00 · 5 min warning</small></button>
-      <button class="button" type="button" data-preset="idle"><strong>Stop when empty</strong><small>After 15 minutes</small></button>
-      <button class="button" type="button" data-preset="welcome"><strong>Welcome players</strong><small>On join · private</small></button>
-      <button class="button" type="button" data-preset="announce"><strong>Announcements</strong><small>Rotate tips every 30 min</small></button>
-    </div>
-    <label class="inline-check" id="login-world-row" data-hint="Opens SeedHost in the tray at Windows sign-in and starts this world. Only one world can start automatically."><input type="checkbox" id="login-world">Start this world at Windows sign-in</label>
-    <p class="field-help" id="login-world-status" role="status"></p></section>`);
+  schedulerBody.append(window.seedDom.fragment('template-scheduler'));
+  schedulerBody.querySelector('.page-header').after(window.seedDom.fragment('template-automation-presets'));
   $('login-world').addEventListener('change', async () => {
     const id=selectedId(),enabled=$('login-world').checked,settings=state?.settings;
     if (!id || blocked || state?.server?.group || !settings) return;
@@ -1731,9 +1699,13 @@
       group.append(detail);
     }
     if (hasSpark) {
-      const svg = typeof document.createElementNS === 'function' ? document.createElementNS('http://www.w3.org/2000/svg', 'svg') : el('svg');
-      svg.setAttribute('class', 'metric-spark'); svg.setAttribute('viewBox', '0 0 120 28'); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('aria-hidden', 'true'); svg.id = 'performance-' + id + '-spark';
-      svg.innerHTML = '<line class="metric-spark-baseline" x1="0" y1="24" x2="120" y2="24"></line><path class="metric-spark-area" d=""></path><polyline class="metric-spark-line" points=""></polyline>';
+      const svg = window.seedDom.svg('svg', { class: 'metric-spark', viewBox: '0 0 120 28', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+      svg.id = 'performance-' + id + '-spark';
+      svg.append(
+        window.seedDom.svg('line', { class: 'metric-spark-baseline', x1: 0, y1: 24, x2: 120, y2: 24 }),
+        window.seedDom.svg('path', { class: 'metric-spark-area', d: '' }),
+        window.seedDom.svg('polyline', { class: 'metric-spark-line', points: '' }),
+      );
       group.append(svg);
     }
     metrics.append(group);
@@ -1745,7 +1717,7 @@
   performancePidWrap.append(textNode('Process ID '), performancePid);
   performanceFooter.append(performanceNotice, performancePidWrap);
   const tickRow = el('div', 'tick-health-bar'); tickRow.id = 'tick-health-bar';
-  tickRow.innerHTML = '<div class="tick-health-copy"><span class="subtle-label">Tick health</span><div class="tick-health-values"><span id="tick-health-badge" class="badge">Offline</span><span id="tick-health-detail" class="field-help">Start the server to measure TPS and tick time.</span></div></div><button id="probe-tps" type="button" class="button button-small" disabled>Check TPS</button>';
+  tickRow.replaceChildren(window.seedDom.fragment('template-tick-health'));
   performance.append(perfHead, performanceHelp, metrics, tickRow, performanceFooter, overviewExtras);
   $('operate-panel').querySelector('.page-inner').prepend(performance);
   // At a glance: the five facts people actually look for (address now lives in the top-right header bubble).
@@ -1768,7 +1740,7 @@
     observer.observe($('operate-panel')); observer.observe($('operate-panel').querySelector('.page-inner'));
   }
   const crashCard = el('section', 'card dashboard-card crash-diagnosis-card'); crashCard.id = 'crash-diagnosis-card'; crashCard.hidden = true; crashCard.setAttribute('role', 'alert');
-  crashCard.innerHTML = '<div class="compact-heading"><div><span id="crash-category-badge" class="badge is-failed">Crash</span><h2 id="crash-headline">Server crashed unexpectedly</h2></div><div class="page-actions"><button id="crash-start-again" type="button" class="button button-small" hidden>Start again</button><button id="crash-open-reports" type="button" class="button button-small">Inspect crash reports</button><button id="crash-dismiss" type="button" class="text-button">Dismiss</button></div></div><p id="crash-suggestion" class="crash-suggestion"></p><p id="crash-meta" class="field-help"></p>';
+  crashCard.replaceChildren(window.seedDom.fragment('template-crash-report'));
   facts.before(crashCard);
   let dismissedCrashAt = null, liveCrashOverride = null, tickProbeBusy = false;
   function currentCrash() {
@@ -1850,7 +1822,7 @@
   const consoleInner = $('console-panel')?.querySelector('.page-inner');
   if (consoleInner) {
     const crashDetails = el('details', 'card dashboard-card crash-reports-card'); crashDetails.id = 'crash-reports-details';
-    crashDetails.innerHTML = '<summary class="crash-reports-summary"><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Crash reports</span><span class="summary-meta">What went wrong, in plain words</span></summary><div class="crash-reports-body"><div class="page-actions"><button id="crash-reports-refresh" type="button" class="button button-small">Refresh reports</button><span id="crash-reports-status" class="field-help" role="status"></span></div><ul id="crash-reports-list" class="dashboard-list compact-list" aria-label="Crash reports"></ul><div id="crash-report-detail" class="crash-report-detail" hidden><div class="compact-heading"><div><h3 id="crash-report-title"></h3><p id="crash-report-diagnosis" class="field-help"></p></div><button id="crash-report-copy" type="button" class="button button-small">Copy report</button></div><pre id="crash-report-text" class="crash-report-text"></pre></div></div>';
+    crashDetails.replaceChildren(window.seedDom.fragment('template-crash-files'));
     consoleInner.append(crashDetails);
   }
   let crashReportsLoadedFor = null;
@@ -2523,7 +2495,7 @@
   document.querySelector('.nav-tabs').append(...GLOBAL_PAGES.filter(name => name !== 'settings' && name !== 'premium').map(name => $(name + '-tab')));
   for (const [group, title, subtitle, icon] of [['sharing', 'Sharing', 'Group & how friends join', 'i-share'], ['world-settings', 'Settings', 'Server, automation & storage', 'i-sliders']]) {
     const tab = button('', 'nav-tab'); tab.id = group + '-tab'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', 'false'); tab.tabIndex = -1; tab.title = subtitle;
-    const art = el('span', 'nav-icon'); art.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#${icon}"/></svg>`;
+    const art = el('span', 'nav-icon'); art.append(window.seedDom.icon(icon));
     const copy = el('span', 'nav-copy'); copy.append(el('span', 'nav-text', title), el('span', 'nav-sub', subtitle)); tab.append(art, copy);
     const row = el('div', 'subtabs'); row.id = group + '-subtabs'; row.setAttribute('role', 'tablist'); row.setAttribute('aria-label', title + ' sections'); row.hidden = true;
     tabsRow.after(row); tab.setAttribute('aria-controls', TAB_GROUPS[group][0] + '-panel'); groupTabs[group] = tab;
@@ -2776,7 +2748,7 @@
       const art = el('span', 'server-card-art'); art.setAttribute('aria-hidden', 'true');
       if (entry.icon && prevImg && prevImg.getAttribute('src') === entry.icon) { art.classList.add('has-photo'); art.append(prevImg); }
       else if (typeof window.seedServerHeader?.paintIcon === 'function') window.seedServerHeader.paintIcon(art, entry.icon ?? null, '<svg class="icon"><use href="#i-cube"/></svg>');
-      else art.innerHTML = '<svg class="icon"><use href="#i-cube"/></svg>';
+      else art.replaceChildren(window.seedDom.icon('i-cube'));
       const hosting = hostingFor(entry);
       top.append(art, hostingIndicator(hosting));
       if (hosting.kind === 'elsewhere') row.classList.add('is-hosted-elsewhere');

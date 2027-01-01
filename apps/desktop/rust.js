@@ -377,9 +377,19 @@
     if (statsStrip) {
       if (info.rconConnected && info.liveStatus) {
         const st = info.liveStatus;
-        statsStrip.innerHTML = `<span>Players: <strong>${st.playersOnline ?? 0}/${st.maxPlayers ?? cfg.maxPlayers}</strong></span>`
-          + `<span>Server FPS: <strong>${st.fps ?? '—'}</strong></span>`
-          + `<span>Objects: <strong>${st.entities != null ? st.entities.toLocaleString() : '—'}</strong></span>`;
+        const metric = (label, value) => {
+          const item = document.createElement('span');
+          const data = document.createElement('strong');
+          item.textContent = label + ': ';
+          data.textContent = String(value);
+          item.append(data);
+          return item;
+        };
+        statsStrip.replaceChildren(
+          metric('Players', `${st.playersOnline ?? 0}/${st.maxPlayers ?? cfg.maxPlayers}`),
+          metric('Server FPS', st.fps ?? '—'),
+          metric('Objects', st.entities != null ? st.entities.toLocaleString() : '—'),
+        );
       } else {
         statsStrip.textContent = 'Start your Rust server to view live FPS, chat with players, and kick/ban or grant admin.';
       }

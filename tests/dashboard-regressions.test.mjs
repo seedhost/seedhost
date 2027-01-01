@@ -13,6 +13,9 @@ const assert = require('node:assert/strict');
 const { stripTypeScriptTypes } = require('node:module');
 const { createHash } = require('node:crypto');
 const repo = path.resolve(__dirname, '..');
+const domSource = fs.readFileSync(path.join(repo, 'apps/desktop/desktop-dom.js'), 'utf8');
+const html = fs.readFileSync(path.join(repo, 'apps/desktop/index.html'), 'utf8');
+const templates = new Map(Array.from(html.matchAll(/<template id="([^"]+)">([\s\S]*?)<\/template>/g), m => [m[1], m[2]]));
 const dashboardSource = fs.readFileSync(path.join(repo, 'apps/desktop/dashboard.js'), 'utf8');
 const rendererSource = fs.readFileSync(path.join(repo, 'apps/desktop/renderer.js'), 'utf8');
 const runActionSource = rendererSource.slice(rendererSource.indexOf('  async function runAction('), rendererSource.indexOf('  function invalid(', rendererSource.indexOf('  async function runAction(')));
@@ -26,7 +29,7 @@ function dom() {
   class Node {
     constructor(tag = 'div') {
       this.tagName = tag.toUpperCase(); this.dataset = {}; this.children = []; this.listeners = new Map(); this.attributes = new Map();
-      this._text = ''; this._html = ''; this.value = ''; this.disabled = false; this.hidden = false; this.checked = false; this.indeterminate = false;
+      this._text = ''; this.value = ''; this.disabled = false; this.hidden = false; this.checked = false; this.indeterminate = false;
       this.classList = { _set: new Set(), add(...c) { for (const x of c) this._set.add(x); }, remove(...c) { for (const x of c) this._set.delete(x); }, toggle(c, force) { if (force === undefined) { if (this._set.has(c)) { this._set.delete(c); return false; } this._set.add(c); return true; } if (force) this._set.add(c); else this._set.delete(c); return Boolean(force); }, contains(c) { return this._set.has(c); } };
     }
     set id(value) { this._id = value; ids.set(value, this); } get id() { return this._id || ''; }
@@ -45,13 +48,31 @@ function dom() {
     querySelectorAll(selector) { if (this.id === 'schedule-form' && selector === 'input,select,button') return [...ids].filter(([id]) => ['schedule-name','schedule-action','schedule-command','schedule-interval','schedule-enabled','schedule-save','schedule-cancel'].includes(id)).map(([, node]) => node); return []; }
     focus() {} reset() { if (this.id === 'schedule-form') { document.getElementById('schedule-name').value = ''; document.getElementById('schedule-action').value = 'backup'; document.getElementById('schedule-command').value = ''; document.getElementById('schedule-interval').value = '60'; document.getElementById('schedule-enabled').checked = true; } }
     closest(selector) { if (selector === '[data-path]' && this.dataset.path) return this; if (selector === 'button[data-job-action]' && this.dataset.jobAction) return this; if (selector === 'button[data-player]' && this.dataset.player) return this; if (selector === 'button[data-action="open"]' && this.dataset.action === 'open') return this; return null; }
-    set innerHTML(html) { this._html = html; for (const match of html.matchAll(/<([a-zA-Z][\w:-]*)\b([^>]*)>/g)) { const attrs = match[2], id = /\bid="([^"]*)"/.exec(attrs)?.[1]; if (!id) continue; const n = new Node(match[1]); n.id = id; n.hidden = /(?:^|\s)hidden(?:\s|$)/.test(attrs); n.checked = /(?:^|\s)checked(?:\s|$)/.test(attrs); n.value = /\bvalue="([^"]*)"/.exec(attrs)?.[1] || ''; if (id === 'schedule-action') n.value = 'backup'; if (id === 'player-action') n.value = 'whitelist-add'; this.append(n); }
-      // The only nesting relevant to these probes: file feedback is inside a hidden editor.
-      if (html.includes('id="file-edit"') && html.includes('id="file-feedback"')) ids.get('file-edit').append(ids.get('file-feedback'));
+    get content() {
+      const source = templates.get(this.id);
+      assert.ok(source, `Missing template ${this.id}`);
+      return { cloneNode(deep) {
+        assert.equal(deep, true);
+        const fragment = new Node('fragment');
+        for (const match of source.matchAll(/<([a-zA-Z][\w:-]*)\b([^>]*)>/g)) {
+          const attrs = match[2], id = /\bid="([^"]*)"/.exec(attrs)?.[1];
+          if (!id) continue;
+          const n = new Node(match[1]);
+          n.id = id;
+          n.hidden = /(?:^|\s)hidden(?:\s|$)/.test(attrs);
+          n.checked = /(?:^|\s)checked(?:\s|$)/.test(attrs);
+          n.value = /\bvalue="([^"]*)"/.exec(attrs)?.[1] || '';
+          if (id === 'schedule-action') n.value = 'backup';
+          if (id === 'player-action') n.value = 'whitelist-add';
+          fragment.append(n);
+        }
+        // The only nesting relevant to these probes: file feedback is inside a hidden editor.
+        if (source.includes('id="file-edit"') && source.includes('id="file-feedback"')) ids.get('file-edit').append(ids.get('file-feedback'));
+        return fragment;
+      } };
     }
-    get innerHTML() { return this._html; } insertAdjacentHTML(_where, html) { this.innerHTML = this._html + html; }
   }
-  const document = { root: new Node('main'), createElement: tag => new Node(tag), getElementById(id) { if (!ids.has(id)) { const n = new Node(id.endsWith('-form') ? 'form' : id.endsWith('-tab') ? 'button' : 'div'); n.id = id; } return ids.get(id); }, querySelector(selector) { if (!selectors.has(selector)) selectors.set(selector, selector === 'main' ? this.root : new Node()); return selectors.get(selector); } };
+  const document = { root: new Node('main'), createElement: tag => new Node(tag), createElementNS: (_, tag) => new Node(tag), getElementById(id) { if (!ids.has(id)) { const n = new Node(id.endsWith('-form') ? 'form' : id.endsWith('-tab') ? 'button' : 'div'); n.id = id; } return ids.get(id); }, querySelector(selector) { if (!selectors.has(selector)) selectors.set(selector, selector === 'main' ? this.root : new Node()); return selectors.get(selector); } };
   return { document, ids, Node };
 }
 function state(id = A, running = false, logs = []) {
@@ -76,7 +97,9 @@ async function harness(options = {}) {
     if (method === 'listServerFiles') return { serverId: payload.id, path: payload.path, entries: [] };
     return null;
   } };
-  vm.createContext(ctx); vm.runInContext(dashboardSource, ctx, { filename: 'apps/desktop/dashboard.js' });
+  vm.createContext(ctx);
+  vm.runInContext(domSource, ctx, { filename: 'apps/desktop/desktop-dom.js' });
+  vm.runInContext(dashboardSource, ctx, { filename: 'apps/desktop/dashboard.js' });
   ctx.render = () => { const blocked = !ctx.bridgeReady || ctx.isBusy(); ctx.window.seedDashboard.renderServers(ctx.state, blocked); ctx.window.seedDashboard.update(ctx.state, blocked); };
   ctx.refresh = async () => { ctx.render(); return true; };
   vm.runInContext(runActionSource + '\nthis.actualRunAction = runAction;', ctx, { filename: 'apps/desktop/renderer.js:runAction' });
