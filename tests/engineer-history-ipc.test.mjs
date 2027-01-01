@@ -46,7 +46,7 @@ test('Desktop dispatch waits for Clear, scopes progress and forwards expected-wo
   assert.deepEqual(events, [requestId]);
 });
 
-test('A real disposable library, loopback Premium and the offline provider fixture preserve one audited backup after restart', async t => {
+async function paidLibrary(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'engineer-pc-'));
   const profile = path.join(root, 'profile'), source = path.join(root, 'world');
   const vault = { encrypt: s => Buffer.from(s).reverse(), decrypt: blob => Buffer.from(blob).reverse().toString() };
@@ -66,6 +66,13 @@ test('A real disposable library, loopback Premium and the offline provider fixtu
   await client.signIn('birch', randomUUID());
   await client.checkout({ agent: 'agent_starter', cloudSync: 'none' });
   const chats = new EngineerSessions(app, client, profile, vault);
+  return { get app() { return app; }, profile, serverId, login, client, vault, chats,
+    async reopen() { await app.close(); app = create(); await app.open(); } };
+}
+
+test('A real disposable library, loopback Premium and the offline provider fixture preserve one audited backup after restart', async t => {
+  const f = await paidLibrary(t);
+  const { app, profile, serverId, login, client, vault, chats } = f;
   const events = [];
   const result = await chats.sendUserMessage('Create a backup of this world.', { requestId: 'a'.repeat(32), emit: e => events.push(e) }, serverId);
   assert.ok(events.some(e => e.phase === 'checked'));
@@ -86,16 +93,41 @@ test('A real disposable library, loopback Premium and the offline provider fixtu
   const charged = (await client.getSubscription()).aiUsage;
   assert.equal(charged.messagesUsed, 1);
   assert.ok(charged.spendMicroUsd > 0);
-  await app.close(); app = create(); await app.open();
-  const reopened = new EngineerSessions(app, login(), profile, vault);
+  await f.reopen();
+  const reopened = new EngineerSessions(f.app, login(), profile, vault);
   const state = await reopened.getState();
   assert.equal(state.history, 'session');
   assert.equal(state.serverId, serverId);
   assert.equal(state.messages[1].proposals[0].status, 'applied');
   assert.ok(state.messages[1].archived);
-  assert.equal((await app.getState()).server.snapshotId, current);
+  assert.equal((await f.app.getState()).server.snapshotId, current);
   await assert.rejects(reopened.approveProposal(decision.id), /not found|expired/i);
   assert.equal((await login().getSubscription()).aiUsage.spendMicroUsd, charged.spendMicroUsd);
   await reopened.resetConversation(serverId);
-  assert.deepEqual((await new EngineerSessions(app, login(), profile, vault).getState()).messages, []);
+  assert.deepEqual((await new EngineerSessions(f.app, login(), profile, vault).getState()).messages, []);
+});
+
+test('A read-only triage uses one real service turn, preserves the selected revision and keeps only the short receipt after restart', async t => {
+  const f = await paidLibrary(t);
+  const { serverId, profile, client, vault, chats } = f;
+  const before = (await f.app.getState()).server.snapshotId;
+  const count = (await f.app.listSnapshots()).length;
+  await chats.setAutoApproveSafeFixes(true, serverId);
+  const events = [];
+  const triage = { requestId: 'a'.repeat(32), triage: true, emit: e => events.push(e) };
+  const result = await chats.sendUserMessage('Check lag and RAM. No edits.', triage, serverId);
+  assert.ok(events.some(e => e.phase === 'checked')); assert.ok(result.reply.triage?.length);
+  assert.equal(result.reply.proposals, undefined);
+  assert.equal((await f.app.getState()).server.snapshotId, before);
+  assert.equal((await f.app.listSnapshots()).length, count);
+  const used = (await client.getSubscription()).aiUsage;
+  assert.equal(used.messagesUsed, 1); assert.equal(used.reservedMicroUsd, 0);
+  assert.ok(used.spendMicroUsd > 0);
+  await f.reopen();
+  const reopened = new EngineerSessions(f.app, f.login(), profile, vault);
+  const state = await reopened.getState();
+  assert.equal(state.serverId, serverId); assert.equal(state.messages[1].archived, true);
+  assert.deepEqual(state.messages[1].triage, result.reply.triage);
+  assert.deepEqual(state.pendingProposals, []);
+  assert.equal((await f.login().getSubscription()).aiUsage.spendMicroUsd, used.spendMicroUsd);
 });

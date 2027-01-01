@@ -2158,7 +2158,8 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'cloudSyncCancel':return premiumClient.cloudTransfers.cancel(p.transferId as string);
         case 'agentHelperState':return agentHelper.getState();
         case 'agentHelperSend':return agentHelper.sendUserMessage(p.prompt as string,
-          p.requestId?{requestId:p.requestId as string,emit:pushToRenderer}:undefined, p.serverId as string | null | undefined);
+          p.requestId ? { requestId: p.requestId as string, emit: pushToRenderer, ...(p.triage === true ? { triage: true } : {}) } : undefined,
+          p.serverId as string | null | undefined);
         case 'agentHelperApprove':return agentHelper.approveProposal(p.proposalId as string,{stopAndRestartIfRunning:Boolean(p.stopAndRestartIfRunning)});
         case 'agentHelperUndo':return agentHelper.undoProposal(p.proposalId as string);
         case 'agentHelperReject':return agentHelper.rejectProposal(p.proposalId as string);

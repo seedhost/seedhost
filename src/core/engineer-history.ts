@@ -52,6 +52,9 @@ function transcript(messages: AgentUiMessage[], serverId: string): AgentUiMessag
     const pair: AgentUiMessage[] = [
       { id: user.id, timestamp: user.timestamp, role: 'user', content: text(user.content, 4000) },
       { id: reply.id, timestamp: reply.timestamp, role: 'assistant', content: text(reply.content, 6400),
+        ...(reply.triage?.length ? { triage: reply.triage.slice(0, 4).map(row => ({
+          label: text(row.label, 32), value: text(row.value, 180), attention: row.attention === true,
+        })) } : {}),
         ...(reply.proposals?.length ? { proposals: reply.proposals.slice(-16).map(p => audit(p, serverId)) } : {}),
       },
     ];

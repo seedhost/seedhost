@@ -21,7 +21,7 @@ export async function fixture(t, calls = []) {
   const premium = { accountGeneration: 1, async chatAgent(request) {
     requests.push(structuredClone(request));
     const first = requests.length === 1;
-    return { model: 'fixture', quota: null, content: first ? null : 'Checked.',
+    return { model: 'fixture', quota: null, content: first && calls.length ? null : 'Checked.',
       toolCalls: first ? calls.map((c, i) => ({ ...c, id: `step-${i}` })) : [] };
   } };
   const helper = new AgenticHelper(app, premium);

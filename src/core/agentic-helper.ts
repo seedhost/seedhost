@@ -11,6 +11,7 @@ import type { AiBudgetQuotaView, PremiumClient } from './premium-client.js';
 import type { AgentChatMessage, AgentToolCall, AgentToolSpec } from '../premium/deepseek.js';
 import { isPlayerChatLine, listCrashReports, readCrashReport } from './crash-reports.js';
 import { MAX_RUST_SEED, readRustConfig, sanitizeRustLogLine } from './rust-config.js';
+import { runTriage, type TriageReading } from './engineer-triage.js';
 import { EngineerTurn, excerpt, gameTools, type PendingCall } from './engineer-context.js';
 import { CONFIG_HELP, inspectConfig } from './engineer-config.js';
 import { crashEvidence, rustEvidence, serverHealth } from './engineer-diagnostics.js';
@@ -49,7 +50,7 @@ export interface EngineerProgress {
   step: number;
   summary: string;
 }
-export interface EngineerStream { requestId: string; emit: (event: EngineerProgress) => void }
+export interface EngineerStream { requestId: string; triage?: true; emit: (event: EngineerProgress) => void }
 
 export interface AgentToolTraceEntry {
   tool: string;
@@ -64,6 +65,7 @@ export interface AgentUiMessage {
   content: string;
   model?: string;
   toolTrace?: AgentToolTraceEntry[];
+  triage?: TriageReading[];
   proposals?: AgentActionProposal[];
   timestamp: number;
 }
@@ -683,6 +685,17 @@ export class AgenticHelper {
     const initial = await this.app.getState();
     this.checkConversation(generation);
     if (this.scope && this.scope.serverId !== (initial.server?.id ?? null)) throw new Error('The selected world changed.');
+    if (stream?.triage) {
+      const result = await runTriage(this.app, this.premium, initial, prompt, parseCurrentXmxMiB(initial.server?.profile?.args),
+        () => this.checkConversation(generation), (phase, label) => {
+          if (phase === 'checking') stepNumber++;
+          progress(phase, label);
+        });
+      this.checkConversation(generation);
+      this.outstanding = undefined;
+      this.latestQuota = result.quota;
+      return this.finishTurn(result.reply);
+    }
     // Settings and launch profile saves do not advance the world's snapshot revision.
     const properties = initial.server?.game === 'minecraft'
       ? await this.app.readServerFile(initial.server.id, 'server.properties', { diagnostic: true }).then(file => readServerProperties(file.text)).catch(() => null)
@@ -833,6 +846,10 @@ export class AgenticHelper {
     };
     this.outstanding = target && pending.length && pending.length <= 8
       ? { target: { id: target.id, serverDir: target.serverDir, snapshotId: target.snapshotId }, calls: pending } : undefined;
+    return this.finishTurn(reply);
+  }
+
+  private finishTurn(reply: AgentUiMessage) {
     this.uiMessages.push(reply);
     while (this.uiMessages.length > 48) {
       for (const removed of this.uiMessages.splice(0, 2)) {

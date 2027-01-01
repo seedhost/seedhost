@@ -3,7 +3,7 @@ import { availableParallelism, freemem } from 'node:os';
 import path from 'node:path';
 import type { SeedHostApplication } from './application.js';
 import { isOrdinaryFolder } from './atomic-fs.js';
-import { diagnoseConsoleLines, type CrashDiagnosis } from './crash-reports.js';
+import { diagnoseConsoleLines, listCrashReports, type CrashDiagnosis } from './crash-reports.js';
 import { latestEngineerLog, redactEngineerText } from './engineer-privacy.js';
 import { checkMods, readServerMods, type ModPlatform } from './mod-preflight.js';
 import { planMemory, planProperties, type OptimizeHardware } from './server-optimize.js';
@@ -91,16 +91,24 @@ async function recentCrash(server: World, lines: readonly string[]) {
   if (fromConsole) return { source: 'console', ...crashEvidence(fromConsole) };
   const tail = await latestEngineerLog(server.serverDir, 120).catch(() => '');
   const fromLog = diagnoseConsoleLines(tail.split('\n'));
-  return fromLog ? { source: 'latest.log', ...crashEvidence(fromLog) } : null;
+  if (fromLog) return { source: 'latest.log', ...crashEvidence(fromLog) };
+  const now = Date.now();
+  const [report] = await listCrashReports(server.serverDir, { since: now - 7 * 86_400_000, until: now }).catch(() => []);
+  return report ? { source: 'saved report', at: report.timestampMs, ...crashEvidence(report) } : null;
+}
+
+export function verifiedLocal({ deviceId, server }: State): boolean {
+  return !!deviceId && server?.ownership?.state === 'owned' && server.ownership.owner === deviceId && !server.ownershipError
+    && (!server.ownership.snapshotId || server.ownership.snapshotId === server.snapshotId);
 }
 
 /** Local evidence, not authorization to change anything. Never claim a parked group copy is live. */
 export async function serverHealth(state: State, properties: ServerPropertyPatch | null, currentHeapMiB: number | null) {
   const s = state.server;
-  if (!s || !state.deviceId || s.ownership?.state !== 'owned' || s.ownership.owner !== state.deviceId || s.ownershipError) {
+  if (!s || !verifiedLocal(state)) {
     return { status: 'not-local', note: 'Verify ownership on the hosting PC before diagnosing this copy.' };
   }
-  if (s.game === 'rust') return { game: 'rust', state: s.state, rust: rustEvidence(s) };
+  if (s.game === 'rust') return { game: 'rust' as const, state: s.state, rust: rustEvidence(s) };
   const loader = s.kind?.loader ?? s.modTarget?.loader ?? null;
   const gameVersion = s.kind?.gameVersion ?? s.modTarget?.gameVersion ?? null;
   const ticks = tickEvidence(s, Date.now());
@@ -117,5 +125,5 @@ export async function serverHealth(state: State, properties: ServerPropertyPatch
     .map(({ key, from, to, notice }) => ({ key, from, to, notice })) : [];
   const crash = await recentCrash(s, state.logs ?? []);
   const mods = await preflight(s, loader, gameVersion);
-  return { game: 'minecraft', state: s.state, loader, gameVersion, ticks, crash, mods, heap, distanceOptions };
+  return { game: 'minecraft' as const, state: s.state, loader, gameVersion, ticks, crash, mods, heap, distanceOptions };
 }

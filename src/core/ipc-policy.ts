@@ -596,9 +596,13 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
         if (fields.join(',') !== 'enabled' || typeof p.enabled !== 'boolean') throw new Error('Invalid toggle value');
         return { enabled: p.enabled, ...expected };
       }
-      if (!fields.every(key => key === 'prompt' || key === 'requestId') || !boundedString(p.prompt,4000) || !p.prompt.trim()
+      if (!fields.every(key => key === 'prompt' || key === 'requestId' || key === 'triage') || !boundedString(p.prompt,4000) || !p.prompt.trim()
         || ('requestId' in p && !isServerId(p.requestId))) throw new Error('Invalid Agentic Server Engineer message');
-      return { prompt: p.prompt.trim(), ...(p.requestId ? {requestId: p.requestId} : {}), ...expected };
+      if ('triage' in p && (p.triage !== true || !isServerId(p.serverId) || !isServerId(p.requestId))) {
+        throw new Error('Select a world before running triage.');
+      }
+      return { prompt: p.prompt.trim(), ...(p.requestId ? { requestId: p.requestId } : {}),
+        ...(p.triage === true ? { triage: true } : {}), ...expected };
     }
     case 'agentHelperApprove':{
       const allowed=new Set(['proposalId','stopAndRestartIfRunning']);
