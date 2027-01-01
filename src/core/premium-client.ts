@@ -596,13 +596,14 @@ export class PremiumClient {
   }
 
   /** Local only. A name alone cannot identify an archive after a rename or a fresh login. */
-  async getEngineerAccount(): Promise<{ key: string; mode: 'account' | 'session' }> {
+  async getEngineerAccount({ localCheck = false } = {}): Promise<{ key: string; mode: 'account' | 'session' }> {
     const epoch = this.accountEpoch;
     const { signedIn, username, baseUrl } = await this.getSessionInfo();
     if (!signedIn || !username) throw new Error('Connect your SeedHost account before opening Server Engineer.');
     this.checkAccount(epoch);
     const age = Date.now() - (this.engineerReceipt?.checkedAt ?? 0);
-    if (!this.engineerReceipt || age < 0 || age > 30_000) {
+    // A post-action guard may reject lost authority but must never depend on another provider round trip.
+    if (!localCheck && (!this.engineerReceipt || age < 0 || age > 30_000)) {
       const check = this.checkingEngineer ??= this.getSubscription();
       try { await check; } finally { if (this.checkingEngineer === check) this.checkingEngineer = undefined; }
     }

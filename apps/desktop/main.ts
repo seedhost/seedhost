@@ -48,7 +48,7 @@ import type { ServerHostingPrefsPatch } from '../../src/core/hosting-prefs.js';
 import { PremiumClient } from '../../src/core/premium-client.js';
 import { keepGroupInCloud } from '../../src/core/cloud-group-setup.js';
 import { uploadServerSnapshotToCloud, downloadCloudSnapshotToFolder } from '../../src/core/cloud-sync.js';
-import { AgenticHelper } from '../../src/core/agentic-helper.js';
+import { EngineerSessions } from '../../src/core/engineer-sessions.js';
 import type { ModularSelection } from '../../src/premium/plans.js';
 const setupLinks: Record<string,string> = Object.freeze({
   eula:'https://www.minecraft.net/en-us/eula',
@@ -100,7 +100,7 @@ function resolvePickedLocation(token: string): string {
   return folder;
 }
 let window:BrowserWindow;let tray:Tray;let backend:SeedHostApplication;let helpers:GroupHelpers;let publicAddress:PerServerPublicAddresses;let keepOnline:KeepOnlineService|undefined;
-let premiumClient:PremiumClient;let agentHelper:AgenticHelper;
+let premiumClient:PremiumClient;let agentHelper:EngineerSessions;
 /** Signs Premium in as the SeedHost account this PC uses (or out, when the account signs out). Null, or why it could not. */
 let linkPremium:(change?:'login'|'logout',username?:string|null)=>Promise<string|null>=async()=>null;
 /** Requests to keep a group online (banner, badges, notification): the last list read, and a fresh read. */
@@ -777,7 +777,9 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           }finally{if(generation===linkGeneration)premiumLinking=undefined;}
         })();
       };
-      agentHelper=new AgenticHelper(backend,premiumClient);
+      // Linux can report encryption as available while using its unprotected fallback.
+      agentHelper = new EngineerSessions(backend, premiumClient, root,
+        process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text' ? null : vault);
       helpers=new GroupHelpers(path.join(root,'always-on'),{
         loadIdentity:helperRoot=>loadIdentity(helperRoot,vault),
         // Each group's helper keeps the group's one shared playit key, OS-encrypted like every other secret here.
@@ -2156,12 +2158,12 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'cloudSyncCancel':return premiumClient.cloudTransfers.cancel(p.transferId as string);
         case 'agentHelperState':return agentHelper.getState();
         case 'agentHelperSend':return agentHelper.sendUserMessage(p.prompt as string,
-        p.requestId?{requestId:p.requestId as string,emit:pushToRenderer}:undefined);
+          p.requestId?{requestId:p.requestId as string,emit:pushToRenderer}:undefined, p.serverId as string | null | undefined);
         case 'agentHelperApprove':return agentHelper.approveProposal(p.proposalId as string,{stopAndRestartIfRunning:Boolean(p.stopAndRestartIfRunning)});
         case 'agentHelperUndo':return agentHelper.undoProposal(p.proposalId as string);
         case 'agentHelperReject':return agentHelper.rejectProposal(p.proposalId as string);
-        case 'agentHelperSetAutoApprove':return agentHelper.setAutoApproveSafeFixes(p.enabled as boolean);
-        case 'agentHelperReset':agentHelper.resetConversation();return agentHelper.getState();
+        case 'agentHelperSetAutoApprove':return agentHelper.setAutoApproveSafeFixes(p.enabled as boolean, p.serverId as string | null | undefined);
+        case 'agentHelperReset':await agentHelper.resetConversation(p.serverId as string | null | undefined);return agentHelper.getState();
         default:throw new Error('This operation is not available in this build');
       }};
       try{return await answer();}catch(error){throw typeof inPlainWords==='function'?inPlainWords(error):error;}

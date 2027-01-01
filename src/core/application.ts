@@ -497,6 +497,7 @@ export interface InstalledModDetails {
 
 export class SeedHostApplication {
   private opened = false;
+  private selectionEpoch = 0;
   private saved: SavedState = { version: 2, settings: defaultSettings(), servers: [], activeServerId: null, peers: [], pendingGroups: [], activation: null };
   private groupHostSession?: RelayHostSession;
   /** Retained host-session reconnect context & shared group console state while hosting. */
@@ -1099,6 +1100,12 @@ export class SeedHostApplication {
     return new OwnershipLedger(this.requireActive().ledgerFile, this.identity.fingerprint);
   }
 
+  /** A synchronous fence for long-running local diagnostics. Selecting A → B → A is still a change. */
+  getEngineerSelection() {
+    const server = this.activeServer();
+    return { serverId: server?.id ?? null, game: server?.game ?? 'minecraft', epoch: this.selectionEpoch };
+  }
+
   /** The server the app currently shows and acts on. */
   private activeServer(): SavedServer | null {
     if (this.saved.activeServerId === null) return null;
@@ -1186,6 +1193,7 @@ export class SeedHostApplication {
       }
       throw error;
     }
+    if (this.saved.activeServerId !== next.activeServerId) ++this.selectionEpoch;
     this.saved = next;
     if (pending) this.log(pending.adoptable
       ? 'The joined hosting group now belongs to ' + entry.name + '. Nothing was downloaded or started.'
@@ -1194,6 +1202,7 @@ export class SeedHostApplication {
 
   /** Swap the active entry in place; `null` removes it, which is how a rolled-back activation is undone. */
   private replaceActive(entry: SavedServer | null): void {
+    if (entry?.id !== this.saved.activeServerId) ++this.selectionEpoch;
     const index = this.saved.servers.findIndex((candidate) => candidate.id === this.saved.activeServerId);
     if (entry === null) {
       if (index >= 0) this.saved.servers.splice(index, 1);
@@ -2657,6 +2666,7 @@ export class SeedHostApplication {
       }
       throw error;
     }
+    if (this.saved.activeServerId !== next.activeServerId) ++this.selectionEpoch;
     if (publish) publish();
     else Object.assign(this.saved, changes);
   }

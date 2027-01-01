@@ -22,14 +22,14 @@ import { ISSUE_TYPES, type IssueType } from './issue-report.js';
 const modFilters=(p:Record<string,unknown>)=>({...('category' in p?{category:validateModCategory(p.category)}:{}),...('environment' in p?{environment:validateModEnvironment(p.environment)}:{})});
 const NO_PAYLOAD=new Set(['pendingWorldHandoff','prepareServerSettings','pendingGroupInvite','notifySettings','keepOnlineRequests','checkHostingGroups','accountFriendPresence','undoModChange','pickMrpack','exportClientMrpack','listLaunchers','playitAgentStatus','playitAgentConnect','playitAgentOpenApproval','describeInstalledMods','listHostingGroups','accountFriends','accountFriendRequests','accountStartGroup','accountStatus','accountRequests','accountLogout','playitStatus','playitImport','playitCheck','playitCreate','playitDisconnect','playitSetup','getState','importServer','createSnapshot','startServer','stopServer','startPeerListener','cleanUp','parkAtRelay','claimFromRelay','checkRelay','syncGroupWorld','exportClientPack','createInvite','listFriends','listSnapshots','listServerVersions','discoverJava','pickJava','checkGameGateway','alwaysOnStatus','alwaysOnDisable','alwaysOnNewCode','groupRecoveryStatus','groupAddressSetup','groupHostingOverview',
   // Premium & Agentic Server Engineer zero-arg reads/actions
-  'premiumStatus','premiumPortal','premiumResume','agentHelperState','agentHelperReset',
+  'premiumStatus','premiumPortal','premiumResume','agentHelperState',
   // Window chrome acts only on the trusted app window.
   'getWindowState','windowMinimize','windowToggleMaximize','windowToggleFullscreen','windowClose','quitApp','dataLocationInfo','relocateDataLocation','updateStatus','updateCheck','updateDownload','updateInstall']);
 const METHODS=new Set(['updateAllMods','renameSnapshot','addPackToLauncher','importSingleplayerWorld','dismissWorldHandoff','createGroupInvite','dismissGroupInvite','parseGroupInvite','acceptGroupInviteLink','cancelDisband','dismissDisbandNotice','dismissAppNotice','accountRecover','accountRecoveryCode','notify','saveNotifySettings','resetWorld','setGroupMembersCanReset','deleteSnapshot','scanStorage','freeUpSpace','dataLocationInfo','relocateDataLocation','chooseServerImport','chooseServerZip','importServerZip','chooseServerFolder','importServerFolder','clearConsole','getPlayerHead','setWindowTheme','checkHostingGroups','accountFriendPresence','friendAlerts','saveAppHostingPrefs','saveServerHostingPrefs','pickBackupMirrorDir','mirrorLatestBackup','pinSnapshot','listCrashReports','readCrashReport','manageOperator','probeTickHealth','searchModpacks','createServerFromMrpack','previewServerUpgrade','listUpgradeVersions','upgradeServer','previewOptimize','optimizeServer','undoOptimize','forceStopServer','respondIncomingHandoff','openServerFolder','getHostingControlRoute','setHostingControlRoute','setGroupMemberInvites','updateMod','claimPendingGroup','startGroup','recoverStuckHosting','withdrawDirectHandoff','groupHostStats','groupHostConsole','groupConsoleCommand','getServerPerformance',...DASHBOARD_METHODS,...NO_PAYLOAD,'leaveGroup','disbandGroup','renameServer','setServerIcon','setBedrock','setServerExtra','publicAddressStatus','publicAddressEnable','publicAddressDisable','publicAddressReapprove','publicAddressOpenApproval','publicAddressReplace','oldAddressRemove','oldAddressKeep','accountUpdateProfile','accountProfiles','accountProfileSave','accountProfilePhoto','accountRegister','accountLogin','accountSend','accountAccept','accountDecline','accountFriendSend','accountFriendAccept','accountFriendDecline','accountFriendRemove','removeFriend','saveProfile','sendCommand','saveSettings','addPeer','sendSnapshot','handoff','recoverStopped','groupRecoveryStatus','saveRelay','addMods','removeMod','searchMods','installMod','saveModTarget','openModPage','previewInvite','joinWithInvite','saveOnboarding','restoreSnapshot','createServer','configureSimpleProfile','saveGameGateway','openSetupLink','openIssueReport','selectServer','deleteServer','alwaysOnEnable','pairAlwaysOn','setupFabricMods','searchSetupMods','sharedInstallLocation','serverMoveInfo','pickServerLocation','moveServerFiles','keepOnlineStatus','keepOnlineSet','keepOnlineApprove','keepOnlineSetUpAddress',
   // Rust dedicated server methods
   'createRustServer','updateRustServer','getRustInfo','updateRustConfig','setRustModFramework','wipeRustServer','listRustPlugins','pickInstallRustPlugin','installRustPluginSource','setRustPluginEnabled','removeRustPlugin','readRustPluginConfig','writeRustPluginConfig','reloadRustPlugin','rustPlayerList','rustAdminAction','rustPublicAddressStatus','rustPublicAddressEnable','rustPublicAddressDisable',
   // SeedHost Premium, Cloud Sync, and DeepSeek Agentic Server Engineer methods
-  'premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncCancel','cloudSyncSetRetention','cloudSyncDelete','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperUndo','agentHelperSetAutoApprove']);
+  'premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncCancel','cloudSyncSetRetention','cloudSyncDelete','agentHelperReset','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperUndo','agentHelperSetAutoApprove']);
 function boundedString(v:unknown,max:number):v is string{return typeof v==='string'&&v.length<=max&&!v.includes('\0');}
 function fingerprint(v:unknown):v is string{return typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);}
 function locationToken(v:unknown):v is string|null{return v===null||(typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v));}
@@ -37,7 +37,7 @@ export interface TrustedIpcContext {senderId:number;expectedSenderId:number;isMa
 export function validateCall(method:unknown,payload:unknown,senderUrl:string,expectedUrl:string,context?:TrustedIpcContext):Record<string,any>{
   if(senderUrl!==expectedUrl||!context||!Number.isSafeInteger(context.senderId)||context.senderId<1||context.senderId!==context.expectedSenderId||context.isMainFrame!==true)throw new Error('Untrusted IPC sender');
   if(typeof method!=='string'||!METHODS.has(method))throw new Error('Unknown IPC method');
-  if(method==='updateAllMods'&&payload===undefined)return {};
+  if((method==='updateAllMods'||method==='agentHelperReset')&&payload===undefined)return {};
   if(NO_PAYLOAD.has(method)){
     if(payload!==undefined)throw new Error('Invalid payload: this operation accepts no arguments');
     return {};
@@ -544,7 +544,6 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       if(Object.keys(p).join(',')!=='sessionId'||typeof p.sessionId!=='string'||!/^cs_[A-Za-z0-9_]{8,200}$/.test(p.sessionId))throw new Error('Invalid Stripe checkout session id');
       return {sessionId:p.sessionId};
     case 'premiumSetAutoSync':
-    case 'agentHelperSetAutoApprove':
       if(Object.keys(p).join(',')!=='enabled'||typeof p.enabled!=='boolean')throw new Error('Invalid toggle value');
       return {enabled:p.enabled};
     case 'cloudGroupStatus':
@@ -582,10 +581,25 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
     case 'cloudSyncDelete':
       if(Object.keys(p).join(',')!=='cloudSnapshotId'||!isServerId(p.cloudSnapshotId))throw new Error('Invalid Cloud Sync snapshot id');
       return {cloudSnapshotId:p.cloudSnapshotId};
-    case 'agentHelperSend':
-      if (!Object.keys(p).every(key => key === 'prompt' || key === 'requestId') || !boundedString(p.prompt,4000) || !p.prompt.trim()
+    case 'agentHelperSetAutoApprove':
+    case 'agentHelperReset':
+    case 'agentHelperSend': {
+      const target = 'serverId' in p;
+      if (target && p.serverId !== null && !isServerId(p.serverId)) throw new Error('Invalid Server Engineer world');
+      const expected = target ? { serverId: p.serverId } : {};
+      const fields = Object.keys(p).filter(key => key !== 'serverId');
+      if (method === 'agentHelperReset') {
+        if (fields.length || !target) throw new Error('Invalid conversation reset');
+        return expected;
+      }
+      if (method === 'agentHelperSetAutoApprove') {
+        if (fields.join(',') !== 'enabled' || typeof p.enabled !== 'boolean') throw new Error('Invalid toggle value');
+        return { enabled: p.enabled, ...expected };
+      }
+      if (!fields.every(key => key === 'prompt' || key === 'requestId') || !boundedString(p.prompt,4000) || !p.prompt.trim()
         || ('requestId' in p && !isServerId(p.requestId))) throw new Error('Invalid Agentic Server Engineer message');
-      return { prompt: p.prompt.trim(), ...(p.requestId ? {requestId: p.requestId} : {}) };
+      return { prompt: p.prompt.trim(), ...(p.requestId ? {requestId: p.requestId} : {}), ...expected };
+    }
     case 'agentHelperApprove':{
       const allowed=new Set(['proposalId','stopAndRestartIfRunning']);
       if(!Object.keys(p).every(k=>allowed.has(k))||typeof p.proposalId!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.proposalId))throw new Error('Invalid proposal id');

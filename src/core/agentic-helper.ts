@@ -46,7 +46,7 @@ export interface EngineerProgress {
   step: number;
   summary: string;
 }
-interface EngineerStream { requestId: string; emit: (event: EngineerProgress) => void }
+export interface EngineerStream { requestId: string; emit: (event: EngineerProgress) => void }
 
 export interface AgentToolTraceEntry {
   tool: string;
@@ -56,6 +56,7 @@ export interface AgentToolTraceEntry {
 
 export interface AgentUiMessage {
   id: string;
+  archived?: true;
   role: 'user' | 'assistant';
   content: string;
   model?: string;
@@ -577,7 +578,19 @@ export class AgenticHelper {
   constructor(
     private readonly app: SeedHostApplication,
     private readonly premium: PremiumClient,
-  ) { this.accountGeneration = premium.accountGeneration; }
+    private readonly scope?: { current: () => boolean; serverId: string | null; saved: AgentUiMessage[] },
+  ) {
+    this.accountGeneration = premium.accountGeneration;
+    if (!scope) return;
+    // A transcript gives context, not permission. Prior tool arguments, approvals and recovery
+    // points do not enter the live maps. Send only recent discussion and decision summaries.
+    this.uiMessages.push(...scope.saved.map(m => ({ ...m, archived: true as const })));
+    for (const m of scope.saved.slice(-8)) {
+      const decisions = m.proposals?.map(p => `${p.title}: ${p.status}`).join('; ');
+      const content = m.content.slice(0, 1200) + (decisions ? `\n[Earlier decisions: ${decisions.slice(0, 500)}]` : '');
+      this.conversation.push({ role: m.role, content });
+    }
+  }
 
   // One helper lives for the whole desktop session, including sign-out and sign-in on a shared PC.
   private currentConversation(): number {
@@ -591,7 +604,9 @@ export class AgenticHelper {
   }
 
   private checkConversation(generation: number): void {
-    if (generation !== this.currentConversation()) throw new Error('The account or conversation changed. Send your request again.');
+    if (generation !== this.currentConversation() || this.scope?.current() === false) {
+      throw new Error('The world, account or conversation changed. Check the intended world before trying again.');
+    }
   }
 
   getState() {
@@ -676,7 +691,7 @@ export class AgenticHelper {
   private async runTurn(prompt: string, generation: number, stream?: EngineerStream) {
     let stepNumber = 0;
     const progress = (phase: EngineerProgress['phase'], summary: string) => {
-      if (!stream || this.currentConversation() !== generation) return;
+      if (!stream || this.currentConversation() !== generation || this.scope?.current() === false) return;
       // Only fixed labels leave this boundary. Observing progress never controls the work.
       try { stream.emit({ type: 'agent-helper-progress', requestId: stream.requestId, step: stepNumber, phase, summary }); }
       catch { /* the requesting view may have closed */ }
@@ -690,6 +705,8 @@ export class AgenticHelper {
     this.uiMessages.push(userMsg);
 
     const initial = await this.app.getState();
+    this.checkConversation(generation);
+    if (this.scope && this.scope.serverId !== (initial.server?.id ?? null)) throw new Error('The selected world changed.');
     // Settings and launch profile saves do not advance the world's snapshot revision.
     const properties = initial.server?.game === 'minecraft'
       ? await this.app.readServerFile(initial.server.id, 'server.properties').then(file => readServerProperties(file.text)).catch(() => null)
@@ -863,6 +880,14 @@ export class AgenticHelper {
       timestamp: Date.now(),
     };
     this.uiMessages.push(reply);
+    while (this.uiMessages.length > 48) {
+      for (const removed of this.uiMessages.splice(0, 2)) {
+        for (const edit of removed.proposals ?? []) {
+          this.proposals.delete(edit.id);
+          if (this.recovery?.proposal === edit) this.recovery = undefined;
+        }
+      }
+    }
     return { reply, quota: this.latestQuota, autoApproveSafeFixes: this.autoApproveSafe };
   }
 

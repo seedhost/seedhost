@@ -11,7 +11,7 @@ const between = (start,end) => {
   assert.ok(at>0 && stop>at, `compiled anchors ${start} / ${end}`);
   return main.slice(at,stop);
 };
-const link = between('let premiumLinking;', 'agentHelper = new AgenticHelper(');
+const link = between('let premiumLinking;', 'agentHelper = new EngineerSessions(');
 const cases = [between("case 'accountLogin':", "case 'accountSend':"),between("case 'premiumStatus':", "case 'cloudKeepGroup':"),between("case 'cloudSyncList':", "case 'cloudSyncUpload':")].join('\n');
 const pin = 'e'.repeat(64);
 async function setup(t, initial='pine_a') {

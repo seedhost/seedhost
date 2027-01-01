@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PremiumClient } from '../dist/src/core/premium-client.js';
 const main = await readFile(path.resolve('dist/apps/desktop/main.js'), 'utf8');
-const link = main.slice(main.indexOf('let premiumLinking;'), main.indexOf('agentHelper = new AgenticHelper('));
+const link = main.slice(main.indexOf('let premiumLinking;'), main.indexOf('agentHelper = new EngineerSessions('));
 const logout = main.slice(main.indexOf("case 'accountLogout':"), main.indexOf("case 'accountSend':"));
 assert.ok(link.includes('linkPremium =') && logout.includes('accounts.logout'));
 
