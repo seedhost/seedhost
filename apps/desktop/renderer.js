@@ -1068,7 +1068,9 @@
       if (gone.length) {
         const warning = `${name} was imported without ${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ` and ${gone.length - 3} more` : ''}: ${gone.length === 1 ? 'that mod file is' : 'those mod files are'} no longer on this PC. Add ${gone.length === 1 ? 'it' : 'them'} in the Mods tab before you press Start.`;
         showError(warning); window.seedToast?.(warning, 'error');
-      } else window.seedToast?.(`${name} is ready. Press Start.`, 'success');
+      } else if (result?.serverId && state?.server?.id === result.serverId && state.server.state === 'offline' && window.seedStartHint) {
+        window.seedStartHint.show(result.serverId, `${name} is ready. Press Start.`);
+      } else window.seedToast?.(`${name} was imported.`, 'success');
     } catch (error) {
       zipImporting = false;
       const reason = errorMessage(error);
@@ -3957,6 +3959,7 @@
     const notifyFailure = window.seedNotifications?.captureFailure();
     const modsBefore = ['installMod', 'addMods', 'setServerExtra'].includes(method) ? modSides() : null;
     pendingMethod = method;
+    if ((method === 'startServer' || method === 'startGroup') && actionServerId) window.seedStartHint?.retire(actionServerId);
     // Every Start begins with an empty console (the app clears its copy too; files on disk are kept).
     if ((method === 'startServer' || method === 'startGroup') && actionServerId) window.seedDashboard?.clearLogs?.(actionServerId);
     const finishLoading = method === 'installMod' ? null : window.seedLoading?.begin(busyLabels[method] || 'Working…');

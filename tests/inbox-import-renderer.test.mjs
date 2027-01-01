@@ -886,3 +886,112 @@ test('Installed mods: a refused Remove reads the list again, so the next try can
   await p.locator('#server-mods .mod-remove').first().click();
   await p.waitForFunction(n => fixture.details.length > n, before, { timeout: 5000 });
 });
+
+test('the import "Press Start" hint closes for its own world only; errors, Undo and other notices stay', async t => {
+  const p = await open(t);
+  const toasts = () => p.locator('#toast-stack .toast:not(.is-leaving) .toast-text').allInnerTexts();
+  const ids = await p.evaluate(async () => (await window.seedhost.call('getState', {})).servers.map(s => s.id));
+  await p.evaluate(([first, second]) => {
+    document.querySelector('#toast-stack').replaceChildren();
+    window.seedStartHint.show(first, 'Aurora is ready. Press Start.');
+    window.seedStartHint.show(second, 'Boreal is ready. Press Start.');
+    window.seedToast('Could not copy the world', 'error', 60000);
+  }, ids);
+  // Another world starting leaves this world's hint alone.
+  await p.evaluate(id => window.seedStartHint.retire(id), ids[1]);
+  await p.waitForFunction(() => !/Boreal is ready/.test(document.querySelector('#toast-stack').innerText));
+  assert.deepEqual((await toasts()).sort(), ['Aurora is ready. Press Start.', 'Could not copy the world']);
+  for (const state of ['offline', 'starting']) {
+    await p.evaluate(([id, state]) => window.dispatchEvent(new CustomEvent('seedhost-state-read', { detail: { server: { id }, servers: [{ id, state }] } })), [ids[0], state]);
+    if (state === 'offline') assert.equal((await toasts()).includes('Aurora is ready. Press Start.'), true, 'a failed or pending start keeps the hint');
+  }
+  await p.waitForFunction(() => !/Aurora is ready/.test(document.querySelector('#toast-stack').innerText));
+  assert.deepEqual(await toasts(), ['Could not copy the world']);
+});
+
+// Use the actual picker→import→start controls, including a reply delayed long enough for the selection to change.
+async function importAurora(p, result = 'offline') {
+  await p.evaluate(({ token, result }) => {
+    const call = window.seedhost.call;
+    window.seedhost.call = async (method, payload) => {
+      if (method === 'chooseServerImport') return { filename: 'Aurora.zip', kind: 'zip', token };
+      if (method === 'importServerZip') {
+        const { state, worlds } = fixture;
+        if (result === 'switched') fixture.select(worlds[1].id);
+        if (result === 'running') state.servers[0].state = worlds[0].state = 'running';
+        return { serverId: worlds[0].id };
+      }
+      return call(method, payload);
+    };
+  }, { token: first, result });
+  await p.keyboard.press('Control+Shift+O');
+  await p.locator('#zip-import-dialog[open]').waitFor();
+  await p.fill('#zip-import-name', 'Aurora');
+  const eula = p.locator('#zip-import-dialog input[type=checkbox]');
+  if (await eula.count()) await eula.first().check();
+  await p.click('#zip-import-go');
+  await p.locator('#zip-import-dialog[open]').waitFor({ state: 'detached' });
+  await p.locator('.toast-text', { hasText: 'Aurora' }).waitFor();
+}
+
+for (const result of ['switched', 'running']) {
+  test(`late import result (${result}) confirms import without suggesting Start`, async t => {
+    const p = await open(t);
+    await importAurora(p, result);
+    assert.match(await p.innerText('#toast-stack'), /Aurora was imported/);
+    assert.doesNotMatch(await p.innerText('#toast-stack'), /Press Start/);
+  });
+}
+
+test('import then delayed failed Start removes its hint immediately, preserving the other error and Undo', async t => {
+  const p = await open(t);
+  await importAurora(p);
+  await p.emulateMedia({ reducedMotion: 'no-preference' });
+  await p.evaluate(() => {
+    document.documentElement.dataset.motion = 'full';
+    fixture.hold('startServer'); fixture.fail = 'startServer';
+    seedToast('Backup drive lost', 'error', 60000, null);
+    seedToast('Schedule saved', 'info', 60000, null, { label: 'Undo', run: () => { fixture.undone = true; } });
+  });
+  assert.match(await p.innerText('#toast-stack'), /Aurora is ready. Press Start/);
+  const observed = await p.evaluate(async () => {
+    document.getElementById('start-server').click();
+    await Promise.resolve();
+    return document.getElementById('toast-stack').innerText;
+  });
+  await p.waitForFunction(() => fixture.release);
+  await p.evaluate(() => fixture.release());
+  await p.locator('#error-banner:visible').waitFor();
+  assert.match(await p.innerText('#error-text'), /Test refusal: startServer/);
+  assert.doesNotMatch(observed, /Press Start/);
+  assert.match(await p.innerText('#toast-stack'), /Backup drive lost/);
+  await p.locator('.toast-action', { hasText: 'Undo' }).click();
+  assert.equal(await p.evaluate(() => fixture.undone), true);
+});
+
+test('identical import messages in two worlds are independently superseded without suppressing a warning', async t => {
+  const p = await open(t);
+  const rows = await p.evaluate(() => {
+    const [a, b] = fixture.worlds;
+    const text = 'Aurora is ready. Press Start.';
+    seedToast('Backup due', 'warn', 60000, null);
+    seedStartHint.show(a.id, text); seedStartHint.show(b.id, text);
+    seedStartHint.retire(a.id);
+    return [...document.querySelectorAll('.toast:not([inert]) .toast-text')].map(n => n.innerText);
+  });
+  assert.deepEqual(rows, ['Backup due', 'Aurora is ready. Press Start.']);
+});
+
+test('a start hint cannot crowd out a warning, an error or Undo in the three available toast slots', async t => {
+  const p = await open(t);
+  const rows = await p.evaluate(() => {
+    seedToast('Backup drive lost', 'error', 60000, null);
+    seedToast('Schedule saved', 'info', 60000, null, { label: 'Undo', run: () => { fixture.undone = true; } });
+    seedToast('Low disk space', 'warn', 60000, null);
+    seedStartHint.show(fixture.worlds[0].id, 'Aurora is ready. Press Start.');
+    return [...document.querySelectorAll('.toast:not([inert]) .toast-text')].map(n => n.innerText);
+  });
+  assert.deepEqual(rows, ['Backup drive lost', 'Schedule saved', 'Low disk space']);
+  await p.locator('.toast-action', { hasText: 'Undo' }).click();
+  assert.equal(await p.evaluate(() => fixture.undone), true);
+});
