@@ -9,9 +9,11 @@ import type { TLSSocket } from 'node:tls';
 import { defaultSettings, validateSettings, type Settings } from './settings.js';
 import { PhaseTimer } from './phase-timer.js';
 import { DAMAGED_FOLDER, STORE_DAMAGED, setAsideDamaged, importNotes, importServer, createSnapshotRepairing as createSnapshot, folderMatchesSnapshot, loadStoreManifests, wasSetAside, materializeSnapshot, readSnapshot, assertSafeStore, loadManifest, pruneStore, pruneBackupHistory, planBackupHistory, readStoreUsage, objectsFreedBy, unreferencedObjects, deleteSnapshots, isEphemeralServerFile, guardOversizedServerLog, type SnapshotManifest, type SnapshotOptions, type StoreUsage } from './snapshots.js';
+import { captureUndoPoint, checkUndoTarget, type EngineerEdit, type EngineerRestoreGuard } from './engineer-undo.js';
 import {
   buildRustLaunchArgs,
   defaultRustConfig,
+  validateRustConfig,
   DEFAULT_RUST_PORT,
   readRustConfig,
   redactRustConfigForUi,
@@ -143,6 +145,7 @@ interface EditApproval {
   checkSession: () => void;
   checkPlugin?: () => Promise<void>;
   checkRemoval?: () => Promise<void>;
+  onSafety?: (snapshotId: string) => void;
 }
 
 export interface CleanUpResult { serverDirsRemoved: number; snapshotsRemoved: number; objectsRemoved: number; bytesFreed: number }
@@ -4655,13 +4658,14 @@ export class SeedHostApplication {
   async updateRustConfig(id: string, patch: RustServerConfigInput, approval?: EditApproval & { settings: string | null }, revision?: string): Promise<{ config: PublicRustServerConfig }> {
     this.assertStopped();
     return this.editRustWorld('updateRustConfig', id, async server => {
-      if (approval) await this.prepareApprovedEdit(server, approval, false);
       const current = await readRustConfig(server.serverDir);
       if (!current) throw new Error('Rust configuration file is missing');
       if (approval && JSON.stringify(redactRustConfigForUi(current)) !== approval.settings) {
         throw new Error('Rust settings changed. Ask again with the current settings.');
       }
-      const next = await writeRustConfig(server.serverDir, { ...current, ...patch, rconPassword: patch.rconPassword || current.rconPassword }, {
+      const candidate = validateRustConfig({ ...current, ...patch, rconPassword: patch.rconPassword || current.rconPassword });
+      if (approval) await this.prepareApprovedEdit(server, approval, Boolean(approval.onSafety && !server.group));
+      const next = await writeRustConfig(server.serverDir, candidate, {
         expected: current, checkSession: approval?.checkSession,
         commit: config => this.commitRustRevision(server, config, approval?.checkSession),
       });
@@ -4807,7 +4811,7 @@ export class SeedHostApplication {
 
   async setRustPluginEnabled(id: string, pluginName: string, enabled: boolean, approval?: EditApproval): Promise<RustPluginEntry> {
     return this.editRustWorld('setRustPluginEnabled', id, async server => {
-      if (approval) await this.prepareApprovedEdit(server, approval, false);
+      if (approval) await this.prepareApprovedEdit(server, approval, Boolean(approval.onSafety && !server.group && !this.process?.pid));
       const entry = await setRustPluginEnabled(server.serverDir, pluginName, enabled, approval?.checkPlugin);
       this.log(`${enabled ? 'Enabled' : 'Disabled'} Oxide plugin ${entry.name}.`, server.id);
       return entry;
@@ -7139,6 +7143,7 @@ export class SeedHostApplication {
     server.snapshotId = safety.id;
     await this.persist();
     await saveBackupNote(this.root, server.id, safety.id, 'Before Server Engineer changes');
+    approval.onSafety?.(safety.id);
     approval.checkSession();
   }
 
@@ -7585,22 +7590,31 @@ export class SeedHostApplication {
     }
   }
 
-  async restoreSnapshot(snapshotId: string): Promise<void> {
+  async engineerUndoPoint(serverId: string, expectedRevision: string, backupId: string, edit: EngineerEdit) {
+    const selected = this.selectedServer(serverId);
+    if (selected.group || selected.snapshotId !== expectedRevision || this.process?.pid) return null;
+    const point = await captureUndoPoint(selected, backupId, edit, snapshotOptionsFor(selected));
+    return this.activeServer() === selected && selected.snapshotId === expectedRevision ? point : null;
+  }
+
+  async restoreSnapshot(snapshotId: string, guard?: EngineerRestoreGuard): Promise<void> {
     this.assertStopped();
     if (typeof snapshotId !== 'string' || !/^[a-f0-9]{64}$/.test(snapshotId)) throw new Error('Invalid snapshot revision');
     const selected = this.activeServer();
+    if (guard) checkUndoTarget(guard, selected, snapshotId);
     // A stopped group world rests with the group. It is taken back, restored and shared again in one step, so a world
     // that can't start any more can still be repaired from a backup.
     const resting = selected?.group && (await this.ledger().status()).state === 'transferred' ? selected : null;
     if (resting) await this.assertMayReplaceGroupWorld(resting, 'restore');
-    await this.operation('restoreSnapshot', (token) => resting ? this.editGroupWorld(token, () => this.restoreHere(snapshotId)) : this.restoreHere(snapshotId));
+    await this.operation('restoreSnapshot', (token) => resting ? this.editGroupWorld(token, () => this.restoreHere(snapshotId, guard)) : this.restoreHere(snapshotId, guard));
   }
 
-  private async restoreHere(snapshotId: string): Promise<void> {
+  private async restoreHere(snapshotId: string, guard?: EngineerRestoreGuard): Promise<void> {
     // Restoring is a deliberate recovery step: never let a pending crash auto-restart race it.
     this.cancelPendingCrashRestart();
     const server = this.activeServer();
     if (!server) throw new Error('No server imported');
+    if (guard) checkUndoTarget(guard, server, snapshotId);
     const ledger = this.ledger(), ownership = await ledger.status();
     if (ownership.state !== 'owned' || ownership.owner !== this.identity.fingerprint || ownership.offer) throw new Error(this.notHeldHere(server, ownership));
     if (ownership.snapshotId !== server.snapshotId) throw new Error('Snapshot revision mismatch; reconcile metadata before restoring');
@@ -7610,16 +7624,20 @@ export class SeedHostApplication {
       // For Rust servers, overlay ONLY portable saves/blueprints/cfg/oxide in place so 10 GB SteamCMD binaries stay intact!
       await assertServerFileTransactionsComplete(server.serverDir);
       const safety = await createSnapshot(server.serverDir, server.storeDir, server.snapshotId, snapshotOptionsFor(server));
+      if (guard) checkUndoTarget(guard, server, snapshotId, safety);
       const current = await ledger.status();
       if (JSON.stringify(current) !== JSON.stringify(ownership)) throw new Error('Ownership changed while preparing restore; nothing activated');
       this.assertStopped();
+      guard?.checkSession();
       await this.storeRustRevision(ledger, safety.id);
       server.snapshotId = safety.id;
       await this.persist();
+      guard?.checkSession();
       await applyRustSaveSnapshot(server.storeDir, snapshotId, server.serverDir, async () => {
         const config = await readRustConfig(server.serverDir);
         if (!config) throw new Error('Rust configuration is missing from the restored world.');
-        await this.commitRustRevision(server, config);
+        guard?.checkSession();
+        await this.commitRustRevision(server, config, guard?.checkSession);
       }, async previous => {
         if (!await folderMatchesSnapshot(previous, server.storeDir, await readSnapshot(server.storeDir, safety.id), snapshotOptionsFor(server))) {
           throw new Error('Rust files changed after SeedHost made the safety backup, so nothing was restored. Try again.');
@@ -7643,6 +7661,12 @@ export class SeedHostApplication {
       if (JSON.stringify(current) !== JSON.stringify(ownership)) throw new Error('Ownership changed while preparing restore; nothing activated');
       this.assertStopped();
       await assertModInstallComplete(server.serverDir);
+      if (guard) {
+        checkUndoTarget(guard, server, snapshotId, safety);
+        if (!await folderMatchesSnapshot(server.serverDir, server.storeDir, safety, SNAPSHOT_OPTIONS)) {
+          throw new Error('The files changed while preparing Undo. Review Backups instead.');
+        }
+      }
     } catch (error) {
       // Nothing points at the new folder yet (no ledger or library change), so it is only a half-made copy of a
       // backup that is still in the store. Remove it so a failed restore leaves no stray world folder behind.
@@ -7656,6 +7680,7 @@ export class SeedHostApplication {
     const launch = await launchableInFolder(profileInFolder(server.profile, server.serverDir, serverDir), serverDir);
     let authorityAttempted = false;
     try {
+      if (guard) checkUndoTarget(guard, this.activeServer(), snapshotId, safety);
       authorityAttempted = true;
       await ledger.updateSnapshot(safety.id);
       server.snapshotId = safety.id;
@@ -7671,6 +7696,7 @@ export class SeedHostApplication {
       this.log('Restored world into a separate folder. Previous world and safety revision retained: ' + safety.id);
     } catch (error) {
       if (authorityAttempted) await ledger.markUncertain();
+      else await rm(serverDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
   }
@@ -8416,6 +8442,7 @@ export class SeedHostApplication {
         server.snapshotId = safety.id;
         await this.persist();
         await saveBackupNote(this.root, server.id, safety.id, 'Before updating mods').catch(() => undefined);
+        approval?.onSafety?.(safety.id);
         this.log(`Saved backup “Before updating mods” (${safety.id}).`, server.id);
         // Only a genuine compatibility conflict can be resolved by another mod updating.
         // Never retry an integrity or download failure (or lose it in a later round).

@@ -6,6 +6,7 @@ import { isModName, modsDirectory, ordinaryDirectory } from './mods.js';
 import { isProjectKey } from './modrinth.js';
 import path from 'node:path';
 import type { SeedHostApplication } from './application.js';
+import type { EngineerEdit, EngineerUndoPoint } from './engineer-undo.js';
 import type { AiBudgetQuotaView, PremiumClient } from './premium-client.js';
 import type { AgentChatMessage, AgentToolCall, AgentToolSpec } from '../premium/deepseek.js';
 import { listCrashReports, readCrashReport } from './crash-reports.js';
@@ -16,7 +17,7 @@ import { adviseMemory } from './memory-advice.js';
 import { diagnosticServerProperties, effectiveServerPropertyPatch, patchServerProperties, readServerProperties, validateServerProperties, SERVER_PROPERTY_KEYS, type ServerPropertyPatch } from './server-properties.js';
 
 export type AgentActionRisk = 'safe' | 'moderate' | 'destructive';
-export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed';
+export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed' | 'undone';
 
 export interface AgentActionProposal {
   id: string;
@@ -32,6 +33,8 @@ export interface AgentActionProposal {
   args: Record<string, unknown>;
   status: AgentProposalStatus;
   resultMessage: string | null;
+  backupId?: string;
+  undoLabel?: string;
   createdAt: number;
 }
 
@@ -558,6 +561,7 @@ export class AgenticHelper {
   private conversationGeneration = 0;
   private turnGeneration: number | null = null;
   private applyingGeneration: number | null = null;
+  private recovery?: { proposal: AgentActionProposal; point: EngineerUndoPoint };
 
   constructor(
     private readonly app: SeedHostApplication,
@@ -600,6 +604,7 @@ export class AgenticHelper {
     this.conversation.length = 1; // keep system prompt
     this.uiMessages.length = 0;
     this.proposals.clear();
+    this.recovery = undefined;
   }
 
   private async buildLiveContextHeader(state: Awaited<ReturnType<SeedHostApplication['getState']>>): Promise<string> {
@@ -1229,7 +1234,11 @@ export class AgenticHelper {
       if (afterSave) target.snapshotId = current.snapshotId;
       return current;
     };
-    const approval = { checkTarget: () => checkTarget(), checkSession: () => this.checkConversation(generation) };
+    const edit: EngineerEdit = { tool: proposal.tool, plugin: typeof proposal.args.pluginName === 'string' ? proposal.args.pluginName : undefined };
+    const approval = {
+      checkTarget: () => checkTarget(), checkSession: () => this.checkConversation(generation),
+      onSafety: (snapshotId: string) => { proposal.backupId ??= snapshotId; },
+    };
     const pluginApproval = (name: string) => ({ ...approval, checkPlugin: async () => {
       const key = normalizeRustPluginName(name);
       const before = target.rustPlugins?.get(key);
@@ -1238,17 +1247,19 @@ export class AgenticHelper {
       }
       approval.checkSession();
     } });
-    const backup = async () => {
+    const backup = async (beforeEdit = false) => {
       await checkTarget();
       await this.app.createSnapshot(server.id, approval);
       await checkTarget(true);
+      if (beforeEdit) approval.onSafety(target.snapshotId);
     };
     const saveProperties = async (patch: Record<string, string>) => {
       if (!target.properties) throw new Error('Could not verify the original server settings. Send the request again.');
-      if (!server.group) await backup();
+      if (!server.group) await backup(true);
       const file = await this.app.readServerFile(server.id, 'server.properties');
       const before = readServerProperties(file.text);
       const next = patchServerProperties(file.text, patch);
+      edit.properties = { before: file.hash, after: createHash('sha256').update(next).digest('hex') };
       const after = readServerProperties(next);
       // Include implicit changes (e.g. Hardcore locks difficulty and game mode), not unrelated user edits.
       if (SERVER_PROPERTY_KEYS.some(key => (key in patch || before[key] !== after[key]) && before[key] !== target.properties![key])) {
@@ -1307,7 +1318,7 @@ export class AgenticHelper {
         }
         case 'install_modrinth_mod': {
           const projectId = String(args.projectId ?? '').trim();
-          if (!server.group) await backup();
+          if (!server.group) await backup(true);
           const out = await this.app.installMod({ projectId, serverId: server.id }, approval);
           const names = out.installed.map((m) => m.title).join(', ');
           proposal.resultMessage = out.installed.length
@@ -1376,7 +1387,7 @@ export class AgenticHelper {
             if (await removalIdentity(world, filename) !== expected) throw new Error('The mod changed. Review it in Mods and send the request again.');
           };
           await verify(current);
-          if (!server.group) await backup();
+          if (!server.group) await backup(true);
           await verify(await checkTarget());
           await this.app.removeMod('server', filename, { ...approval, checkRemoval: async () => {
             // The backed-up revision may have advanced, but the bytes at that path must still match.
@@ -1413,6 +1424,7 @@ export class AgenticHelper {
           const mode = args.mode === 'full' ? 'full' : 'map';
           const seed = typeof args.seed === 'number' ? args.seed : 'random';
           const res = await this.app.wipeRustServer(server.id, { mode, seed, approval: { ...approval, settings: target.rustSettings } });
+          approval.onSafety(res.safetySnapshotId);
           proposal.resultMessage = `Completed Rust ${mode} wipe (pre-wipe backup ${res.safetySnapshotId.slice(0, 8)}, new seed ${res.config.seed}).`;
           break;
         }
@@ -1430,6 +1442,18 @@ export class AgenticHelper {
         proposal.resultMessage += ' Server restarted cleanly.';
       }
       proposal.status = modUpdatesFailed ? 'failed' : 'applied';
+      this.checkConversation(generation);
+      if (this.recovery) delete this.recovery.proposal.undoLabel;
+      this.recovery = undefined;
+      if (!restarted && !server.group && proposal.backupId && this.app.engineerUndoPoint) {
+        // The change already committed. A failed proof hides Undo; it must not turn success into a failed edit.
+        const point = await this.app.engineerUndoPoint(server.id, target.snapshotId, proposal.backupId, edit).catch(() => null);
+        this.checkConversation(generation);
+        if (point) {
+          this.recovery = { proposal, point };
+          proposal.undoLabel = 'Restore pre-edit backup';
+        }
+      }
     } catch (error) {
       proposal.status = 'failed';
       proposal.resultMessage = String((error as Error).message);
@@ -1442,6 +1466,27 @@ export class AgenticHelper {
       }
     }
     return proposal;
+  }
+
+  async undoProposal(proposalId: string): Promise<AgentActionProposal> {
+    const generation = this.currentConversation();
+    if (this.applyingGeneration === generation || this.turnGeneration === generation) throw new Error('Wait for the current request to finish.');
+    const receipt = this.recovery;
+    if (!receipt || receipt.proposal.id !== proposalId || this.proposals.get(proposalId) !== receipt.proposal) {
+      throw new Error('Undo is no longer available. Review Backups instead.');
+    }
+    this.applyingGeneration = generation;
+    try {
+      const { proposal, point } = receipt;
+      const checkSession = () => this.checkConversation(generation);
+      await this.app.restoreSnapshot(point.backupId, { point, checkSession });
+      checkSession();
+      this.recovery = undefined;
+      delete proposal.undoLabel;
+      proposal.status = 'undone';
+      proposal.resultMessage = 'Restored the pre-edit backup as a new revision. Your previous copy was kept.';
+      return proposal;
+    } finally { if (this.applyingGeneration === generation) this.applyingGeneration = null; }
   }
 
   rejectProposal(proposalId: string): AgentActionProposal {

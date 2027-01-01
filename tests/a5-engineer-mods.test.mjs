@@ -26,7 +26,7 @@ async function fixture(t, tool) {
     } }] };
   } });
   const proposal = (await helper.sendUserMessage('Manage mods')).reply.proposals[0];
-  return { root, app, server, approve: () => helper.approveProposal(proposal.id) };
+  return { root, app, server, helper, approve: () => helper.approveProposal(proposal.id) };
 }
 
 test('a claimed pre-install Engineer backup restores the latest bytes without the new mod', async t => {
@@ -73,3 +73,16 @@ for (const outcome of ['all failed', 'partial', 'complete', 'nothing pending']) 
     }
   });
 }
+
+test('Engineer Undo restores only the reviewed pre-install world, keeping progress from just before approval', async t => {
+  const { app, server, approve, helper } = await fixture(t, 'install_modrinth_mod');
+  const result = await approve();
+  assert.equal(result.status, 'applied', result.resultMessage);
+  assert.match(result.undoLabel ?? '', /restore/i);
+  assert.deepEqual(await readdir(path.join(server.serverDir, 'mods')), ['lights-1.0.0.jar']);
+  assert.equal((await helper.undoProposal(result.id)).status, 'undone');
+  const restored = (await app.getState()).server;
+  assert.equal(restored.id, server.id);
+  assert.deepEqual(await readdir(path.join(restored.serverDir, 'mods')), []);
+  assert.equal(await readFile(path.join(restored.serverDir, 'marker.txt'), 'utf8'), 'right before approval');
+});

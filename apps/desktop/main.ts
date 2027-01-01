@@ -2157,6 +2157,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'agentHelperState':return agentHelper.getState();
         case 'agentHelperSend':return agentHelper.sendUserMessage(p.prompt as string);
         case 'agentHelperApprove':return agentHelper.approveProposal(p.proposalId as string,{stopAndRestartIfRunning:Boolean(p.stopAndRestartIfRunning)});
+        case 'agentHelperUndo':return agentHelper.undoProposal(p.proposalId as string);
         case 'agentHelperReject':return agentHelper.rejectProposal(p.proposalId as string);
         case 'agentHelperSetAutoApprove':return agentHelper.setAutoApproveSafeFixes(p.enabled as boolean);
         case 'agentHelperReset':agentHelper.resetConversation();return agentHelper.getState();

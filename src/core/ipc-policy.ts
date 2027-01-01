@@ -29,7 +29,7 @@ const METHODS=new Set(['updateAllMods','renameSnapshot','addPackToLauncher','imp
   // Rust dedicated server methods
   'createRustServer','updateRustServer','getRustInfo','updateRustConfig','setRustModFramework','wipeRustServer','listRustPlugins','pickInstallRustPlugin','installRustPluginSource','setRustPluginEnabled','removeRustPlugin','readRustPluginConfig','writeRustPluginConfig','reloadRustPlugin','rustPlayerList','rustAdminAction','rustPublicAddressStatus','rustPublicAddressEnable','rustPublicAddressDisable',
   // SeedHost Premium, Cloud Sync, and DeepSeek Agentic Server Engineer methods
-  'premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncCancel','cloudSyncSetRetention','cloudSyncDelete','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperSetAutoApprove']);
+  'premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncCancel','cloudSyncSetRetention','cloudSyncDelete','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperUndo','agentHelperSetAutoApprove']);
 function boundedString(v:unknown,max:number):v is string{return typeof v==='string'&&v.length<=max&&!v.includes('\0');}
 function fingerprint(v:unknown):v is string{return typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);}
 function locationToken(v:unknown):v is string|null{return v===null||(typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v));}
@@ -591,6 +591,7 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       if(p.stopAndRestartIfRunning!==undefined&&typeof p.stopAndRestartIfRunning!=='boolean')throw new Error('Invalid restart option');
       return {proposalId:p.proposalId,...(p.stopAndRestartIfRunning?{stopAndRestartIfRunning:true}:{})};
     }
+    case 'agentHelperUndo':
     case 'agentHelperReject':
       if(Object.keys(p).join(',')!=='proposalId'||typeof p.proposalId!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.proposalId))throw new Error('Invalid proposal id');
       return {proposalId:p.proposalId};

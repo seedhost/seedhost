@@ -458,6 +458,22 @@ async function sourceInventory(source: string, exclude?: SnapshotOptions['exclud
   return (await scanSource(source, exclude)).inventory;
 }
 
+/** Build the expected post-edit file list without making or activating a new revision. Read only edited
+ * files. The real restore takes a fresh safety snapshot and checks this expectation for the whole world. */
+export async function previewEditedFiles(sourceDir: string, before: SnapshotManifest, changed: (name: string) => boolean,
+  options: SnapshotOptions): Promise<SnapshotManifest['files'] | null> {
+  await assertSafeRoots([sourceDir]);
+  const { inventory, files } = await scanSource(sourceDir, options.exclude);
+  const expected = before.files.filter(file => !changed(file.path));
+  await mapLimit(files.filter(file => changed(file.relative)), IO_CONCURRENCY, async file => {
+    const data = await hashFile(file.absolute);
+    expected.push({ path: file.relative, size: data.size, hash: data.hash });
+  });
+  if (await sourceInventory(sourceDir, options.exclude) !== inventory) return null;
+  expected.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  return manifestId(null, before.files) === manifestId(null, expected) ? null : expected;
+}
+
 function validateId(id: unknown): asserts id is string {
   if (typeof id !== 'string' || !/^[a-f0-9]{64}$/u.test(id)) throw new Error('Invalid SHA256 hash snapshot/object id');
 }
