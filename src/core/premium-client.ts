@@ -167,6 +167,7 @@ export class PremiumClient {
   private loadingSession?: Promise<StoredPremiumSession | null>;
   private sessionWrites = Promise.resolve();
   private accountEpoch = 0;
+  private signedOut = false;
 
   get accountGeneration(): number { return this.accountEpoch; }
 
@@ -204,8 +205,10 @@ export class PremiumClient {
   }
 
   setBaseUrl(url: string): string {
-    this.baseUrlOverride = validatePremiumBaseUrl(url);
-    return this.baseUrlOverride;
+    const next = validatePremiumBaseUrl(url);
+    if (next !== this.baseUrlOverride) this.accountEpoch++;
+    this.baseUrlOverride = next;
+    return next;
   }
 
   private async readSession(): Promise<StoredPremiumSession | null> {
@@ -249,7 +252,7 @@ export class PremiumClient {
 
   private async writeSession(session: StoredPremiumSession, beforeRename?: () => Promise<void>): Promise<void> {
     await mkdir(this.root, { recursive: true });
-    await durableWriteJson(this.sessionFile, session, { ensureDir: true, mode: 0o600, beforeRename });
+    await durableWriteJson(this.sessionFile, session, { ensureDir: true, mode: 0o600, verify: true, beforeRename });
     this.sessionCache = session;
   }
 
@@ -270,6 +273,7 @@ export class PremiumClient {
   // The directory and Premium are two separate files. A restart may fall between their writes.
   // A different (or unreadable) link must never use the previous account's backup or billing access.
   private async sameDirectoryUser(username: string, onUnreadable?: () => void): Promise<boolean> {
+    if (this.signedOut) return false;
     if (!this.options.directoryUser) return true;
     try { return await this.options.directoryUser() === username; }
     catch { onUnreadable?.(); return false; }
@@ -289,7 +293,7 @@ export class PremiumClient {
     const baseUrl = await this.resolveBaseUrl();
     const token = stored?.baseUrl === baseUrl ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
     let unreadable = false;
-    const valid = Boolean(stored && token && stored.expiresAt > Date.now() && await this.sameDirectoryUser(stored.username, () => { unreadable = true; }) && epoch === this.accountEpoch);
+    const valid = Boolean(stored && token && Number.isSafeInteger(stored.expiresAt) && stored.expiresAt > Date.now() && await this.sameDirectoryUser(stored.username, () => { unreadable = true; }) && epoch === this.accountEpoch);
     return {
       signedIn: valid,
       username: valid ? stored!.username : null,
@@ -335,7 +339,7 @@ export class PremiumClient {
   private async keepSyncKey(session: StoredPremiumSession | null): Promise<void> {
     if (!session?.encryptedSyncKey && !session?.plainSyncKey) return;
     const key = { encryptedSyncKey: session.encryptedSyncKey, plainSyncKey: session.plainSyncKey };
-    await durableWriteJson(this.syncKeyFile(session.baseUrl, session.username), key, { ensureDir: true, mode: 0o600 });
+    await durableWriteJson(this.syncKeyFile(session.baseUrl, session.username), key, { ensureDir: true, mode: 0o600, verify: true });
   }
 
   /** `previous`: names this same account used before, whose key opens the backups made under them. */
@@ -389,7 +393,7 @@ export class PremiumClient {
     const stored = await this.readSession();
     if (account && (account.baseUrl !== baseUrl || account.username !== stored?.username)) throw new Error('Cloud account changed. Try again.');
     const token = stored?.baseUrl === baseUrl ? this.decodeSecret(stored.encryptedToken, stored.plainToken) : null;
-    if (!stored || !token || stored.expiresAt <= Date.now() || !await this.sameDirectoryUser(stored.username)) {
+    if (!stored || !token || !Number.isSafeInteger(stored.expiresAt) || stored.expiresAt <= Date.now() || !await this.sameDirectoryUser(stored.username)) {
       throw new PremiumApiError('Sign in to SeedHost Premium first', 401);
     }
     return token;
@@ -456,8 +460,14 @@ export class PremiumClient {
     if (!res.ok) {
       throw new PremiumApiError(String(data?.error ?? 'Could not sign in to SeedHost Premium'), res.status);
     }
-    const tokenEnc = this.encodeSecret(String(data.token));
-    const account = String(data.subscription?.username ?? username);
+    this.checkAccount(epoch);
+    const expiresAt = data.expiresAt === undefined ? Date.now() + 30 * 24 * 60 * 60 * 1000 : data.expiresAt;
+    if (typeof data.token !== 'string' || !data.token || data.token.length > 4096 || /\s/.test(data.token) ||
+        !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || typeof data.subscription?.username !== 'string') {
+      throw new PremiumApiError('SeedHost Premium sent an invalid sign-in reply. Retry Premium.', 502);
+    }
+    const tokenEnc = this.encodeSecret(data.token);
+    const account = data.subscription.username;
     const previous: string[] = Array.isArray(data.previousUsernames) ? data.previousUsernames.filter((name: unknown) => typeof name === 'string' && /^[a-z0-9_]{3,24}$/.test(name)) : [];
     if (!/^[a-z0-9_]{3,24}$/.test(account) || (credentials.ticket && username && account !== username && !previous.includes(username))) throw new PremiumApiError('SeedHost Premium sent an invalid sign-in reply', 502);
     await this.commitSession(async () => {
@@ -471,10 +481,12 @@ export class PremiumClient {
         username: account,
         encryptedToken: tokenEnc.encrypted,
         plainToken: tokenEnc.plain,
-        expiresAt: Number(data.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000),
+        expiresAt,
         ...key,
         autoSyncOnStop: Boolean(prev?.baseUrl === baseUrl && (prev.username === account || previous.includes(prev.username)) && prev.autoSyncOnStop),
-      });
+      }, async () => this.checkAccount(epoch));
+      this.checkAccount(epoch);
+      this.signedOut = false;
       this.baseUrlOverride = baseUrl;
       if (prev?.baseUrl !== baseUrl || (prev.username !== account && !previous.includes(prev.username))) this.accountEpoch++;
     });
@@ -495,12 +507,14 @@ export class PremiumClient {
   }
 
   async signOut(): Promise<void> {
+    // Fence the previous login synchronously, even if preserving its only key is slow or fails.
+    this.signedOut = true;
+    this.accountEpoch++;
     await this.commitSession(async () => {
       await this.keepSyncKey(await this.readSession());
       await rm(this.sessionFile, { force: true });
       this.sessionCache = null;
       this.baseUrlOverride = this.options.baseUrl ? validatePremiumBaseUrl(this.options.baseUrl) : undefined;
-      this.accountEpoch++;
     });
   }
 
