@@ -373,6 +373,7 @@ dialog.sheet.cloud-backups-dialog {
 .cloud-world-name span { display: block; }
 .cloud-world strong { flex: none; font: var(--t-label); }
 .cloud-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--s-8); }
+#cloud-upload-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: inherit; }
 .cloud-compose { border-right: 1px solid var(--c-border); padding-right: var(--s-8); }
 .cloud-backups-dialog .cloud-field { display: grid; margin: 0; gap: var(--s-2); font: var(--t-label); }
 .cloud-field :is(input, select) { font: var(--t-body); }
@@ -406,6 +407,28 @@ dialog.sheet.cloud-backups-dialog {
   .cloud-automatic { padding-top: var(--s-4); }
   #cloud-retention { margin-top: 0; }
   #cloud-retention > :not(summary) { margin-top: var(--s-2); }
+}
+/* Keep the last restore button in reach when the usage breakdown is expanded.
+   Longer lists and zoomed views can always scroll; never crop a recovery action. */
+@media (min-width: 920px) and (max-height: 740px) {
+  .cloud-backups-body:has(#cloud-breakdown[open]) .cloud-home-row { padding-block: var(--s-2); }
+  .cloud-backups-body:has(#cloud-breakdown[open]) .cloud-all-worlds { margin-top: var(--s-2); row-gap: var(--s-2); }
+  .cloud-backups-body:has(#cloud-breakdown[open]) #cloud-lapse { padding: var(--s-4); }
+  .cloud-backups-body:has(#cloud-breakdown[open]) #cloud-upload-fields:has(#cloud-key-fields[hidden]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #cloud-upload-fields > label { align-content: space-between; }
+  #cloud-upload-fields > :not(label) { grid-column: 1 / -1; }
+  /* An older copy or a delete confirmation has more actions — keep those on their own line. */
+  .cloud-row:has(.cloud-row-actions > :nth-child(2):last-child) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s-5);
+    align-items: center;
+    padding: var(--s-4) var(--s-5);
+  }
+  .cloud-row-actions:has(> :nth-child(2):last-child) { flex-direction: column; align-items: flex-end; gap: var(--s-2); margin-top: 0; }
+  .cloud-copy { row-gap: var(--s-1); }
 }
 @media (max-width: 780px) {
   dialog.sheet.cloud-backups-dialog { width: 100vw; }

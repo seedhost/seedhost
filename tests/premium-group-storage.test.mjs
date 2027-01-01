@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calls, emit, gib, hold, openShop, plan, release, respond, tick } from './premium-dashboard-fixture.mjs';
+import { calls, changeStatus, emit, gib, hold, openShop, plan, release, respond, tick } from './premium-dashboard-fixture.mjs';
 
 const fingerprint = '1'.repeat(64);
 const hour = 3600000;
@@ -155,4 +155,67 @@ test('Turning off Cloud Sync keeps the pending reservation visible without claim
   assert.match(await p.innerText(only), /paused/i);
   assert.match(await p.innerText(only), /size unknown/i);
   assert.match(await p.innerText(only), /1\.00 GB pending/);
+});
+
+for (const inactive of [false, true]) test(`Expanded ${inactive ? 'lapsed' : 'active'} storage keeps recovery actions in view at 960 × 660`, async t => {
+  const snapshots = ['Mossy Hollow', 'Redwood Outpost'].map((serverName, i) => ({
+    id: (i ? 'd' : 'c').repeat(32), serverId: (i ? 'b' : 'a').repeat(32), serverName,
+    game: i ? 'rust' : 'minecraft', encrypted: true, keyMode: i ? 'device' : 'passphrase',
+    sizeBytes: gib, createdAt: Date.now() - i * hour, automatic: Boolean(i), note: i ? 'Auto-sync on server stop' : 'Before the winter build',
+  }));
+  const worlds = snapshots.map(s => ({ ...s, snapshotCount: 1, automaticCount: Number(s.automatic) }));
+  const status = inactive ? plan('none', 'none', { status: 'canceled', cloudSync: { usedBytes: 5 * gib, snapshotCount: 2, groupBytes: 3 * gib } }) : plan();
+  status.autoSyncOnStop = true;
+  const data = listing(inactive ? [active, released] : [active, moving, unavailable, released], {
+    snapshots, worlds, soloBytes: 2 * gib, usedBytes: 5 * gib, snapshotCount: 2,
+    retention: [{ serverId: snapshots[0].serverId, game: 'minecraft', keepAutomatic: 5 }],
+    ...(inactive ? { entitled: false, quotaBytes: 0, availableBytes: 0, pendingSoloBytes: gib } : {}),
+  });
+  const p = await show(t, data, { status, server: { group: { fingerprint, parkOnStop: true } } });
+  await p.setViewportSize({ width: 960, height: 660 });
+  await p.click(summary);
+  await tick(p);
+  const overflow = await p.locator('#cloud-backups-dialog').evaluate(d => ({
+    horizontal: d.scrollWidth - d.clientWidth, vertical: d.scrollHeight - d.clientHeight,
+    breakdown: d.querySelector('.cloud-all-worlds').scrollHeight - d.querySelector('.cloud-all-worlds').clientHeight,
+  }));
+  assert.deepEqual(overflow, { horizontal: 0, vertical: 0, breakdown: 0 });
+  assert.equal(await p.locator('#cloud-sync-note').isEditable(), !inactive);
+  assert.ok(await p.locator('#cloud-sync-auto-toggle').isEnabled(), 'can still switch automatic backups off');
+  assert.equal(await p.locator('#cloud-group-worlds li').count(), inactive ? 2 : 4);
+  const last = p.locator('#cloud-sync-list [data-action=restore]').last();
+  assert.ok(await last.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.height > 0 && box.bottom <= innerHeight && el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }), 'the final action is visible and unobstructed without scrolling');
+  await last.click();
+  assert.match(await p.innerText('#cloud-restore-preview'), /Redwood Outpost/);
+  await noWrites(p);
+});
+
+test('A lapse during portable backup setup clears hidden keys, leaves recovery and auto-off, then reopens blank on renewal', async t => {
+  const paid = plan();
+  paid.autoSyncOnStop = true;
+  const data = listing([active]);
+  const p = await show(t, data, { status: paid });
+  await p.selectOption('#cloud-key-mode', 'passphrase');
+  const fields = ['#cloud-sync-passphrase', '#cloud-sync-confirm'];
+  for (const id of fields) await p.fill(id, 'isolated fixture phrase');
+  const lapsed = plan('none', 'none', { status: 'canceled', cloudSync: { usedBytes: 2 * gib, groupBytes: 2 * gib } });
+  lapsed.autoSyncOnStop = true;
+  await respond(p, { cloudSyncList: { ...data, entitled: false, quotaBytes: 0, availableBytes: 0 } });
+  await changeStatus(p, lapsed);
+  await p.waitForSelector('#cloud-lapse');
+  assert.equal(await p.locator('#cloud-sync-note').isEditable(), false);
+  assert.equal(await p.locator('#cloud-sync-upload-btn').isVisible(), false);
+  assert.equal(await p.innerText('#cloud-upload-title'), 'Automatic backups');
+  assert.ok(await p.locator('#cloud-sync-auto-toggle').isEnabled());
+  for (const id of fields) assert.equal(await p.inputValue(id), '');
+  await respond(p, { cloudSyncList: data });
+  await changeStatus(p, paid);
+  await p.waitForSelector('#cloud-sync-upload-btn');
+  assert.equal(await p.innerText('#cloud-upload-title'), 'New backup');
+  assert.ok(await p.locator('#cloud-sync-note').isEditable());
+  for (const id of fields) assert.equal(await p.inputValue(id), '');
+  await noWrites(p);
 });

@@ -821,6 +821,13 @@
     const lapse = $('cloud-lapse');
     if (lapse) {
       lapse.hidden = !signed || !!entitled;
+      const fields = $('cloud-upload-fields');
+      if (fields) {
+        fields.hidden = !lapse.hidden;
+        put('cloud-upload-title', fields.hidden ? 'Automatic backups' : 'New backup');
+        // Restores still work after a lapse. Discard only the two upload secrets.
+        if (fields.hidden) for (const id of ['cloud-sync-passphrase', 'cloud-sync-confirm']) $(id).value = '';
+      }
       const homes = usage.groupStorage?.entries;
       const live = homes ? homes.some(row => row.state === 'serving') : usage.groupBytes > 0;
       const groupHelp = live ? ' In Sharing → Group, choose Move back to my PC. The storage grace period starts only after the move is confirmed.' : '';
@@ -972,6 +979,7 @@
     const { entitled, full } = cloudCapacity(res);
     const blocked = busy || checkingCloudAccount || !premiumData?.signedIn || !!cloudTransfer || !!cloudListError;
     const srv = appState?.server;
+    if ($('cloud-sync-note')) $('cloud-sync-note').disabled = !entitled;
     const upload = $('cloud-sync-upload-btn');
     if (upload) {
       const running = ['starting', 'running', 'stopping'].includes(srv?.state);

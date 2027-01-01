@@ -1697,25 +1697,27 @@
       <div class="cloud-columns">
         <section class="cloud-compose" aria-labelledby="cloud-upload-title">
           <h3 id="cloud-upload-title">New backup</h3>
-          <label class="cloud-field">Backup label (optional)
-            <input id="cloud-sync-note" type="text" maxlength="200" placeholder="Before adding a mod" autocomplete="off" data-hint="Visible in the backup list. Leave private details out of the label.">
-          </label>
-          <label class="cloud-field">Where can you restore?
-            <select id="cloud-key-mode" aria-describedby="cloud-key-help">
-              <option value="device">This PC only</option>
-              <option value="passphrase">Any PC · Use a passphrase</option>
-            </select>
-          </label>
-          <p id="cloud-key-help" class="field-help"></p>
-          <div id="cloud-key-fields" hidden>
-            <label class="cloud-field">New passphrase
-              <input id="cloud-sync-passphrase" type="password" maxlength="256" autocomplete="new-password" spellcheck="false" placeholder="At least 12 characters">
+          <div id="cloud-upload-fields">
+            <label class="cloud-field">Backup label (optional)
+              <input id="cloud-sync-note" type="text" maxlength="200" placeholder="Before adding a mod" autocomplete="off" data-hint="Visible in the backup list. Leave private details out of the label.">
             </label>
-            <label class="cloud-field">Confirm passphrase
-              <input id="cloud-sync-confirm" type="password" maxlength="256" autocomplete="new-password" spellcheck="false">
+            <label class="cloud-field">Where can you restore?
+              <select id="cloud-key-mode" aria-describedby="cloud-key-help">
+                <option value="device">This PC only</option>
+                <option value="passphrase">Any PC · Use a passphrase</option>
+              </select>
             </label>
+            <p id="cloud-key-help" class="field-help"></p>
+            <div id="cloud-key-fields" hidden>
+              <label class="cloud-field">New passphrase
+                <input id="cloud-sync-passphrase" type="password" maxlength="256" autocomplete="new-password" spellcheck="false" placeholder="At least 12 characters">
+              </label>
+              <label class="cloud-field">Confirm passphrase
+                <input id="cloud-sync-confirm" type="password" maxlength="256" autocomplete="new-password" spellcheck="false">
+              </label>
+            </div>
+            <button id="cloud-sync-upload-btn" type="button" class="button button-primary" disabled>Back up active server now</button>
           </div>
-          <button id="cloud-sync-upload-btn" type="button" class="button button-primary" disabled>Back up active server now</button>
           <div class="cloud-automatic">
             <label class="inline-check"><input id="cloud-sync-auto-toggle" type="checkbox"> Back up after a clean stop</label>
             <p class="field-help">All worlds on this PC. Uses this PC’s key.</p>
