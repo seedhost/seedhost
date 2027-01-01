@@ -2,7 +2,7 @@
 
 Stable release for Windows and Linux x64. Both downloads are unsigned.
 
-SeedHost 1.3.5 improves recovery from interrupted hand-offs and protects external backups when the newest local save is unreadable.
+SeedHost 1.3.5 improves recovery from interrupted hand-offs and protects external backups when the newest local save is unreadable. If the external copy fails, the warning now says whether to check the local backup or the drive.
 
 Keep an independent backup before updating. Update every PC in your hosting group, including the one that keeps it online.
 
@@ -21,5 +21,10 @@ Keep an independent backup before updating. Update every PC in your hosting grou
 **For self-hosted services**
 
 This desktop update does not change the hosted cloud service. The server code in this release requires a separate deployment. It bundles verified world files with new recovery points, tracks interrupted uploads and deletions, and checks that an object is gone before releasing its space. Storage quotas are unchanged.
+
+- A rejected or interrupted Cloud Sync upload stays counted until its removal is confirmed, including after a restart.
+- A group folder linked to a larger disk can be backed up, served, moved back and cleaned up. Any other link in the server data still stops the backup.
+- A group that has no world yet no longer blocks the service backup or its own cleanup.
+- Free space inside a database no longer counts against the backup size limit.
 
 Older service archives may contain records only. The existing 512 MiB uncompressed recovery limit now includes world data. If a new point cannot fit, the backup fails and the previous point is kept. See the [service recovery guide](https://github.com/seedhost/seedhost/blob/v1.3.5/docs/service-recovery.md) before upgrading a service.
