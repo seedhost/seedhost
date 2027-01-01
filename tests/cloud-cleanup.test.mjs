@@ -341,7 +341,8 @@ test('R9: purge skips an obsolete, never-started queue head whose manifest histo
   const queued = { ...state, uploaded: {}, revisions: [], pending: ['f'.repeat(64), a.id], notStarted: true };
   const purge = () => new GroupStorage({ objectStore: sand.store, prefix: 'groups/fixture/', dir: one.dir, quota: () => 0 }).purge();
   queued.pending.unshift('e'.repeat(64));
-  for (const unsafe of [{ ...queued, notStarted: undefined }, { ...queued, pending: ['e'.repeat(64), 'f'.repeat(64)] }, { ...queued, pending: [a.id, 'f'.repeat(64)] }]) {
+  for (const unsafe of [{ ...queued, notStarted: undefined }, { ...queued, pending: ['e'.repeat(64), 'f'.repeat(64)] },
+    { ...queued, pending: ['e'.repeat(64), 'f'.repeat(64), 'e'.repeat(64)] }, { ...queued, pending: [a.id, 'f'.repeat(64)] }]) {
     await fs.writeFile(file, JSON.stringify(unsafe));
     await assert.rejects(purge(), /ENOENT|missing|not found/i);
   }

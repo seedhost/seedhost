@@ -255,7 +255,7 @@ export class GroupStorage implements RelayStorageTier {
         try { manifest = await this.pendingManifest(this.storeDir ?? path.join(this.options.dir, 'store'), id); }
         catch (error) {
           // The same narrow exception the uploader makes: a superseded head that never started a PUT.
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.notStarted !== true || skipped >= this.state.pending.length - 1
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.notStarted !== true || id === this.state.pending.at(-1)
             || id !== this.state.pending[skipped] || this.state.revisions.some(r => r.id === id)) throw error;
           skipped++;
           continue;
