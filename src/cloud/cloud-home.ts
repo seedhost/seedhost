@@ -16,7 +16,7 @@ import { joinRelayInvite, relayLeaveGroup } from '../core/relay-client.js';
 import { validAddressLabel } from './address-router.js';
 import { GroupStorage, uniqueBytes } from './group-storage.js';
 import type { CloudObjectStore } from '../premium/storage.js';
-import { readGroupAuthority, readGroupRegistry, type CloudGroupRecord } from './group-records.js';
+import { objectPrefix, readGroupAuthority, readGroupRegistry, type CloudGroupRecord } from './group-records.js';
 
 export type { CloudGroupRecord } from './group-records.js';
 export interface CloudGroupView {
@@ -63,6 +63,7 @@ export class CloudHome {
   private records: CloudGroupRecord[] = [];
   private recordWrites: Promise<void> = Promise.resolve();
   private purgeTimer: NodeJS.Timeout | undefined;
+  private readonly purging = new Map<CloudGroupRecord, Promise<void>>();
   /** Groups SeedHost Cloud keeps online now (released groups only wait for their durable copy to be deleted). */
   private get active(): CloudGroupRecord[] { return this.records.filter(r => !r.releasedAt); }
   private readonly pending = new Set<string>();
@@ -71,7 +72,14 @@ export class CloudHome {
   private quotaSource: ((owner: string) => number) | undefined;
   private closed = false;
 
-  constructor(readonly root: string, private readonly options: CloudHomeOptions) {}
+  readonly releaseGraceMs: number;
+
+  constructor(readonly root: string, private readonly options: CloudHomeOptions) {
+    this.releaseGraceMs = options.releaseGraceMs ?? 7 * 24 * 60 * 60 * 1000;
+    if (!Number.isSafeInteger(this.releaseGraceMs) || this.releaseGraceMs < 0 || !Number.isSafeInteger(Date.now() + this.releaseGraceMs)) {
+      throw new Error('Invalid cloud storage grace period');
+    }
+  }
 
   get fingerprint(): string { return this.options.identity.fingerprint; }
   get suffix(): string { return this.options.suffix; }
@@ -136,7 +144,7 @@ export class CloudHome {
     const job: Job = { group, label, owner: input.owner, state: 'moving', error: null, since: Date.now() };
     this.jobs.set(group, job);
     void this.takeOver(input).then(() => { this.jobs.delete(group); }, (error) => {
-      if (this.records.some(r => r.group === group)) { this.jobs.delete(group); return; }
+      if (this.active.some(r => r.group === group)) { this.jobs.delete(group); return; }
       job.state = 'failed'; job.error = clean(error);
       this.log(`Taking over ${label} failed: ${job.error}`);
     });
@@ -159,7 +167,7 @@ export class CloudHome {
       out.push({ group: record.group, label: record.label, address: `${record.label}.${this.options.suffix}`, state: served ? 'serving' : 'moving', error: null,
         custody, cloudBytes: s?.cloudBytes ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: this.serviceProblem(record, served), since: record.since });
     }
-    for (const job of this.jobs.values()) if (job.owner === owner && !this.records.some(r => r.group === job.group)) out.push(this.statusOf(job));
+    for (const job of this.jobs.values()) if (job.owner === owner && !this.active.some(r => r.group === job.group)) out.push(this.statusOf(job));
     return out;
   }
 
@@ -189,11 +197,13 @@ export class CloudHome {
         throw new Error(`SeedHost Cloud data for ${record.label} was restored to a different folder. Restore it to its original location or reconcile the group before starting. Nothing was served or deleted.`);
       }
     }
+    // Never let a timestamp alone retire a live group, even after an operator restore.
+    for (const record of this.records) if (record.releasedAt) await readGroupAuthority(record, this.options.vault);
     await removeStagedHomes(this.groupsDir);
     for (const record of this.active) {
       try { await this.finishAndServe(record); }
       catch (error) {
-        if (/now runs on another member/i.test(String((error as Error)?.message))) await this.release(record.group);
+        if (/now runs on another member/i.test(String((error as Error)?.message))) await this.release(record);
         else this.log(`Group ${record.label} is not served yet: ${clean(error)}`);
       }
     }
@@ -251,11 +261,15 @@ export class CloudHome {
     const invite = decodeInvite(String(input.invite));
     const group = invite.relayFingerprint;
     if (this.active.some(r => r.group === group)) throw new Error('SeedHost Cloud already keeps this group online.');
-    // A group that came back after an earlier stay starts fresh; its old copy is deleted first.
-    for (const old of this.records.filter(r => r.group === group && r.releasedAt)) await this.purge(old);
+    if ([...this.pending].some(p => p.startsWith(group + ':'))) throw new Error('SeedHost Cloud is already taking over this group.');
+    // An invitation is not authority to delete the old copy. A new stay gets its own keys,
+    // even if a cleanup of the previous stay finishes while this PC is waiting for approval.
+    const returning = this.records.some(r => r.group === group);
     const lock = `${group}:${label}`;
     this.pending.add(lock);
     const me = this.options.identity;
+    const job = this.jobs.get(group);
+    const ownerName = () => job?.state === 'moving' ? job.owner : input.owner;
     let peer: { fingerprint: string; host: string; port: number } | undefined;
     let root: string | undefined;
     try {
@@ -268,7 +282,7 @@ export class CloudHome {
         try {
           await receiveGroupHome(me, peer, root, this.options.vault, snapshot => {
             if (!this.quotaSource && !this.options.quotaFor) return; // No Premium service attached.
-            const owner = this.jobs.get(group)?.owner ?? input.owner;
+            const owner = ownerName();
             const remaining = this.quotaFor(owner) - this.ownerBytes(owner, group) - this.reservedBytes(owner, group);
             const bytes = snapshot ? uniqueBytes([snapshot]) : 0;
             if (remaining <= 0 || bytes > remaining) {
@@ -283,7 +297,8 @@ export class CloudHome {
           await new Promise(resolve => setTimeout(resolve, 500));
         }
       }
-      const record: CloudGroupRecord = { group, label, owner: String(this.incoming.get(group)?.owner ?? this.jobs.get(group)?.owner ?? input.owner ?? '').slice(0, 64), root, since: Date.now() };
+      const record: CloudGroupRecord = { group, label, owner: String(this.incoming.get(group)?.owner ?? ownerName() ?? '').slice(0, 64),
+        root, since: Date.now(), ...(returning ? { objectHome: path.basename(root) } : {}) };
       // From here the move may already be committed: the record must survive so a restart finishes serving it.
       this.records.push(record);
       await this.saveRecords();
@@ -292,7 +307,7 @@ export class CloudHome {
       this.log(`Now keeping ${label} online.`);
       return { group, label, state: 'serving' };
     } catch (error) {
-      if (!this.records.some(r => r.group === group)) {
+      if (!this.active.some(r => r.group === group)) {
         if (root) await rm(root, { recursive: true, force: true }).catch(() => undefined);
         if (peer) {
           await relayKeepOnlineWithdraw(me, peer).catch(() => undefined);
@@ -311,7 +326,7 @@ export class CloudHome {
     if (await readPendingHome(record.root)) {
       const age = Date.now() - (await stat(path.join(record.root, 'home-pending.json')).then(s => s.mtimeMs).catch(() => Date.now()));
       const result = await finishHomeMove(this.options.identity, record.root, { markerAgeMs: age });
-      if (result === 'cancelled') { await this.forget(record.group); throw new Error('The group cancelled the move'); }
+      if (result === 'cancelled') { await this.saveRecords(undefined, record); throw new Error('The group cancelled the move'); }
       if (result === 'waiting') throw new Error('Waiting for the old PC to confirm the move');
     }
     try { await access(path.join(record.root, 'always-on.json')); }
@@ -321,7 +336,7 @@ export class CloudHome {
     let storage: GroupStorage | undefined;
     if (this.options.objectStore) {
       storage = new GroupStorage({
-        objectStore: this.options.objectStore, prefix: `groups/${record.group}/`, dir: record.root,
+        objectStore: this.options.objectStore, prefix: objectPrefix(record), dir: record.root,
         quota: () => this.groupQuota(record),
         admissionQuota: () => Math.max(0, this.groupQuota(record) - this.reservedBytes(record.owner, record.group)),
         log: line => this.log(`${record.label}: ${line}`),
@@ -343,7 +358,7 @@ export class CloudHome {
       const relay = host.groupRelay;
       if (relay) {
         const previous = relay.onMovedAway;
-        relay.onMovedAway = async () => { await previous?.(); await this.release(record.group); };
+        relay.onMovedAway = async () => { await previous?.(); await this.release(record); };
       }
       // Only publish the endpoint once the last startup step succeeds. A failed queue write
       // closes the host below and must not leave the router or the owner's card pointing at it.
@@ -354,13 +369,13 @@ export class CloudHome {
   }
 
   /** The group now runs on a member's PC (the move committed): stop serving it and its address; delete later. */
-  private async release(group: string): Promise<void> {
-    const record = this.records.find(r => r.group === group && !r.releasedAt);
-    if (!record) return;
-    // First, so a start that is still finishing sees it and doesn't publish a host that is being closed.
-    record.releasedAt = Date.now();
-    const served = this.served.get(group);
-    this.served.delete(group);
+  private async release(record: CloudGroupRecord): Promise<void> {
+    if (record.releasedAt || !this.records.includes(record)) return;
+    // A delayed callback is tied to its own stay. It cannot release a later home.
+    record.releasedAt = Math.max(Date.now(), record.since);
+    record.purgeAfter = record.releasedAt + this.releaseGraceMs;
+    const served = this.served.get(record.group);
+    this.served.delete(record.group);
     await served?.host.close().catch(() => undefined);
     await served?.storage?.close().catch(() => undefined);
     await this.saveRecords();
@@ -369,31 +384,35 @@ export class CloudHome {
   }
 
   private async purgeDue(): Promise<void> {
-    const grace = this.options.releaseGraceMs ?? 7 * 24 * 60 * 60 * 1000;
-    for (const record of this.records.filter(r => r.releasedAt && Date.now() - r.releasedAt >= grace)) await this.purge(record);
+    for (const record of this.records) {
+      if (!record.releasedAt || Date.now() < (record.purgeAfter ?? record.releasedAt + this.releaseGraceMs)) continue;
+      const running = this.purging.get(record);
+      if (running) { await running; continue; }
+      const task = this.purge(record).finally(() => this.purging.delete(record));
+      this.purging.set(record, task);
+      await task;
+    }
   }
 
   private async purge(record: CloudGroupRecord): Promise<void> {
     if (!await this.rootIsHere(record.root)) throw new Error('The group folder moved. Check the storage location before retrying cleanup.');
+    await readGroupAuthority(record, this.options.vault);
     if (this.options.objectStore) {
-      await new GroupStorage({ objectStore: this.options.objectStore, prefix: `groups/${record.group}/`, dir: record.root, quota: () => 0 }).purge();
+      await new GroupStorage({ objectStore: this.options.objectStore, prefix: objectPrefix(record), dir: record.root, quota: () => 0 }).purge();
     }
+    // If registry publication fails, the expired home and its deletion index remain retryable.
+    await this.saveRecords(undefined, record);
     await rm(record.root, { recursive: true, force: true, maxRetries: 5 });
-    this.records = this.records.filter(r => r !== record);
-    await this.saveRecords();
   }
 
-  private async forget(group: string): Promise<void> {
-    this.records = this.records.filter(r => r.group !== group);
-    await this.saveRecords();
-  }
-
-  private saveRecords(move?: { from: string; to: string }): Promise<void> {
+  private saveRecords(move?: { from: string; to: string }, retire?: CloudGroupRecord): Promise<void> {
     // Keep saves in order. An older filesystem operation must not resurrect a home or reverse an account move.
     const write = this.recordWrites.then(async () => {
       if (!move || this.records.some(row => row.owner === move.from)) {
-        const groups = this.records.map(row => move && row.owner === move.from ? { ...row, owner: move.to } : row);
-        await durableWriteJson(this.recordsFile, { version: 1, groups }, { ensureDir: true, verify: true });
+        const groups = this.records.filter(row => row !== retire).map(row => move && row.owner === move.from ? { ...row, owner: move.to } : row);
+        const version = groups.some(row => row.objectHome || row.purgeAfter !== undefined) ? 2 : 1;
+        await durableWriteJson(this.recordsFile, { version, groups }, { ensureDir: true, verify: true });
+        if (retire) this.records = this.records.filter(row => row !== retire);
       }
       if (!move) return;
       // Only publish an account change in memory after disk verification. A failed login can retry it safely.
@@ -425,6 +444,7 @@ export class CloudHome {
       await served.storage?.close().catch(() => undefined);
     }
     this.served.clear();
+    await Promise.allSettled(this.purging.values());
     await this.recordWrites;
   }
 }

@@ -1,7 +1,7 @@
 import { createHash, X509Certificate } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
-import { checkGroupLedger, parseGroupRegistry } from '../cloud/group-records.js';
+import { checkGroupLedger, parseGroupRegistry, verifyRelease } from '../cloud/group-records.js';
 import { decodeStoredIdentity, type IdentityVault } from '../core/identity-store.js';
 import type { OwnershipState } from '../core/ownership.js';
 import { fingerprintOK, parseRelayConfig } from '../core/relay-friends-store.js';
@@ -74,6 +74,7 @@ export function verifyGroupRecords(files: readonly { path: string; data: Buffer 
       };
       if (verifyIdentity(read('identity.json'), options) !== record.group) throw new Error('Mismatched group identity');
       const relay = parseRelayConfig(JSON.parse(read('relay.json')), record.label);
+      verifyRelease(record, relay);
       const storage = get('cloud-storage.json') ? JSON.parse(read('cloud-storage.json')) : undefined;
       if (storage && (storage.version !== 1 || !Array.isArray(storage.revisions) || !Array.isArray(storage.pending) ||
           !storage.uploaded || typeof storage.uploaded !== 'object' || Array.isArray(storage.uploaded))) throw new Error('Bad storage index');

@@ -5,25 +5,48 @@ import { OwnershipLedger, type OwnershipState } from '../core/ownership.js';
 import { fingerprintOK, parseRelayConfig, type RelayConfig } from '../core/relay-friends-store.js';
 import { validAddressLabel } from './address-router.js';
 
-export interface CloudGroupRecord { group: string; label: string; owner: string; root: string; since: number; releasedAt?: number }
+export interface CloudGroupRecord {
+  group: string; label: string; owner: string; root: string; since: number; releasedAt?: number;
+  /** Version 2: a fixed cleanup deadline, and an isolated prefix on return during grace. */
+  purgeAfter?: number; objectHome?: string;
+}
+
+export function objectPrefix(record: CloudGroupRecord): string {
+  return `groups/${record.group}/` + (record.objectHome ? `homes/${record.objectHome}/` : '');
+}
+
+export function verifyRelease(record: CloudGroupRecord, relay: RelayConfig): void {
+  if (record.releasedAt && relay.movedTo?.done !== true) {
+    throw new Error('The cloud release has no confirmed move. Check the group records before cleanup.');
+  }
+}
 
 /** Never filter damaged entries: doing so frees an address and drops its home on the next save. */
 export function parseGroupRegistry(text: string): CloudGroupRecord[] {
   const invalid = () => new Error('Damaged cloud group list. Restore the service records before starting.');
   let value: { version: number; groups: CloudGroupRecord[] };
   try { value = JSON.parse(text); } catch { throw invalid(); }
-  if (value?.version !== 1 || !Array.isArray(value.groups)) throw invalid();
-  const addresses = new Set<string>(), ids = new Set<string>(), homes = new Set<string>();
+  if ((value?.version !== 1 && value?.version !== 2) || !Array.isArray(value.groups)) throw invalid();
+  const addresses = new Set<string>(), active = new Set<string>(), homes = new Set<string>(), prefixes = new Set<string>();
   for (const row of value.groups) {
     if (!fingerprintOK(row?.group) || typeof row.label !== 'string' || !validAddressLabel(row.label) ||
         typeof row.root !== 'string' || !row.root || row.root.includes('\0') || typeof row.owner !== 'string' ||
         !Number.isSafeInteger(row.since) || row.since < 0 ||
-        (row.releasedAt !== undefined && (!Number.isSafeInteger(row.releasedAt) || row.releasedAt <= 0))) throw invalid();
+        (row.releasedAt !== undefined && (!Number.isSafeInteger(row.releasedAt) || row.releasedAt <= 0 || row.releasedAt < row.since)) ||
+        (row.purgeAfter !== undefined && (!row.releasedAt || !Number.isSafeInteger(row.purgeAfter) || row.purgeAfter < row.releasedAt)) ||
+        (value.version === 1 && (row.objectHome !== undefined || row.purgeAfter !== undefined))) throw invalid();
     const home = path.win32.basename(row.root).toLowerCase();
-    if (!home || ids.has(row.group) || homes.has(home) || (!row.releasedAt && addresses.has(row.label))) throw invalid();
-    ids.add(row.group);
+    if (row.objectHome !== undefined && (row.objectHome !== home || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(home))) throw invalid();
+    // Several old stays can coexist, never two active homes, directories or object namespaces.
+    const prefix = objectPrefix(row);
+    if (!home || home === '.' || home === '..' || homes.has(home) || prefixes.has(prefix)) throw invalid();
     homes.add(home);
-    if (!row.releasedAt) addresses.add(row.label);
+    prefixes.add(prefix);
+    if (!row.releasedAt) {
+      if (active.has(row.group) || addresses.has(row.label)) throw invalid();
+      active.add(row.group);
+      addresses.add(row.label);
+    }
   }
   return value.groups;
 }
@@ -62,6 +85,7 @@ export async function readGroupAuthority(row: CloudGroupRecord, vault: IdentityV
   const identity = decodeStoredIdentity(await required('identity.json'), vault);
   if (identity.fingerprint !== row.group) throw new Error('The stored group identity does not match');
   const relay = parseRelayConfig(JSON.parse(await required('relay.json')), row.label);
+  verifyRelease(row, relay);
   const ledger = path.join(row.root, 'ownership.sqlite');
   const stat = await lstat(ledger).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
