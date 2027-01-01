@@ -718,52 +718,61 @@
           </div>
 
           <div id="premium-view-builder" class="premium-view">
-            <div class="premium-presets" aria-label="Quick plan presets">
-              <span class="premium-presets-label">Quick picks:</span>
-              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none">Server Engineer <strong>$2.50</strong></button>
-              <button type="button" class="premium-preset-pill" data-preset-agent="none" data-preset-sync="sync_15gb">Cloud Sync <strong>$2.50</strong></button>
-              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="sync_15gb">Starter Bundle <strong>$5.00</strong> <span class="premium-pill-tag">Popular</span></button>
-              <button type="button" class="premium-preset-pill" data-preset-agent="agent_pro" data-preset-sync="sync_50gb">Power Host <strong>$10.00</strong></button>
+            <div class="premium-presets" role="group" aria-label="Quick picks · monthly prices">
+              <span class="premium-presets-label">Quick picks</span>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="none" aria-pressed="false">
+                <span>Server Engineer</span><strong></strong><small>Standard only</small>
+              </button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="none" data-preset-sync="sync_15gb" aria-pressed="false">
+                <span>Cloud Sync</span><strong></strong><small>15 GB only</small>
+              </button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_starter" data-preset-sync="sync_15gb" aria-pressed="false">
+                <span>Starter Bundle</span><strong></strong><small>Standard + 15 GB</small>
+              </button>
+              <button type="button" class="premium-preset-pill" data-preset-agent="agent_pro" data-preset-sync="sync_50gb" aria-pressed="false">
+                <span>Power Host</span><strong></strong><small>Pro + 50 GB</small>
+              </button>
             </div>
 
             <div class="premium-storefront">
               <div class="premium-modules">
                 <section class="card premium-module-card" aria-labelledby="mod-agent-title">
                   <div class="premium-module-head">
-                    <span class="premium-module-icon is-ai" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span>
+                    <span class="premium-module-icon" aria-hidden="true"><svg class="icon"><use href="#i-sliders"/></svg></span>
                     <div class="premium-module-copy">
                       <div class="premium-module-title-row">
                         <h2 id="mod-agent-title">Agentic Server Engineer</h2>
                         <span class="agent-model-chip">DeepSeek V4.1 Flash</span>
                       </div>
-                      <p class="field-help">Finds why your server crashed or lagged, then fixes it with your OK.</p>
+                      <p class="field-help">Check crashes, lag and mods. Review fixes before applying.</p>
                     </div>
                   </div>
                   <div id="modular-agent-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-agent-title"></div>
                   <ul class="premium-perks-list" aria-label="Agentic Server Engineer features">
                     <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Reads logs, configs, mods &amp; Rust plugins</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Shows each change and backs up first</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Always asks before anything destructive</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Shows exactly what each fix will change</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Destructive actions always need approval</span></li>
                   </ul>
                 </section>
 
                 <section class="card premium-module-card" aria-labelledby="mod-sync-title">
                   <div class="premium-module-head">
-                    <span class="premium-module-icon is-sync" aria-hidden="true"><svg class="icon"><use href="#i-backup"/></svg></span>
+                    <span class="premium-module-icon" aria-hidden="true"><svg class="icon"><use href="#i-backup"/></svg></span>
                     <div class="premium-module-copy">
                       <div class="premium-module-title-row">
                         <h2 id="mod-sync-title">Cloud Sync &amp; Storage</h2>
                         <span class="badge">Encrypted</span>
                       </div>
-                      <p class="field-help">Off-site backups of your worlds that you can restore on any PC.</p>
+                      <p class="field-help">Encrypted solo backups. Use a passphrase to restore on another PC.</p>
                     </div>
                   </div>
                   <div id="modular-sync-tiers" class="modular-tier-grid" role="radiogroup" aria-labelledby="mod-sync-title"></div>
                   <ul class="premium-perks-list" aria-label="Cloud Sync features">
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Can back up every time you stop your server</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Backups are encrypted on your PC (AES-256)</span></li>
-                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Restore a Minecraft or Rust world on another PC</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Back up automatically on a clean stop</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span id="premium-keep-value">Store Minecraft &amp; Rust backups off this PC</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span id="premium-home-value">Restore a separate copy without replacing your world</span></li>
                   </ul>
+                  <div class="premium-group-line" data-hint="The group address stays online between hosts. A member’s PC runs the game."><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg><span id="premium-group-value">Cloud Groups · &lt;name&gt;.play.seedhost.org</span></div>
                 </section>
               </div>
 
@@ -773,11 +782,36 @@
                     <h2>Your Plan</h2>
                     <span id="premium-plan-badge" class="badge">Customizing</span>
                   </div>
-                  <ul id="modular-receipt-items" class="premium-receipt-items" aria-label="Selected add-ons"></ul>
+                  <ul id="modular-receipt-items" class="premium-receipt-items" aria-label="Selected add-ons">
+                    <li class="premium-receipt-row">
+                      <div class="premium-line-price"><strong>Agentic Server Engineer</strong><span id="premium-agent-price"></span></div>
+                      <span id="premium-agent-detail" class="premium-line-detail"></span>
+                      <div id="premium-agent-allowance" class="premium-allowance" hidden>
+                        <div class="premium-track" aria-hidden="true"><span id="premium-agent-fill"></span><span id="premium-agent-held"></span></div>
+                        <span id="premium-agent-usage"></span>
+                      </div>
+                      <button type="button" class="text-button premium-jump" id="premium-open-engineer" hidden>Open Server Engineer</button>
+                    </li>
+                    <li class="premium-receipt-row">
+                      <div class="premium-line-price"><strong>Cloud Sync &amp; Storage</strong><span id="premium-cloud-price"></span></div>
+                      <span id="premium-cloud-detail" class="premium-line-detail"></span>
+                      <div id="premium-cloud-allowance" class="premium-allowance" hidden>
+                        <div class="premium-track" aria-hidden="true"><span id="premium-cloud-fill"></span><span id="premium-cloud-held"></span></div>
+                        <span id="premium-cloud-usage"></span>
+                      </div>
+                      <button type="button" class="text-button premium-jump" id="premium-manage-cloud" aria-haspopup="dialog" hidden>Manage Cloud Backups</button>
+                    </li>
+                  </ul>
+                  <p id="premium-rate-note" class="field-help" hidden>Add-ons show list prices. The total uses your current rate.</p>
+                  <div id="premium-plan-change" class="premium-plan-change" hidden>
+                    <strong id="premium-price-change"></strong>
+                    <span id="premium-change-impact"></span>
+                    <button id="premium-revert-btn" type="button" class="text-button">Reset selection</button>
+                  </div>
                   <div class="premium-receipt-divider" aria-hidden="true"></div>
                   <div class="premium-receipt-total-row">
                     <span>Monthly total</span>
-                    <div id="modular-total-price" class="modular-total">$0.00/mo</div>
+                    <div id="modular-total-price" class="modular-total" aria-live="polite" aria-atomic="true">$0.00/mo</div>
                   </div>
                   <div id="premium-billing-alert" class="premium-billing-alert" hidden>
                     <p id="premium-billing-alert-text" class="field-help"></p>
@@ -791,10 +825,10 @@
                     </div>
                   </div>
                   <button id="premium-checkout-btn" type="button" class="button button-primary button-large premium-cta" disabled>Select an add-on</button>
-                  <p class="premium-receipt-fine">Before tax; applicable tax added at checkout. Changes are prorated. Cancel anytime and keep access through the paid period.</p>
+                  <p class="premium-receipt-fine">Monthly prices in USD. Tax added at checkout.</p>
                   <div class="premium-free-box">
                     <strong>Always free in SeedHost</strong>
-                    <p class="field-help">Minecraft &amp; Rust hosting, hosting groups, public addresses and local backups.</p>
+                    <p class="field-help">Minecraft &amp; Rust hosting, groups, public addresses and local backups.</p>
                   </div>
                 </div>
               </aside>

@@ -6,12 +6,25 @@
   const api = () => window.seedhost;
   const toast = (msg, kind = 'info') => window.seedToast?.(msg, kind, 3600);
 
-  const TIER_UI = {
-    agent_starter: { shortName: 'Standard', badge: 'Popular', desc: 'Everyday crash fixes, lag checks & config edits' },
-    agent_pro: { shortName: 'Pro', badge: '2× allowance', desc: 'Double monthly AI allowance for big modpacks & Rust' },
-    sync_15gb: { shortName: '15 GB', badge: 'Most worlds', desc: 'Room for 1–3 typical Minecraft or Rust worlds' },
-    sync_50gb: { shortName: '50 GB', badge: 'Big packs', desc: 'Great for large modpacks & long wipe history' },
-  };
+  const tierNames = { none: 'Not included', agent_starter: 'Standard', agent_pro: 'Pro', sync_15gb: '15 GB', sync_50gb: '50 GB' };
+  const tierViews = new WeakMap();
+  function put(id, value) {
+    const el = $(id);
+    if (el && el.textContent !== value) el.textContent = value;
+  }
+  function part(tag, className, text) {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+  const fmtUsage = micro => micro > 0 && micro < 10_000 ? '<$0.01' : fmtUsd(Math.round(micro / 10_000));
+  function fillTrack(id, used, held, total) {
+    const width = n => Math.max(0, Math.min(100, (Number(n) || 0) / (total || 1) * 100));
+    const solid = $(id + '-fill'), pending = $(id + '-held');
+    if (solid) solid.style.width = `${width(used)}%`;
+    if (pending) pending.style.width = `${Math.min(100 - width(used), width(held))}%`;
+  }
 
   // The first state event may have arrived before this deferred script loaded.
   let appState = window.seedDashboard?.currentState?.() ?? null, agentWorldEpoch = 0;
@@ -335,127 +348,150 @@
     renderModularBuilder();
   }
 
+  // Polls must not replace a focused radio or close a screen reader's current group.
+  function tierCards(containerId, category, plans, fallback) {
+    const container = $(containerId);
+    if (!container) return;
+    const key = JSON.stringify(plans);
+    if (tierViews.get(container) !== key) {
+      const buttons = [{ id: 'none', priceCents: 0 }, ...plans].map(plan => {
+        const { id } = plan;
+        const btn = part('button', 'modular-tier');
+        btn.type = 'button';
+        btn.setAttribute('role', 'radio');
+        btn.dataset.category = category;
+        btn.dataset.tier = id;
+        const top = part('span', 'modular-tier-top');
+        const dot = part('span', 'modular-tier-radio');
+        dot.setAttribute('aria-hidden', 'true');
+        top.append(dot, part('span', 'modular-tier-name', tierNames[id] || plan.name));
+        const desc = id === 'none' ? fallback : category === 'agent'
+          ? `${fmtUsd(plan.apiBudgetCents)} monthly AI allowance`
+          : id === 'sync_15gb' ? 'For everyday backups' : 'More room for large worlds';
+        btn.append(top, part('span', 'modular-tier-price', id === 'none' ? 'Free' : `${fmtUsd(plan.priceCents)}/mo`),
+          part('span', 'modular-tier-sub', desc));
+        btn.addEventListener('click', () => {
+          draftSelection = { ...draftSelection, [category]: id };
+          renderModularBuilder();
+        });
+        btn.addEventListener('keydown', ev => {
+          const index = buttons.indexOf(btn), n = buttons.length;
+          const target = { ArrowLeft: (index + n - 1) % n, ArrowUp: (index + n - 1) % n,
+            ArrowRight: (index + 1) % n, ArrowDown: (index + 1) % n, Home: 0, End: n - 1 }[ev.key];
+          if (!Number.isInteger(target) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+          ev.preventDefault();
+          buttons[target].click();
+          buttons[target].focus();
+        });
+        return btn;
+      });
+      container.replaceChildren(...buttons);
+      tierViews.set(container, key);
+    }
+    for (const button of container.children) {
+      const selected = button.dataset.tier === draftSelection[category];
+      button.tabIndex = selected ? 0 : -1;
+      button.classList.toggle('is-selected', selected);
+      button.setAttribute('aria-checked', String(selected));
+    }
+  }
+
+  function selectedPlan(catalog, selection) {
+    const agent = catalog.agentPlans.find(plan => plan.id === selection.agent);
+    const cloud = catalog.cloudSyncPlans.find(plan => plan.id === selection.cloudSync);
+    const items = [agent, cloud].filter(Boolean);
+    return { agent, cloud, items, cents: items.reduce((sum, item) => sum + item.priceCents, 0) };
+  }
+
+  // Usage is live for the purchased plan. Never paint an upgrade as already granted.
+  function showReceiptLine(which, item, previous, sub, changing) {
+    const id = `premium-${which}`;
+    const agent = which === 'agent';
+    const name = tier => tierNames[tier?.id || 'none'] || tier.name;
+    const label = changing && name(item) !== name(previous) ? `${name(previous)} → ${name(item)}` : name(item);
+    const groups = sub?.cloudSync?.groupsAvailable;
+    const detail = agent ? `${fmtUsd(item?.apiBudgetCents)} monthly AI allowance`
+      : groups === false ? 'Solo backups' : groups ? 'Cloud Groups included' : 'Cloud Groups where available';
+    put(`${id}-price`, item ? `${fmtUsd(item.priceCents)}/mo` : '$0.00');
+    put(`${id}-detail`, item ? `${label} · ${detail}` : label);
+    const ent = sub?.entitlements;
+    const owned = ent?.active && (agent ? ent.agentTier && ent.agentTier !== 'none' : ent.cloudSyncTier && ent.cloudSyncTier !== 'none');
+    const active = premiumData?.signedIn && !checkingCloudAccount;
+    const action = $(agent ? 'premium-open-engineer' : 'premium-manage-cloud');
+    if (action) action.hidden = !active || changing || !(owned || (!agent && sub?.cloudSync?.snapshotCount > 0));
+    const meter = $(`${id}-allowance`);
+    if (!meter) return;
+    const used = agent ? sub?.aiUsage?.spendMicroUsd : sub?.cloudSync?.usedBytes;
+    const held = agent ? sub?.aiUsage?.reservedMicroUsd : sub?.cloudSync?.reservedBytes;
+    const budget = agent ? sub?.aiUsage?.budgetMicroUsd : sub?.cloudSync?.quotaBytes;
+    meter.hidden = !(active && owned && !changing && budget > 0 && Number.isFinite(used));
+    fillTrack(id, meter.hidden ? 0 : used, meter.hidden ? 0 : held, budget);
+    const amount = agent ? fmtUsage : fmtBytes;
+    put(`${id}-usage`, meter.hidden ? '' : `${amount(used)} used${held > 0 ? ` · ${amount(held)} pending` : ''}`);
+  }
+
+  function showPlanChange(sub, next, previous, changing) {
+    const preview = $('premium-plan-change');
+    if (!preview) return;
+    preview.hidden = !changing;
+    if (!changing) {
+      put('premium-price-change', '');
+      put('premium-change-impact', '');
+      return;
+    }
+    const cancel = !next.items.length;
+    const from = `${fmtUsd(previous.cents)}/mo`, to = `${fmtUsd(next.cents)}/mo`;
+    put('premium-price-change', `${from} → ${to}${cancel ? '' : ' · Prorated'}`);
+    const used = sub.cloudSync?.usedBytes;
+    const notes = [];
+    if (cancel) notes.push('Keep your add-ons through the end of the paid period.');
+    else {
+      if (next.cents > previous.cents) notes.push('Stripe may charge the difference now.');
+      else notes.push('Stripe adjusts your next invoice.');
+      if (sub.cancelAtPeriodEnd) notes.push('Updating also resumes renewal.');
+    }
+    if (!next.cloud && previous.cloud) notes.push('New uploads stop. You can still restore.');
+    else if (used > next.cloud?.quotaBytes) notes.push(`${fmtBytes(used)} exceeds ${next.cloud.quotaGb} GB. Free space to resume uploads.`);
+    put('premium-change-impact', notes.join(' '));
+  }
+
   function renderModularBuilder() {
     const catalog = premiumData?.catalog;
     if (!catalog) return;
-
-    const buildTierCards = (containerId, category, plans, noneDesc) => {
-      const container = $(containerId);
-      if (!container) return;
-      container.replaceChildren();
-
-      const mkTile = ({ id, name, priceLabel, desc, badgeText = '', isNone = false }) => {
-        const selected = draftSelection[category] === id;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.role = 'radio';
-        btn.setAttribute('aria-checked', selected ? 'true' : 'false');
-        btn.className = `modular-tier${selected ? ' is-selected' : ''}${isNone ? ' is-none' : ''}`;
-        btn.dataset.category = category;
-        btn.dataset.tier = id;
-
-        const top = document.createElement('div');
-        top.className = 'modular-tier-top';
-        const dot = document.createElement('span');
-        dot.className = 'modular-tier-radio';
-        dot.setAttribute('aria-hidden', 'true');
-        top.append(dot);
-        if (badgeText) {
-          const tag = document.createElement('span');
-          tag.className = 'modular-tier-badge';
-          tag.textContent = badgeText;
-          top.append(tag);
-        }
-
-        const nm = document.createElement('div');
-        nm.className = 'modular-tier-name';
-        nm.textContent = name;
-
-        const pr = document.createElement('div');
-        pr.className = 'modular-tier-price';
-        pr.textContent = priceLabel;
-
-        const sub = document.createElement('span');
-        sub.className = 'modular-tier-sub';
-        sub.textContent = desc;
-
-        btn.append(top, nm, pr, sub);
-        btn.addEventListener('click', () => {
-          draftSelection[category] = id;
-          renderModularBuilder();
-        });
-        container.append(btn);
-      };
-
-      mkTile({ id: 'none', name: 'Not included', priceLabel: '$0', desc: noneDesc, isNone: true });
-      for (const p of plans) {
-        const ui = TIER_UI[p.id];
-        mkTile({
-          id: p.id,
-          name: ui?.shortName || p.name,
-          priceLabel: `${fmtUsd(p.priceCents)}/mo`,
-          desc: ui?.desc || p.tagline,
-          badgeText: ui?.badge || '',
-        });
-      }
-    };
-
-    buildTierCards('modular-agent-tiers', 'agent', catalog.agentPlans, 'Fix problems yourself');
-    buildTierCards('modular-sync-tiers', 'cloudSync', catalog.cloudSyncPlans, 'Local backups only');
-
-    // Sync Quick Pick preset pills highlight
+    tierCards('modular-agent-tiers', 'agent', catalog.agentPlans, 'Manual troubleshooting');
+    tierCards('modular-sync-tiers', 'cloudSync', catalog.cloudSyncPlans, 'Local backups on this PC');
     for (const pill of document.querySelectorAll('.premium-preset-pill')) {
-      const match = pill.dataset.presetAgent === draftSelection.agent && pill.dataset.presetSync === draftSelection.cloudSync;
+      const { presetAgent: agent, presetSync: cloudSync } = pill.dataset;
+      const plan = selectedPlan(catalog, { agent, cloudSync });
+      const match = agent === draftSelection.agent && cloudSync === draftSelection.cloudSync;
       pill.classList.toggle('is-active', match);
+      pill.setAttribute('aria-pressed', String(match));
+      pill.disabled = (agent !== 'none' && !plan.agent) || (cloudSync !== 'none' && !plan.cloud);
+      const price = pill.querySelector('strong'), label = `${fmtUsd(plan.cents)}/mo`;
+      if (price && price.textContent !== label) price.textContent = label;
     }
-
-    // Build itemized "Your Plan" receipt
-    const selectedItems = [];
-    const a = catalog.agentPlans.find((p) => p.id === draftSelection.agent);
-    const s = catalog.cloudSyncPlans.find((p) => p.id === draftSelection.cloudSync);
-    if (a) selectedItems.push({ group: 'Agentic Server Engineer', tier: TIER_UI[a.id]?.shortName || a.name, fullName: a.name, priceCents: a.priceCents });
-    if (s) selectedItems.push({ group: 'Cloud Sync & Storage', tier: TIER_UI[s.id]?.shortName || s.name, fullName: s.name, priceCents: s.priceCents });
-    const totalCents = selectedItems.reduce((sum, item) => sum + item.priceCents, 0);
-
-    const receiptList = $('modular-receipt-items');
-    if (receiptList) {
-      receiptList.replaceChildren();
-      if (!selectedItems.length) {
-        const empty = document.createElement('li');
-        empty.className = 'premium-receipt-empty';
-        empty.textContent = 'No add-ons yet. Pick one on the left.';
-        receiptList.append(empty);
-      } else {
-        for (const item of selectedItems) {
-          const li = document.createElement('li');
-          li.className = 'premium-receipt-row';
-          const left = document.createElement('div');
-          left.className = 'premium-receipt-row-copy';
-          const title = document.createElement('strong');
-          title.textContent = item.group;
-          const sub = document.createElement('span');
-          sub.textContent = `${item.tier} tier`;
-          left.append(title, sub);
-          const price = document.createElement('span');
-          price.className = 'premium-receipt-row-price';
-          price.textContent = `${fmtUsd(item.priceCents)}/mo`;
-          li.append(left, price);
-          receiptList.append(li);
-        }
-      }
-    }
-
-    const totalEl = $('modular-total-price');
-    if (totalEl) totalEl.textContent = `${fmtUsd(totalCents)}/mo`;
 
     const sub = premiumData?.subscription;
     const signedIn = Boolean(premiumData?.signedIn);
     const activeSel = sub?.selection;
-    const matchesCurrent = Boolean(
-      signedIn && sub?.entitlements?.active
-      && activeSel?.agent === draftSelection.agent
-      && activeSel?.cloudSync === draftSelection.cloudSync,
-    );
+    const matchesCurrent = Boolean(signedIn && sub?.entitlements?.active && activeSel?.agent === draftSelection.agent
+      && activeSel?.cloudSync === draftSelection.cloudSync);
+    const changing = Boolean(signedIn && !checkingCloudAccount && sub?.hasActiveSubscription && sub.entitlements?.active && !matchesCurrent);
+    const next = selectedPlan(catalog, draftSelection), previous = selectedPlan(catalog, activeSel || {});
+    if (Number.isSafeInteger(sub?.monthlyCents) && sub.monthlyCents >= 0) previous.cents = sub.monthlyCents;
+    const selectedItems = next.items, totalCents = matchesCurrent ? previous.cents : next.cents;
+    const rateNote = $('premium-rate-note');
+    if (rateNote) rateNote.hidden = !matchesCurrent || previous.cents === next.cents;
+    showReceiptLine('agent', next.agent, previous.agent, sub, changing);
+    showReceiptLine('cloud', next.cloud, previous.cloud, sub, changing);
+    showPlanChange(sub, next, previous, changing);
+    const groups = sub?.cloudSync?.groupsAvailable;
+    put('premium-keep-value', Number.isSafeInteger(sub?.cloudSync?.maxUploadBytes)
+      ? 'Choose how many automatic copies to keep' : 'Store Minecraft & Rust backups off this PC');
+    put('premium-home-value', groups ? 'Members host Minecraft, even when the owner is offline' : 'Restore a separate copy without replacing your world');
+    put('premium-group-value', groups === false ? 'Cloud Groups are not enabled on this service'
+      : `Cloud Groups${groups ? ' · Always-on home' : ' where available'} · <name>.play.seedhost.org`);
+    put('modular-total-price', `${fmtUsd(totalCents)}/mo`);
 
     const planBadge = $('premium-plan-badge');
     const disputePaused = Boolean(signedIn && sub?.paused === 'dispute');
@@ -503,7 +539,8 @@
         const endDate = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd).toLocaleDateString() : 'the end of your cycle';
         alertBox.hidden = false;
         alertBox.classList.remove('is-danger');
-        alertText.textContent = `Scheduled to cancel on ${endDate}. You keep full access until then.`;
+        alertText.textContent = `Scheduled to cancel on ${endDate}.`;
+        alertBtn.hidden = changing;
         alertBtn.textContent = 'Resume subscription';
         alertBtn.dataset.action = 'resume';
         alertBtn.disabled = busy;
@@ -515,6 +552,7 @@
     const hasLiveStripeSub = Boolean(signedIn && sub?.hasActiveSubscription);
     const checkoutBtn = $('premium-checkout-btn');
     if (checkoutBtn) {
+      checkoutBtn.classList.toggle('is-current-plan', matchesCurrent);
       if (checkingCloudAccount) {
         checkoutBtn.disabled = true;
         checkoutBtn.textContent = 'Checking your account…';
@@ -533,9 +571,8 @@
           ? `Sign in to Subscribe (${fmtUsd(totalCents)}/mo)`
           : 'Select an add-on';
       } else {
-        const disabledBecauseSame = matchesCurrent && !sub?.cancelAtPeriodEnd;
-        checkoutBtn.disabled = busy || disabledBecauseSame || (!selectedItems.length && !sub?.entitlements?.active);
-        if (disabledBecauseSame) {
+        checkoutBtn.disabled = busy || matchesCurrent || (!selectedItems.length && !sub?.entitlements?.active);
+        if (matchesCurrent) {
           checkoutBtn.textContent = 'This is your active plan';
         } else if (hasLiveStripeSub) {
           checkoutBtn.textContent = selectedItems.length
@@ -1085,6 +1122,16 @@
   }
 
   function wireEvents() {
+    $('premium-open-engineer')?.addEventListener('click', () => {
+      if (!checkingCloudAccount && agentEntitled()) void openAgentDrawer();
+    });
+    $('premium-manage-cloud')?.addEventListener('click', openCloudBackups);
+    $('premium-revert-btn')?.addEventListener('click', () => {
+      if (!premiumData?.subscription?.selection || checkingCloudAccount) return;
+      draftSelection = { ...premiumData.subscription.selection };
+      renderModularBuilder();
+      $('modular-agent-tiers')?.querySelector?.('[aria-checked=true]')?.focus();
+    });
     $('premium-cloud-backups-btn')?.addEventListener('click', openCloudBackups);
     $('cloud-backups-dialog')?.addEventListener('close', () => { deletingSnapshot = null; });
     $('cloud-backups-close')?.addEventListener('click', () => $('cloud-backups-dialog')?.close());
