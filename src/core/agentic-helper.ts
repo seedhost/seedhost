@@ -12,7 +12,7 @@ import { listCrashReports, readCrashReport } from './crash-reports.js';
 import { readRustConfig, readRustServerCfgRaw, redactRustConfigForUi, sanitizeRustLogLine } from './rust-config.js';
 import { listRustPlugins, normalizeRustPluginName, pluginConfigHash, readRustPluginConfig, rustPluginVersions } from './rust-plugins.js';
 import { adviseMemory } from './memory-advice.js';
-import { patchServerProperties, readServerProperties, SERVER_PROPERTY_KEYS, type ServerPropertyPatch } from './server-properties.js';
+import { effectiveServerPropertyPatch, patchServerProperties, readServerProperties, validateServerProperties, SERVER_PROPERTY_KEYS, type ServerPropertyPatch } from './server-properties.js';
 
 export type AgentActionRisk = 'safe' | 'moderate' | 'destructive';
 export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed';
@@ -433,15 +433,29 @@ export const AGENT_TOOL_SPECS: AgentToolSpec[] = [
   },
 ];
 
+// Access, gameplay and network changes must always stop for review.
+const AUTO_SETTINGS = new Set(['motd', 'view-distance', 'simulation-distance', 'max-players']);
 const BLOCKED_PROPERTY_KEYS = new Set(['server-ip', 'rcon.password', 'rcon.port', 'enable-rcon', 'level-name']);
 
-function safeJsonParse(raw: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
+function toolArguments(raw: string): Record<string, unknown> {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { /* reject below, never assume an empty operation */ }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Incomplete tool arguments. Ask again.');
+  return parsed as Record<string, unknown>;
+}
+
+/** Share the Settings validator between preview and approval. Never silently drop part of a batch. */
+function propertyChanges(tool: string, args: Record<string, unknown>): Record<string, string> {
+  const input = tool === 'edit_server_property' ? { [String(args.key ?? '')]: args.value } : args.changes;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('No server.properties changes specified');
+  const normalized = new Map<string, unknown>();
+  for (const [key, value] of Object.entries(input)) {
+    const clean = key.trim();
+    if (!clean || BLOCKED_PROPERTY_KEYS.has(clean.toLowerCase())) throw new Error(`Editing "${clean}" is blocked by SeedHost safety policy`);
+    if (normalized.has(clean)) throw new Error('A setting appeared more than once. Ask for one change per setting.');
+    normalized.set(clean, typeof value === 'string' ? value.trim() : value);
   }
+  return validateServerProperties(Object.fromEntries(normalized));
 }
 
 function parseCurrentXmxMiB(args: string[] | undefined): number | null {
@@ -674,9 +688,9 @@ export class AgenticHelper {
 
       // Execute all read-only diagnostic tools right away
       for (const call of readOnlyCalls) {
-        const args = safeJsonParse(call.function.arguments);
         const friendly = TOOL_TRACE_LABELS[call.function.name] || `Inspected ${call.function.name.replace(/_/g, ' ')}`;
         try {
+          const args = toolArguments(call.function.arguments);
           const output = await this.executeReadOnlyTool(call.function.name, args, target);
           this.checkConversation(generation);
           trace.push({ tool: call.function.name, summary: friendly, ok: true });
@@ -702,8 +716,8 @@ export class AgenticHelper {
       // Convert mutating tool calls into structured Approval-First Proposals!
       if (mutationCalls.length) {
         for (const call of mutationCalls) {
-          const args = safeJsonParse(call.function.arguments);
           try {
+            const args = toolArguments(call.function.arguments);
             if (!target) throw new Error('Select a world and ask again.');
             const proposal = await this.buildProposal(call.function.name, args, target);
             this.checkConversation(generation);
@@ -935,8 +949,9 @@ export class AgenticHelper {
     const server = state.server;
     if (!server || !matchesTarget(server, target)) throw new Error('No matching active server selected');
 
+    if (!AGENT_TOOL_SPECS.some(spec => spec.function.name === tool)) throw new Error('This action is not supported.');
     const reason = String(args.reason ?? 'Recommended by SeedHost Agentic Server Engineer').slice(0, 300);
-    const risk: AgentActionRisk = DESTRUCTIVE_TOOLS.has(tool)
+    let risk: AgentActionRisk = DESTRUCTIVE_TOOLS.has(tool)
       ? 'destructive'
       : SAFE_AUTO_APPROVE_TOOLS.has(tool)
         ? 'safe'
@@ -947,38 +962,16 @@ export class AgenticHelper {
     let summary = reason;
     let diffPreview = JSON.stringify(args, null, 2);
 
-    if (tool === 'edit_server_property') {
-      const key = String(args.key ?? '').trim();
-      const value = String(args.value ?? '').trim();
-      if (!key || BLOCKED_PROPERTY_KEYS.has(key.toLowerCase())) {
-        throw new Error(`Editing "${key}" is blocked by SeedHost safety policy`);
-      }
-      const oldVal = target.properties?.[key as keyof ServerPropertyPatch] ?? '(unset)';
-      title = `Update server.properties: ${key}`;
-      summary = `Change ${key} from ${oldVal} to ${value}`;
-      diffPreview = `- ${key}=${oldVal}\n+ ${key}=${value}`;
-    } else if (tool === 'edit_server_properties_batch') {
-      const rawChanges = (args.changes && typeof args.changes === 'object' && !Array.isArray(args.changes))
-        ? (args.changes as Record<string, unknown>)
-        : {};
-      const entries = Object.entries(rawChanges)
-        .map(([k, v]) => [k.trim(), String(v ?? '').trim()] as const)
-        .filter(([k]) => Boolean(k));
-      if (!entries.length) throw new Error('No server.properties changes specified');
-      for (const [k] of entries) {
-        if (BLOCKED_PROPERTY_KEYS.has(k.toLowerCase())) {
-          throw new Error(`Editing "${k}" is blocked by SeedHost safety policy`);
-        }
-      }
-      const diffLines: string[] = [];
-      for (const [k, v] of entries) {
-        const oldVal = target.properties?.[k as keyof ServerPropertyPatch] ?? '(unset)';
-        diffLines.push(`- ${k}=${oldVal}`);
-        diffLines.push(`+ ${k}=${v}`);
-      }
-      title = `Update ${entries.length} server.properties setting${entries.length > 1 ? 's' : ''}`;
-      summary = entries.map(([k, v]) => `${k}=${v}`).join(', ');
-      diffPreview = diffLines.join('\n');
+    if (tool === 'edit_server_property' || tool === 'edit_server_properties_batch') {
+      const patch = effectiveServerPropertyPatch(target.properties ?? {}, propertyChanges(tool, args));
+      const entries = Object.entries(patch);
+      if (entries.some(([key]) => !AUTO_SETTINGS.has(key))) risk = 'moderate';
+      title = entries.length === 1 ? `Update server.properties: ${entries[0]![0]}` : `Update ${entries.length} server.properties settings`;
+      summary = entries.map(([key, value]) => `${key}=${value}`).join(', ');
+      diffPreview = entries.map(([key, value]) => {
+        const before = target.properties?.[key as keyof ServerPropertyPatch] ?? '(unset)';
+        return `- ${key}=${before}\n+ ${key}=${value}`;
+      }).join('\n');
     } else if (tool === 'set_minecraft_memory') {
       const memoryMiB = Math.round(Number(args.memoryMiB) || 0);
       if (!Number.isFinite(memoryMiB) || memoryMiB < 1024 || memoryMiB > 65536) {
@@ -1186,22 +1179,14 @@ export class AgenticHelper {
       const args = proposal.args;
       switch (proposal.tool) {
         case 'edit_server_property': {
-          const key = String(args.key ?? '').trim();
-          const value = String(args.value ?? '').trim();
-          await saveProperties({ [key]: value });
+          const patch = propertyChanges(proposal.tool, args);
+          const [key, value] = Object.entries(patch)[0]!;
+          await saveProperties(patch);
           proposal.resultMessage = `Updated ${key}=${value} in server.properties (pre-edit backup saved).`;
           break;
         }
         case 'edit_server_properties_batch': {
-          const changesObj = (args.changes && typeof args.changes === 'object') ? (args.changes as Record<string, unknown>) : {};
-          const patch: Record<string, string> = {};
-          for (const [k, v] of Object.entries(changesObj)) {
-            const cleanKey = k.trim();
-            if (!cleanKey || BLOCKED_PROPERTY_KEYS.has(cleanKey.toLowerCase())) {
-              throw new Error(`Editing "${cleanKey}" is blocked by SeedHost safety policy`);
-            }
-            patch[cleanKey] = String(v ?? '').trim();
-          }
+          const patch = propertyChanges(proposal.tool, args);
           await saveProperties(patch);
           proposal.resultMessage = `Updated ${Object.keys(patch).length} setting(s) in server.properties (pre-edit backup saved).`;
           break;
