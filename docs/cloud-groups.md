@@ -1,4 +1,4 @@
-# Cloud Sync for groups: SeedHost keeps the group online (design, not built yet)
+# Cloud Sync for groups: SeedHost keeps the group online
 
 Status: implemented and tested locally. Not deployed.
 
@@ -87,6 +87,8 @@ since the backup. Reconcile custody with the latest holder before serving it. Se
 
 ## Known gaps
 
+- [Service backup and recovery](service-recovery.md) requires configured backup storage, separately held keys,
+  sufficient space for independent archives and an offline restore drill. Older backups may need matching world objects.
 - Worlds in R2 rely on R2's encryption at rest; they are not additionally encrypted by SeedHost.
 - Not tested on the VPS, against real Cloudflare R2, or with a real Minecraft client from another network.
 

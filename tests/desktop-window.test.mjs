@@ -298,7 +298,29 @@ test('splash, borderless/fullscreen toggle, page tabs, appearance, minimize, clo
     assert.equal(closed.visible, false, 'X hides to tray by default'); assert.equal(closed.count, 1, 'app keeps running');
     assert.deepEqual(errors, []);
     await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.show(); w.focus(); });
-    await page.bringToFront(); await page.screenshot({ path: path.join(root, 'window-verified.png') });
+    await page.bringToFront();
+    // A visible window may not have a compositor surface yet after returning from the tray.
+    // Require a new, nonempty native frame before taking the one verification screenshot.
+    const frame = await app.evaluate(async ({ BrowserWindow }) => {
+      const w = BrowserWindow.getAllWindows()[0];
+      const contents = w.webContents;
+      let timeout;
+      try {
+        return await new Promise((resolve, reject) => {
+          timeout = setTimeout(() => reject(new Error('No frame after reopening the window')), 10000);
+          contents.beginFrameSubscription(false, image => {
+            if (w.isVisible() && !image.isEmpty()) resolve(image.getSize());
+          });
+          contents.invalidate();
+        });
+      } finally {
+        clearTimeout(timeout);
+        contents.endFrameSubscription();
+      }
+    });
+    assert.ok(frame.width > 0 && frame.height > 0, 'reopened window draws a frame');
+    await page.screenshot({ path: path.join(root, 'window-verified.png') });
+    assert.deepEqual(errors, []);
     console.log('WINDOW PASS: visible real Electron navigation/chrome/layout; NOT Minecraft. ARTIFACT_DIR=' + root);
     const hold = Number(process.env.SEEDHOST_QA_HOLD_SECONDS || 0);
     if (hold) { console.log('Holding visible window for ' + hold + ' seconds.'); await new Promise(resolve => setTimeout(resolve, hold * 1000)); }

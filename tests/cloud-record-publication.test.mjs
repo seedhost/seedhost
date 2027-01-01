@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { fixture } from './cloud-fixture.mjs';
+import { fixture, vault } from './cloud-fixture.mjs';
 import { LocalDiskObjectStore } from '../dist/src/premium/storage.js';
 import { DataBackups, restoreDataBackup } from '../dist/src/premium/data-backup.js';
 
@@ -70,7 +70,7 @@ test('Backups omit pre-commit group transfers, not pending handoffs or similarly
   await fs.mkdir(dir);
   await fs.writeFile(path.join(dir, 'identity.json'), 'partial');
   await fs.writeFile(path.join(f.cloudRoot, 'notes.staging'), 'keep');
-  const options = { root: f.root, paths: ['cloud'], key: randomBytes(32).toString('hex'), store: new LocalDiskObjectStore(path.join(f.root, 'bucket')) };
+  const options = { vault, root: f.root, paths: ['cloud'], key: randomBytes(32).toString('hex'), store: new LocalDiskObjectStore(path.join(f.root, 'bucket')) };
   const worker = new DataBackups(options);
   try { assert.equal((await worker.backupNow()).uploaded, true); } finally { await worker.close(); }
   const dest = path.join(f.root, 'recovered');

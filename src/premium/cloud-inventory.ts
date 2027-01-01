@@ -27,7 +27,7 @@ export function groupAddress(address: unknown, label: string): boolean {
 }
 
 /** Older services only supplied totals. When a breakdown is present it must belong to this
- * login and balance with the same response. Retained copies do not consume active quota. */
+ * login and balance with the same response. Retained copies stay charged until deletion is confirmed. */
 export function verifiedGroupInventory(list: { groupStorage?: CloudGroupInventory; groupBytes?: number; reservedBytes?: number }, owner?: string) {
   const report = list.groupStorage;
   if (report === undefined) return true;
@@ -41,6 +41,7 @@ export function verifiedGroupInventory(list: { groupStorage?: CloudGroupInventor
     if (row.state === 'released') {
       if (!whole(row.releasedAt) || !row.releasedAt || !whole(row.purgeAfter) || row.purgeAfter < row.releasedAt ||
           row.purgeAfter > 8640000000000000 || row.address !== null || row.reservedBytes || row.pendingUpload) return false;
+      stored += row.bytes ?? 0;
       continue;
     }
     if (active.has(row.group) || labels.has(row.label) || row.releasedAt !== undefined || row.purgeAfter !== undefined ||

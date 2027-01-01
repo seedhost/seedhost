@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import net from 'node:net';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { loadIdentity } from '../dist/src/core/identity-store.js';
 import { createIdentity } from '../dist/src/core/peer-transport.js';
 import { SeedHostApplication } from '../dist/src/core/application.js';
 import { RelayNode } from '../dist/src/core/relay.js';
@@ -71,7 +72,7 @@ export async function fixture(t, cloudOptions = {}) {
   await owner.parkAtRelay(); await relay.settled();
   const peer = { fingerprint: relay.identity.fingerprint, ...relay.endpoint };
   const cloudRoot = path.join(root, 'cloud');
-  const cloudIdentity = await createIdentity();
+  const cloudIdentity = await loadIdentity(path.join(cloudRoot, 'device'), vault);
   const openCloud = async () => {
     const cloud = new CloudHome(cloudRoot, { identity: cloudIdentity, vault, suffix: SUFFIX, log() {}, ...cloudOptions });
     await cloud.open(); closers.push(cloud);

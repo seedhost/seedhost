@@ -14,7 +14,9 @@ import { isEphemeralServerFile } from './snapshots.js';
 export const LIVE_BACKUP_INTERVAL_MS = 2 * 60 * 60 * 1000;
 const SAVE_TIMEOUT_MS = 3 * 60 * 1000;
 
-export interface LiveBackup { id: string; at: number }
+/** baseId records which stopped revision was current while this save was taken.
+ * Absent in old histories; null marks those superseded by a confirmed stopped backup. */
+export interface LiveBackup { id: string; at: number; baseId?: string | null }
 export interface LiveBackups { version: 1; servers: Record<string, { enabled: boolean; backups: LiveBackup[] }> }
 
 const fileOf = (root: string) => path.join(root, 'live-backups.json');
@@ -28,7 +30,10 @@ export async function readLiveBackups(root: string): Promise<LiveBackups | null>
   if (file?.version !== 1 || !file.servers || typeof file.servers !== 'object' || Array.isArray(file.servers)) throw new Error('Invalid live backup settings.');
   for (const [id, value] of Object.entries(file.servers)) {
     if (!isServerId(id) || !Array.isArray(value?.backups) || value.backups.length > 50 ||
-        !value.backups.every(entry => /^[a-f0-9]{64}$/.test(entry?.id) && Number.isFinite(entry.at))) throw new Error('Invalid live backup history.');
+        !value.backups.every(entry => /^[a-f0-9]{64}$/.test(entry?.id) && Number.isFinite(entry.at) &&
+          (entry.baseId === undefined || entry.baseId === null || typeof entry.baseId === 'string' && /^[a-f0-9]{64}$/.test(entry.baseId)))) {
+      throw new Error('Invalid live backup history.');
+    }
     servers[id] = { enabled: value.enabled !== false, backups: value.backups };
   }
   return { version: 1, servers };

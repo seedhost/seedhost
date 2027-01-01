@@ -72,6 +72,10 @@ export async function mirrorSnapshotToFolder(options: {
   mirrorDir: string;
   forbiddenRoots: string[];
   retentionCount?: number;
+  /** Old histories lack a base revision. A conflicting archive vetoes replacement. */
+  competingRevision?: string;
+  /** The choice of save rests on file dates only: copy it, but remove nothing. */
+  keepExisting?: boolean;
 }): Promise<MirrorResult> {
   if (!isServerId(options.serverId)) throw new Error('Invalid backup server ID');
   const retention = options.retentionCount ?? DEFAULT_BACKUP_RETENTION;
@@ -79,7 +83,9 @@ export async function mirrorSnapshotToFolder(options: {
     throw new Error('Invalid mirror retention count');
   }
   const { canonical: safeRoot, info: rootStat } = await inspectMirrorDir(options.mirrorDir, options.forbiddenRoots);
-  const manifest = await readSnapshot(options.storeDir, options.snapshotId);
+  const manifest = await readSnapshot(options.storeDir, options.snapshotId).catch(cause => {
+    throw new Error('The latest backup could not be verified. Check the local backup before mirroring. External copies were kept.', { cause });
+  });
   if (!manifest.files.length) throw new Error('Snapshot contains no files to mirror');
 
   const slug = safeMirrorSlug(options.serverName);
@@ -109,6 +115,14 @@ export async function mirrorSnapshotToFolder(options: {
     if (st && st.isFile() && !st.isSymbolicLink()) existing.push({ name, mtimeMs: Number(st.mtimeNs) / 1e6, identity: identity(st) });
   }
   existing.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  // This short name fragment is a veto only, never proof that two saves
+  // match. A collision also leaves every external copy in place.
+  if (options.competingRevision) {
+    const other = options.competingRevision.slice(0, 8);
+    if (existing.some(({ name }) => name.split('-')[5] === other)) {
+      throw new Error('Cannot tell which backup is newer. Make a new local backup with the drive connected. External copies were kept.');
+    }
+  }
   // Even two retries of the same revision in one second must have different destinations.
   const nonce = randomUUID().replaceAll('-', '');
   const filename = `${timestampTag()}-${options.snapshotId.slice(0, 8)}-${nonce}-${slug}.zip`;
@@ -131,7 +145,7 @@ export async function mirrorSnapshotToFolder(options: {
     if (!archive.isFile() || archive.size !== BigInt(bytes) || identity(archive) !== published) throw new Error('Published backup ZIP failed verification');
   };
   let prunedArchives = 0;
-  for (const stale of existing.slice(retention - 1)) {
+  for (const stale of options.keepExisting ? [] : existing.slice(retention - 1)) {
     const file = path.join(targetDir, stale.name);
     const info = await lstat(file, { bigint: true }).catch(() => null);
     if (!info?.isFile() || identity(info) !== stale.identity) continue;

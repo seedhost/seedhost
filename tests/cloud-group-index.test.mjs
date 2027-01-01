@@ -67,7 +67,7 @@ test('An invalid extra object holds the group off the router and cannot displace
   const f = await cloudWithWorld(t);
   await f.shutdown();
   const key = randomBytes(32).toString('hex');
-  const backup = new DataBackups({ root: f.root, paths: ['cloud'], store: f.disk, key, keep: 1, cloudVault: vault });
+  const backup = new DataBackups({ root: f.root, paths: ['cloud'], store: f.disk, key, keep: 1, vault });
   const file = path.join(f.first.root, 'cloud-storage.json');
   try {
     assert.ok((await backup.backupNow()).uploaded);

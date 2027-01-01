@@ -51,7 +51,7 @@ test('A cloud receipt separates this owner’s active groups, reserved transfers
   const [released] = after.groupStorage.entries;
   assert.equal(released.state, 'released'); assert.equal(released.bytes, home.bytes);
   assert.equal(released.purgeAfter, released.releasedAt + hour); assert.equal(released.address, null, 'old address is reusable');
-  assert.equal(after.groupBytes, 0); assert.equal(after.usedBytes, 0); assert.equal(after.reservedBytes, 0);
+  assert.equal(after.groupBytes, home.bytes); assert.equal(after.usedBytes, home.bytes); assert.equal(after.reservedBytes, 0);
   assert.equal((await owner.getSubscription()).cloudSync.groupCount, 1, 'a receipt remains discoverable');
   assert.deepEqual((await owner.cloudGroups()).groups, []);
   await cloud.renameOwner('angel', 'larch');

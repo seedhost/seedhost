@@ -1,7 +1,7 @@
 import { createHash, X509Certificate } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
-import { parseGroupStorage } from '../cloud/group-storage.js';
+import { tierState } from '../cloud/group-storage.js';
 import { checkGroupLedger, objectPrefix, parseGroupRegistry, verifyRelease } from '../cloud/group-records.js';
 import { decodeStoredIdentity, type IdentityVault } from '../core/identity-store.js';
 import type { OwnershipState } from '../core/ownership.js';
@@ -11,7 +11,7 @@ import { parseManifest } from '../core/snapshots.js';
 /** Only presence flags are public. Never publish labels, account names, keys or group fingerprints in latest.json. */
 export interface GroupRecordFlags { registry: boolean; device: boolean }
 export interface GroupVerification {
-  cloudVault?: IdentityVault;
+  vault?: IdentityVault;
   requireCloudVault?: boolean;
   requireCloudDevice?: boolean;
 }
@@ -31,7 +31,7 @@ export function restoredCustody(file: string): OwnershipState | undefined {
 }
 
 function verifyIdentity(text: string, options: GroupVerification): string {
-  if (options.cloudVault) return decodeStoredIdentity(text, options.cloudVault).fingerprint;
+  if (options.vault) return decodeStoredIdentity(text, options.vault).fingerprint;
   if (options.requireCloudVault) throw new Error('Missing cloud vault');
   // Offline inspection without the service vault can check the certificate and envelope, never issue a new key.
   const saved = JSON.parse(text);
@@ -53,7 +53,7 @@ export function verifyGroupRecords(files: readonly { path: string; data: Buffer 
     const match = /^cloud\/groups\/([^/]+)\/identity\.json$/.exec(name);
     return match && !match[1]!.endsWith('.staging') ? [match[1]!] : [];
   }));
-  const managed = Boolean(homes.size || device !== undefined || options.requireCloudVault || options.cloudVault ||
+  const managed = Boolean(homes.size || device !== undefined || options.requireCloudVault || options.vault ||
     previous?.registry || previous?.device || (registry && /"(?:version|group)"\s*:/.test(registry)));
   // Older installations could back up unrelated operator files under cloud/.
   if (!managed) return { registry: false, device: false };
@@ -65,6 +65,7 @@ export function verifyGroupRecords(files: readonly { path: string; data: Buffer 
     for (const record of records) {
       // The path in the registry is for CloudHome's relocation check, never a path to read during recovery.
       const home = path.win32.basename(record.root);
+      if (record.objectsCleared) { homes.delete(home); continue; } // Local removal may already have finished.
       if (!homes.delete(home)) throw new Error('Missing group home');
       const prefix = `cloud/groups/${home}/`;
       const get = (name: string) => contents.get(prefix + name);
@@ -76,7 +77,8 @@ export function verifyGroupRecords(files: readonly { path: string; data: Buffer 
       if (verifyIdentity(read('identity.json'), options) !== record.group) throw new Error('Mismatched group identity');
       const relay = parseRelayConfig(JSON.parse(read('relay.json')), record.label);
       verifyRelease(record, relay);
-      const storage = get('cloud-storage.json') ? parseGroupStorage(read('cloud-storage.json'), objectPrefix(record)) : undefined;
+      if (record.releasedAt) continue; // Never resume a retired world or require payloads already in cleanup.
+      const storage = get('cloud-storage.json') ? tierState(read('cloud-storage.json'), objectPrefix(record)) : undefined;
       const ledger = get('ownership.sqlite') ? custody(prefix + 'ownership.sqlite') : undefined;
       checkGroupLedger(record.group, relay, ledger, Boolean(storage?.revisions.length || storage?.pending.length));
       const required = new Set<string>(storage?.pending ?? []);

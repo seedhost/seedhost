@@ -275,3 +275,46 @@ test('Losing the upload receipt cannot authorize cleanup, even if the new row co
   assert.equal(rows.length, 2);
   assert.ok(rows.includes(old.snapshot.id));
 });
+
+for (const failure of ['bytes still present', 'lost removal receipt', 'wrong world', 'could not read back']) {
+  test(`Automatic cleanup uses the same verified removal as manual delete: ${failure}`, async t => {
+    const f = await fixture(t);
+    const old = await f.save(auto);
+    const row = f.store.getCloudSnapshot('fern', old.snapshot.id);
+    await f.client.setCloudRetention(policy(1));
+    const del = f.objects.deleteObject.bind(f.objects);
+    const stream = f.objects.openStream.bind(f.objects);
+    const tried = [];
+    if (failure === 'wrong world') {
+      const wrong = row.objectKey.replace(world, otherWorld);
+      await f.objects.putObject(wrong, Buffer.from('other world'));
+      f.store.db.prepare('UPDATE cloud_snapshots SET object_key = ? WHERE id = ?').run(wrong, row.id);
+    }
+    t.mock.method(f.objects, 'deleteObject', async key => {
+      tried.push(key);
+      if (failure === 'bytes still present') return;
+      await del(key);
+      if (failure === 'lost removal receipt') throw new Error('reply lost');
+    });
+    t.mock.method(f.objects, 'openStream', async key => {
+      if (failure === 'could not read back' && key === row.objectKey) throw new Error('storage unavailable');
+      return stream(key);
+    });
+    const next = await f.save(auto);
+    const list = await f.list();
+    assert.equal(list.snapshots[0].id, next.snapshot.id);
+    if (failure === 'wrong world') {
+      assert.deepEqual(tried, []);
+      assert.equal((await f.objects.getObject(row.objectKey.replace(world, otherWorld))).toString(), 'other world');
+    }
+    if (failure === 'lost removal receipt') {
+      assert.equal(next.cleanup.removed, 1);
+      assert.equal(list.snapshotCount, 1);
+      assert.equal(list.usedBytes, next.snapshot.sizeBytes);
+    } else {
+      assert.match(next.cleanup.warning, /kept|cleanup|older/i);
+      assert.equal(list.snapshotCount, 2);
+      assert.equal(list.usedBytes, next.snapshot.sizeBytes + old.snapshot.sizeBytes);
+    }
+  });
+}

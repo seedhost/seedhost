@@ -16,7 +16,7 @@ test('An unapproved return to the same group never shortens release grace or del
   await assert.rejects(f.cloud.takeOver({ invite: await pc.invite(), label: 'retry', owner: 'angel', approvalTimeoutMs: 0 }), /approve|allowed/i);
   assert.deepEqual(await f.keys(), before);
   assert.deepEqual(await f.registry(), stored);
-  assert.equal(f.cloud.ownerBytes('angel'), 0);
+  assert.equal(f.cloud.ownerBytes('angel'), f.first.cloudBytes, 'the refused return cannot bypass the storage charge');
   assert.equal(f.cloud.resolve('retry'), null);
   assert.equal(pc.home.movedAway, false);
 });
@@ -34,7 +34,7 @@ test('A verified second stay has separate durable objects; expiry of the first c
   const fresh = (await f.keys()).filter(k => !old.includes(k));
   assert.ok(fresh.length >= old.length);
   assert.deepEqual((await f.keys()).filter(k => old.includes(k)), old);
-  assert.equal(f.cloud.ownerBytes('angel'), f.first.cloudBytes, 'do not count the historical stay twice');
+  assert.equal(f.cloud.ownerBytes('angel'), 2 * f.first.cloudBytes, 'count each distinct object prefix once through grace');
   await f.reopen();
   assert.ok(f.cloud.endpointOf(f.group));
   assert.deepEqual(await f.keys(), [...old, ...fresh].sort());
@@ -43,6 +43,7 @@ test('A verified second stay has separate durable objects; expiry of the first c
   const time = t.mock.method(Date, 'now', () => clock + 2 * hour);
   try { await f.cloud.purgeDue(); } finally { time.mock.restore(); }
   assert.deepEqual(await f.keys(), fresh);
+  assert.equal(f.cloud.ownerBytes('angel'), f.first.cloudBytes, 'free only the verified removal');
   assert.equal((await f.registry()).groups.length, 1);
   await f.reopen();
   assert.ok(f.cloud.endpointOf(f.group));
@@ -112,7 +113,7 @@ test('An unconfirmed release cannot rotate a verified group backup', async t => 
   const f = await cloudWithWorld(t);
   await f.shutdown();
   const key = randomBytes(32).toString('hex');
-  const worker = new DataBackups({ root: f.root, paths: ['cloud'], store: f.disk, key, keep: 1, cloudVault: vault });
+  const worker = new DataBackups({ root: f.root, paths: ['cloud'], store: f.disk, key, keep: 1, vault });
   t.after(() => worker.close());
   assert.ok((await worker.backupNow()).uploaded);
   const index = 'backups/server-data/latest.json', before = await f.disk.getObject(index);
@@ -121,7 +122,7 @@ test('An unconfirmed release cannot rotate a verified group backup', async t => 
   await assert.rejects(worker.backupNow(), /group.*verif|move|confirmed/i);
   assert.deepEqual(await f.disk.getObject(index), before);
   const restore = path.join(f.root, 'recovery');
-  await restoreDataBackup({ root: restore, store: f.disk, key, cloudVault: vault });
+  await restoreDataBackup({ root: restore, store: f.disk, key, vault });
   const plan = await json(path.join(restore, 'cloud', 'cloud-groups.json'));
   assert.equal(plan.groups[0].releasedAt, undefined);
 });

@@ -87,13 +87,13 @@
   // `action` ({ label, run }) adds one button, e.g. "Undo": such a toast stays longer, pauses while the pointer or
   // keyboard focus is on it, and closes when its button is used.
   let lastSuccess = null;
-  function showToast(message, kind = 'info', durationMs = 3000, sound, action = null) {
+  function showToast(message, kind = 'info', durationMs = 3000, sound, action = null, startFor = null) {
     const text = typeof message === 'string' ? message.trim() : '';
     const stack = document.getElementById('toast-stack');
     if (!text || !stack) return;
     // Repeated success feedback (e.g. copying the same address) needn't push a failure or Undo off screen.
     // Keep independent actions, warnings and failures, even if their visible text happens to match.
-    const plainSuccess = kind === 'success' && !action;
+    const plainSuccess = kind === 'success' && !action && !startFor;
     if (plainSuccess && lastSuccess?.text === text && lastSuccess.node.isConnected && !lastSuccess.node.inert) {
       lastSuccess.resume();
       return { dismiss: lastSuccess.leave };
@@ -104,6 +104,7 @@
     if (cueAction) window.seedSounds?.action(cueAction);
     const toast = document.createElement('div');
     toast.className = `toast toast-${kind}`;
+    if (startFor) toast.dataset.startFor = startFor;
     const body = document.createElement('span'); body.className = 'toast-text'; body.textContent = text;
     toast.replaceChildren(toastIcon(kind), body);
     let timer = null;
@@ -135,19 +136,36 @@
     const icon = toastIcon('info'); icon.classList.remove('toast-icon');
     icon.querySelector('use').setAttribute('href', '#i-close');
     close.append(icon); close.addEventListener('click', leave); toast.append(close);
-    const pause = () => clearTimeout(timer);
+    // A newly stacked action can pass under the pointer. Keep its unread time
+    // across hover and keyboard focus, with the usual grace period on return.
+    let remaining = wait, deadline = 0;
+    const arm = () => {
+      if (!toast.isConnected || toast.inert || toast.matches(':hover, :focus-within')) return;
+      deadline = performance.now() + remaining;
+      timer = setTimeout(leave, remaining);
+    };
+    const pause = () => {
+      if (timer === null) return;
+      clearTimeout(timer);
+      timer = null;
+      remaining = Math.max(0, deadline - performance.now());
+    };
     const resume = () => {
       pause();
-      if (!toast.inert && !toast.matches(':hover, :focus-within')) timer = setTimeout(leave, 2500);
+      remaining = Math.max(2500, remaining);
+      arm();
     };
     toast.addEventListener('mouseenter', pause); toast.addEventListener('focusin', pause);
     toast.addEventListener('mouseleave', resume); toast.addEventListener('focusout', () => queueMicrotask(resume));
     stack.append(toast);
     while (stack.children.length > 3) {
       const available = [...stack.children].filter(row => row !== toast && !row.matches(':hover, :focus-within'));
-      (available.find(row => !row.classList.contains('toast-has-action')) || available[0] || stack.firstElementChild).remove();
+      // Prefer replacing a routine result over an error, warning or actionable Undo, even on a fast Start.
+      const replaceable = available.find(row => !row.matches('.toast-has-action, .toast-error, .toast-warn'));
+      if (!replaceable && (plainSuccess || startFor)) { toast.remove(); return; }
+      (replaceable || available.find(row => !row.classList.contains('toast-has-action')) || available[0] || stack.firstElementChild).remove();
     }
-    timer = setTimeout(leave, wait);
+    arm();
     if (plainSuccess) lastSuccess = { text, node: toast, leave, resume };
     return { dismiss: leave };
   }
@@ -160,6 +178,27 @@
     toastWorld = id;
     lastSuccess = null;
     for (const toast of document.querySelectorAll('#toast-stack .toast-has-action')) toast.remove();
+  });
+  // Scope the instruction to the exact imported world. Remove it synchronously: even an exit
+  // animation would briefly contradict a fast Start. Expired hints need no separate registry.
+  function retireStartHint(serverId) {
+    for (const row of document.querySelectorAll('#toast-stack [data-start-for]')) {
+      if (row.dataset.startFor === serverId) row.remove();
+    }
+  }
+  window.seedStartHint = Object.freeze({
+    show(serverId, message) {
+      retireStartHint(serverId);
+      showToast(message, 'success', 3000, undefined, null, serverId);
+    },
+    retire: retireStartHint,
+  });
+  // Home, scheduled starts and group changes can start a different world without a local Start click.
+  window.addEventListener('seedhost-state-read', event => {
+    for (const row of document.querySelectorAll('#toast-stack [data-start-for]')) {
+      const server = event.detail?.servers?.find(entry => entry.id === row.dataset.startFor);
+      if (server && ['starting', 'running', 'stopping', 'failed'].includes(server.state)) row.remove();
+    }
   });
   window.seedToast = showToast;
 })();

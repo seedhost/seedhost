@@ -4,6 +4,9 @@ import { isIP, createServer as createTcpServer, type Socket } from "node:net";
 import { Duplex } from "node:stream";
 import { generate } from "selfsigned";
 
+// Old peers negotiate no ALPN and keep the exact legacy frame shape.
+export const DIRECT_RECEIPTS = "seedhost-direct-receipts/1";
+
 export interface PeerIdentity {
   keyPem: string;
   certPem: string;
@@ -126,7 +129,8 @@ export async function listenPeer(
   identity: PeerIdentity,
   trustedFingerprints: string[],
   onConnection: (socket: TLSSocket, fingerprint: string) => void,
-  { host = "127.0.0.1", port = 0, authorizeCertificate, maxConnections, maxHandshakes, proxyProtocolFrom }: {
+  { host = "127.0.0.1", port = 0, authorizeCertificate, maxConnections, maxHandshakes, proxyProtocolFrom, directReceipts }: {
+    directReceipts?: boolean;
     host?: string; port?: number;
     /** Accept a PROXY v1 header ONLY from these source addresses (a local Tailscale Funnel forwarder). */
     proxyProtocolFrom?: string[];
@@ -157,6 +161,7 @@ export async function listenPeer(
     if (stopping) socket.destroy();
   };
   const server = createServer({
+    ...(directReceipts ? { ALPNProtocols: [DIRECT_RECEIPTS] } : {}),
     key: identity.keyPem,
     cert: identity.certPem,
     minVersion: "TLSv1.2",
@@ -318,19 +323,20 @@ export function isPeerRouteFailure(error: unknown): boolean {
 }
 
 export async function connectPeer(
-  identity: PeerIdentity, expectedFingerprint: string, host: string, port: number,
+  identity: PeerIdentity, expectedFingerprint: string, host: string, port: number, directReceipts = false,
 ): Promise<TLSSocket> {
+  const dial = (host: string, port: number) => establishPeer(identity, expectedFingerprint, { host, port }, directReceipts);
   const local = localPeers.get(expectedFingerprint);
   if (local) {
-    try { return await connectPeerDirect(identity, expectedFingerprint, local.host, local.port); }
+    try { return await dial(local.host, local.port); }
     catch (error) { if (!isPeerRouteFailure(error)) throw error; }
   }
   const fallback = routeFallback;
-  if (!fallback) return connectPeerDirect(identity, expectedFingerprint, host, port);
+  if (!fallback) return dial(host, port);
   const loopback = LOOPBACK_HOST.test(host);
   const viaFallback = async (): Promise<TLSSocket | null> => {
     const outer = await fallback(identity, expectedFingerprint);
-    return outer ? connectPeerOver(identity, expectedFingerprint, outer) : null;
+    return outer ? establishPeer(identity, expectedFingerprint, { socket: gracefulStream(outer) }, directReceipts) : null;
   };
   const unreachable = (directError: unknown, relayError: unknown) => new PeerTransportError(relayError instanceof PeerTransportError ? relayError.code : 'PEER_DISCONNECTED',
     `Couldn’t reach the other PC directly (${(directError as Error).message}) or through the SeedHost directory (${(relayError as Error).message}).`);
@@ -346,7 +352,7 @@ export async function connectPeer(
     }
     catch (error) { if (!isPeerRouteFailure(error)) throw error; relayError = error; }
     preferFallback.delete(expectedFingerprint);
-    try { return await connectPeerDirect(identity, expectedFingerprint, host, port); }
+    try { return await dial(host, port); }
     catch (directError) {
       if (relayError === undefined || !isPeerRouteFailure(directError)) throw directError;
       // Direct is still unreachable too: remember fallback briefly so retries don't stall on the dead direct route again.
@@ -354,7 +360,7 @@ export async function connectPeer(
       throw unreachable(directError, relayError);
     }
   }
-  try { return await connectPeerDirect(identity, expectedFingerprint, host, port); }
+  try { return await dial(host, port); }
   catch (directError) {
     if (!isPeerRouteFailure(directError)) throw directError;
     let relayed: TLSSocket | null;
@@ -435,10 +441,11 @@ function gracefulStream(carrier: Duplex): Duplex {
   return adapter;
 }
 
-function establishPeer(identity: PeerIdentity, expectedFingerprint: string, target: { host: string; port: number } | { socket: Duplex }): Promise<TLSSocket> {
+function establishPeer(identity: PeerIdentity, expectedFingerprint: string, target: { host: string; port: number } | { socket: Duplex }, directReceipts = false): Promise<TLSSocket> {
   const expectedPin = pinBytes(expectedFingerprint);
   return new Promise<TLSSocket>((resolve, reject) => {
     const socket = connect({
+      ...(directReceipts ? { ALPNProtocols: [DIRECT_RECEIPTS] } : {}),
       ...('socket' in target ? { socket: target.socket } : { host: target.host, port: target.port,
         // Public TLS ingress routes by DNS SNI; authentication still uses the raw certificate pin below.
         ...(isIP(target.host) === 0 ? { servername: target.host } : {}) }),

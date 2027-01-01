@@ -3,11 +3,13 @@ import path from 'node:path';
 import { decodeStoredIdentity, type IdentityVault } from '../core/identity-store.js';
 import { OwnershipLedger, type OwnershipState } from '../core/ownership.js';
 import { fingerprintOK, parseRelayConfig, type RelayConfig } from '../core/relay-friends-store.js';
+import { bindFolder, assertBound } from './group-root.js';
 import { validAddressLabel } from './address-router.js';
 
 export interface CloudGroupRecord {
   group: string; label: string; owner: string; root: string; since: number; releasedAt?: number;
   /** Version 2: a fixed cleanup deadline, and an isolated prefix on return during grace. */
+  objectsCleared?: true; removing?: string;
   purgeAfter?: number; objectHome?: string; releasedBytes?: number; releasedRevisions?: number;
 }
 
@@ -23,9 +25,13 @@ export function verifyRelease(record: CloudGroupRecord, relay: RelayConfig): voi
 
 /** Never filter damaged entries: doing so frees an address and drops its home on the next save. */
 export function parseGroupRegistry(text: string): CloudGroupRecord[] {
-  const invalid = () => new Error('Damaged cloud group list. Restore the service records before starting.');
-  let value: { version: number; groups: CloudGroupRecord[] };
-  try { value = JSON.parse(text); } catch { throw invalid(); }
+  try { return cloudGroupRecords(JSON.parse(text)); }
+  catch { throw new Error('Damaged cloud group list. Restore the service records before starting.'); }
+}
+
+export function cloudGroupRecords(input: unknown): CloudGroupRecord[] {
+  const value = input as { version: number; groups: CloudGroupRecord[] };
+  const invalid = () => new Error('Damaged cloud group record. Check the group list before retrying.');
   if ((value?.version !== 1 && value?.version !== 2) || !Array.isArray(value.groups)) throw invalid();
   const addresses = new Set<string>(), active = new Set<string>(), homes = new Set<string>(), prefixes = new Set<string>();
   for (const row of value.groups) {
@@ -33,6 +39,8 @@ export function parseGroupRegistry(text: string): CloudGroupRecord[] {
         typeof row.root !== 'string' || !row.root || row.root.includes('\0') || typeof row.owner !== 'string' ||
         !Number.isSafeInteger(row.since) || row.since < 0 ||
         (row.releasedAt !== undefined && (!Number.isSafeInteger(row.releasedAt) || row.releasedAt <= 0 || row.releasedAt < row.since)) ||
+        (row.objectsCleared !== undefined && (row.objectsCleared !== true || !row.releasedAt)) ||
+        (row.removing !== undefined && (typeof row.removing !== 'string' || !row.removing || !row.objectsCleared)) ||
         (row.purgeAfter !== undefined && (!row.releasedAt || !Number.isSafeInteger(row.purgeAfter) || row.purgeAfter < row.releasedAt)) ||
         ([row.releasedBytes, row.releasedRevisions].some(n => n !== undefined &&
           (!row.purgeAfter || !Number.isSafeInteger(n) || n < 0))) ||
@@ -78,17 +86,17 @@ export function checkGroupLedger(group: string, relay: RelayConfig, state: Owner
 
 /** These homes were already initialized by a move. Never generate replacement keys or an empty membership. */
 export async function readGroupAuthority(row: CloudGroupRecord, vault: IdentityVault) {
+  const folder = await bindFolder(row.root);
   const required = async (name: string) => {
-    const file = path.join(row.root, name);
+    const file = path.join(folder.physical, name);
     if (!(await lstat(file)).isFile()) throw new Error('Cloud group records must be regular files.');
     return readFile(file, 'utf8');
   };
-  if (!(await lstat(row.root)).isDirectory()) throw new Error('The cloud group folder is missing or moved.');
   const identity = decodeStoredIdentity(await required('identity.json'), vault);
   if (identity.fingerprint !== row.group) throw new Error('The stored group identity does not match');
   const relay = parseRelayConfig(JSON.parse(await required('relay.json')), row.label);
   verifyRelease(row, relay);
-  const ledger = path.join(row.root, 'ownership.sqlite');
+  const ledger = path.join(folder.physical, 'ownership.sqlite');
   const stat = await lstat(ledger).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return null;
@@ -96,5 +104,6 @@ export async function readGroupAuthority(row: CloudGroupRecord, vault: IdentityV
   if (stat && !stat.isFile()) throw new Error('The cloud group ledger must be a regular file.');
   const state = await new OwnershipLedger(ledger, row.group).statusOrNull();
   checkGroupLedger(row.group, relay, state, false);
+  await assertBound(folder);
   return identity;
 }

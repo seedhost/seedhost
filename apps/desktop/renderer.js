@@ -1068,7 +1068,9 @@
       if (gone.length) {
         const warning = `${name} was imported without ${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ` and ${gone.length - 3} more` : ''}: ${gone.length === 1 ? 'that mod file is' : 'those mod files are'} no longer on this PC. Add ${gone.length === 1 ? 'it' : 'them'} in the Mods tab before you press Start.`;
         showError(warning); window.seedToast?.(warning, 'error');
-      } else window.seedToast?.(`${name} is ready. Press Start.`, 'success');
+      } else if (result?.serverId && state?.server?.id === result.serverId && state.server.state === 'offline' && window.seedStartHint) {
+        window.seedStartHint.show(result.serverId, `${name} is ready. Press Start.`);
+      } else window.seedToast?.(`${name} was imported.`, 'success');
     } catch (error) {
       zipImporting = false;
       const reason = errorMessage(error);
@@ -2257,7 +2259,7 @@
       $('stop-timeout').value = server?.profile?.stopTimeoutSeconds ?? '';
     }
     $('profile-feedback').textContent = !server ? 'Create or import a server first.' : profileDirty ? 'Unsaved changes · save before starting.' : active ? 'Stop the server to edit these settings.' : 'Saved.';
-    const hint = !server ? '' : !bridgeReady ? 'SeedHost can’t reach its background service; buttons are paused.' : isBusy() ? '' : active ? '' : hostedBy && keeperRuns ? `${hostedBy} is running the world for the group. Press Start to host it on this PC.` : hostedBy ? `${hostedBy} is hosting right now; you can host after they stop.` : server.modInstallError ? `${server.modInstallError}. Repair the mod files before starting.` : pendingOffer() ? 'Your world is being handed to another PC. Use Retry on that PC if it didn’t finish; if they decline, it comes back here.' : !ownsServer() ? ownership?.state === 'uncertain' && ownership.owner === state.deviceId ? 'No server process is tracked here. Confirm previous processes are stopped & recover local ownership before starting.' : server.group ? (server.groupCopy === 'behind' ? 'Press Start server to sync the latest world from the group and host it here.' : server.groupCopy === 'latest' ? 'You have the latest version of this world. Press Start server to host it here.' : 'Press Start server to host it here.') : 'This PC does not hold the latest copy of this world. Check the hand-over status before starting.' : profileDirty ? 'Save your launch settings before starting.' : '';
+    const hint = !server ? '' : !bridgeReady ? 'SeedHost can’t reach its background service; buttons are paused.' : isBusy() ? '' : active ? '' : hostedBy && keeperRuns ? `${hostedBy} is running the world for the group. Press Start to host it on this PC.` : hostedBy ? `${hostedBy} is hosting right now; you can host after they stop.` : server.modInstallError ? `${server.modInstallError}. Repair the mod files before starting.` : pendingOffer() ? (pendingOffer().target === state.relay?.fingerprint ? 'Keep both copies. Reconnect to the group, then retry the hand-off.' : 'Keep both copies. App settings → Advanced → Direct PC-to-PC transfers → Retry handoff.') : !ownsServer() ? ownership?.state === 'uncertain' && ownership.owner === state.deviceId ? 'No server process is tracked here. Confirm previous processes are stopped & recover local ownership before starting.' : server.group ? (server.groupCopy === 'behind' ? 'Press Start server to sync the latest world from the group and host it here.' : server.groupCopy === 'latest' ? 'You have the latest version of this world. Press Start server to host it here.' : 'Press Start server to host it here.') : 'This PC does not hold the latest copy of this world. Check the hand-over status before starting.' : profileDirty ? 'Save your launch settings before starting.' : '';
     const needsJava = Boolean(server) && !hint && !active && (!server.profile?.executable || !server.profile?.args?.length);
     $('server-action-hint').textContent = needsJava ? 'Choose Java before starting: open the Setup guide → Memory → Advanced: change Java.' : hint; $('server-action-hint').hidden = !needsJava && !hint;
     renderPublishPending(blocked);
@@ -3974,7 +3976,7 @@
     const note = $('peer-offer-note');
     const text = pendingWithdraw
       ? 'Taking the world back releases this PC’s pending offer. Check that the other PC isn’t hosting, then use Confirm stopped & recover.'
-      : direct && !canWithdraw ? 'The receiver may already have the world. Reopen SeedHost on the receiving side, then retry this handoff.' : '';
+      : direct && !canWithdraw ? 'The receiver may already have the world. Start the same receiver’s listener, check its address, then retry. If still pending, accept there and hand the latest world back.' : '';
     if (note.textContent !== text) note.textContent = text;
     note.hidden = !text;
   }
@@ -4019,6 +4021,7 @@
     const notifyFailure = window.seedNotifications?.captureFailure();
     const modsBefore = ['installMod', 'addMods', 'setServerExtra'].includes(method) ? modSides() : null;
     pendingMethod = method;
+    if ((method === 'startServer' || method === 'startGroup') && actionServerId) window.seedStartHint?.retire(actionServerId);
     // Every Start begins with an empty console (the app clears its copy too; files on disk are kept).
     if ((method === 'startServer' || method === 'startGroup') && actionServerId) window.seedDashboard?.clearLogs?.(actionServerId);
     const finishLoading = method === 'installMod' ? null : window.seedLoading?.begin(busyLabels[method] || 'Working…');

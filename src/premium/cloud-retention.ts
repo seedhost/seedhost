@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { CloudObjectStore } from './storage.js';
+import { matchesSoloKey, type CloudObjectStore } from './storage.js';
 import type { CloudSnapshotRecord, PremiumStore } from './store.js';
 
 export interface CloudRetention {
@@ -14,6 +14,20 @@ export function validCloudRetention(value: unknown): value is CloudRetention {
   const { serverId, game, keepAutomatic } = value as CloudRetention;
   return typeof serverId === 'string' && /^[a-f0-9]{32}$/.test(serverId) && (game === 'minecraft' || game === 'rust') &&
     (keepAutomatic === null || (Number.isSafeInteger(keepAutomatic) && keepAutomatic >= 1 && keepAutomatic <= 30));
+}
+
+/** The provider may confirm without deleting, or delete and lose the reply. A shared
+ * object must remain. Keep accounting charged until absence or another reference is proven. */
+export async function removeStoredBackup(store: PremiumStore, objects: CloudObjectStore, record: CloudSnapshotRecord) {
+  if (!matchesSoloKey(record.objectKey, record.serverId, record.snapshotId)) return 'mismatch';
+  if (!store.referencesObject(record.objectKey, record.id)) {
+    try {
+      await objects.deleteObject(record.objectKey).catch(() => undefined);
+      const remaining = await objects.openStream(record.objectKey);
+      if (remaining) { remaining.destroy(); return 'unconfirmed'; }
+    } catch { return 'unconfirmed'; }
+  }
+  return store.finishCloudDeletion(record) ? 'deleted' : 'changed';
 }
 
 async function verifyReplacement(objects: CloudObjectStore, record: CloudSnapshotRecord): Promise<void> {
@@ -63,8 +77,7 @@ export async function rotateAutomaticBackups(input: {
       if (busy.has(candidate.id)) throw new Error('Another cleanup is in progress');
       busy.add(candidate.id);
       try {
-        if (!store.hasSnapshotCopy(candidate.objectKey, candidate.id)) await objects.deleteObject(candidate.objectKey);
-        if (!store.finishCloudDeletion(candidate)) throw new Error('The selected backup changed');
+        if (await removeStoredBackup(store, objects, candidate) !== 'deleted') throw new Error('Cleanup was not confirmed.');
         removed++;
       } finally { busy.delete(candidate.id); }
     }

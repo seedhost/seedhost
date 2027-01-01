@@ -35,7 +35,7 @@ async function records(t) {
   await writeFile(device, JSON.stringify({ version: 1, certPem, fingerprint, encryptedKey: vault.encrypt(keyPem).toString('base64') }));
   const db = new DatabaseSync(path.join(f.root, 'premium.sqlite'));
   db.exec('CREATE TABLE fixture(id INTEGER PRIMARY KEY); INSERT INTO fixture VALUES(10)'); db.close();
-  const options = { store, key, cloudVault: vault, root: f.root, paths: ['premium.sqlite', 'cloud'], keep: 1 };
+  const options = { store, key, vault, root: f.root, paths: ['premium.sqlite', 'cloud'], keep: 1 };
   const backups = new DataBackups(options);
   t.after(async () => { await backups.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5 }); });
   assert.equal((await backups.backupNow()).uploaded, true);
@@ -97,7 +97,7 @@ test('Restore checks group relationships before publishing anything, including w
   await missing(path.join(dest, 'premium.sqlite'));
   assert.deepEqual(await readdir(dest).catch(() => []), []);
   const wrong = { ...vault, decrypt: () => { throw new Error('wrong vault'); } };
-  await assert.rejects(restoreDataBackup({ ...f.options, root: dest, cloudVault: wrong }), /group|identity|vault|key/i);
+  await assert.rejects(restoreDataBackup({ ...f.options, root: dest, vault: wrong }), /group|identity|vault|key/i);
   assert.deepEqual(await readdir(dest).catch(() => []), []);
   await restoreDataBackup({ ...f.options, root: dest });
   assert.equal((await json(path.join(dest, 'cloud/cloud-groups.json'))).groups[0].group, f.record.group);
@@ -154,7 +154,7 @@ test('The service restore command requires the matching vault and its real Premi
   const vault = createServerVault(secret);
   const identity = await loadIdentity(path.join(source, 'cloud', 'device'), vault);
   const backup = async (paths) => {
-    const worker = new DataBackups({ root: source, paths, store, key, cloudVault: vault });
+    const worker = new DataBackups({ root: source, paths, store, key, vault });
     try { assert.equal((await worker.backupNow()).uploaded, true); } finally { await worker.close(); }
   };
   const cli = (vaultKey) => promisify(execFile)(process.execPath, ['dist/src/premium/cli.js', '--root', target, '--restore-data-backup'], {

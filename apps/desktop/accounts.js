@@ -516,9 +516,10 @@
   function syncInboxAndAlerts(){
     const signedIn=Boolean(status?.signedIn);
     const activeFriendReqs=signedIn?friendRequests:[];
-    const activeHostingReqs=signedIn?hostingRequests:[];
+    const visibleHosting=signedIn?hostingRequests:[];
+    const activeHostingReqs=visibleHosting.filter(r=>!r.unavailable);
     const total=activeFriendReqs.length+activeHostingReqs.length;
-    $('friends-inbox').hidden=total===0;
+    $('friends-inbox').hidden=!activeFriendReqs.length&&!visibleHosting.length;
     $('friend-requests-count').textContent=total?String(total):'';
     const navBadge=$('nav-requests-count');
     if(navBadge){navBadge.textContent=total?String(total):'';navBadge.hidden=total===0;}
@@ -530,7 +531,7 @@
       else friendsTab.removeAttribute('aria-label');
     }
     $('friend-request-list').classList.toggle('is-empty',activeFriendReqs.length===0);
-    $('hosting-request-list').classList.toggle('is-empty',activeHostingReqs.length===0);
+    $('hosting-request-list').classList.toggle('is-empty',visibleHosting.length===0);
     if(!signedIn){
       window.seedNotifications?.requests([],[]);
       if(lastAlertCount!==0&&lastAlertCount!==null){
@@ -697,7 +698,8 @@
   // sent and which is the newest.
   function invitationWhen(r){
     const sent=typeof r.sentAt==='number'&&Number.isFinite(r.sentAt)?`Sent ${ago(Math.max(0,Date.now()-r.sentAt))}`:'';
-    const same=hostingRequests.filter(q=>q.from===r.from);
+    if(r.unavailable)return sent;
+    const same=hostingRequests.filter(q=>!q.unavailable&&q.from===r.from);
     const newest=same.reduce((a,b)=>(sentOrder(b)>sentOrder(a)?b:a),same[0]);
     const rank=same.length>1?(newest===r?`newest of ${same.length} invitations from @${r.from}`:`older invitation from @${r.from}`):'';
     return [sent,rank].filter(Boolean).join(' · ');
@@ -712,7 +714,15 @@
     title.append(element('strong','','@'+r.from),document.createTextNode(` invited you to their hosting group “${r.group}”`));
     li.append(title);
     const when=element('p','field-help invitation-sent'); when.hidden=true; li.append(when);
-    li.append(element('p','field-help','Accepting lets you take turns hosting and shares world-file access with this group. Only accept people you trust.'));
+    if(r.unavailable){
+      li.append(element('p','warning-copy',`No longer available. Ask @${r.from} for a new invitation.`));
+      const actions=element('div','inbox-actions');
+      const dismiss=element('button','button','Dismiss'); dismiss.type='button'; dismiss.dataset.accountDecline=r.id;
+      dismiss.addEventListener('click',()=>{ if(!dismiss.disabled) void declineHostingRequest(r); });
+      actions.append(dismiss); li.append(actions);
+      return li;
+    }
+    li.append(element('p','field-help','SeedHost checks the invitation when you accept. Accepting lets you take turns hosting and shares world-file access with this group. Only accept people you trust.'));
     const endpoint=r.controlEndpoint;
     if(endpoint&&/^(localhost|127(?:\.[0-9]{1,3}){3}|\[?::1\]?)$/i.test(endpoint.host))li.append(element('p','warning-copy','Same-PC only: this loopback route cannot connect a friend on another PC. The online account directory does not provide hosting transport. Ask the owner for a new invitation from their network or VPN. Only accept here for a same-PC test.'));
     const actions=element('div','inbox-actions');
@@ -740,7 +750,7 @@
     }
     const existing=new Map();for(const node of list.children)if(node.dataset.cardKey)existing.set(node.dataset.cardKey,node);
     const ordered=newestFirst(hostingRequests);
-    const cards=ordered.map(r=>{const key=JSON.stringify([r.id,r.from,r.group,r.controlEndpoint??null]);return existing.get(key)??hostingRequestCard(r,key);});
+    const cards=ordered.map(r=>{const key=JSON.stringify([r.id,r.from,r.group,r.controlEndpoint??null,Boolean(r.unavailable)]);return existing.get(key)??hostingRequestCard(r,key);});
     for(const node of [...list.children])if(!cards.includes(node))node.remove();
     cards.forEach((node,index)=>{if(list.children[index]!==node)list.insertBefore(node,list.children[index]??null);});
     cards.forEach((node,index)=>{const label=node.querySelector('.invitation-sent'),text=invitationWhen(ordered[index]);if(label.textContent!==text)label.textContent=text;label.hidden=!text;});
@@ -1027,7 +1037,11 @@
       }
       if(!current())return;
       if(result?.joined===false&&validFailure(result.failure)){
-        // The invitation stays (unless it was removed because its group closed): show the inbox as it is now, then why.
+        // Do not offer a retry of a definitive refusal even if the directory refresh fails.
+        if(result.failure.kind==='unavailable'){
+          hostingRequests=hostingRequests.map(q=>q.id===r.id?{...q,unavailable:true}:q);
+          renderHostingLists();
+        }
         await readHostingRequests(current).catch(()=>undefined);
         if(current())showAcceptFailure(result.failure);
         return;
@@ -1066,7 +1080,7 @@
       if(!Array.isArray(requests))throw new Error('The account directory did not confirm this decline. Refresh and check before retrying.');
       hostingRequests=requests;
       renderHostingLists();
-      $('hosting-request-feedback').textContent='Invitation declined.';
+      $('hosting-request-feedback').textContent=r.unavailable?'Invitation dismissed.':'Invitation declined.';
     });
   }
   async function refreshLists(){

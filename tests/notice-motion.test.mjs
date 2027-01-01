@@ -70,3 +70,29 @@ test('Toast close never invokes the action; exits are single-use and respect red
   await add();
   assert.equal(await close.evaluate(el => { el.click(); return el.isConnected; }), false);
 });
+
+test('Briefly crossing Undo or tabbing through a warning does not shorten its reading time', async t => {
+  const page = await prepare(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.mouse.move(10, 10);
+  await page.evaluate(() => {
+    window.hits = 0;
+    window.seedToast('Check the backup drive', 'error', 12000, null);
+    window.seedToast('Schedule deleted', 'info', 12000, null, { label: 'Undo', run: () => window.hits++ });
+  });
+  const undo = page.locator('#toast-stack .toast-action', { hasText: 'Undo' });
+  const warning = page.locator('#toast-stack .toast', { hasText: 'Check the backup drive' });
+  await undo.hover();
+  assert.ok(await undo.evaluate(el => el.matches(':hover')));
+  await page.mouse.move(10, 10);
+  await warning.locator('.toast-close').focus();
+  assert.ok(await warning.evaluate(el => el.matches(':focus-within')));
+  await page.evaluate(() => document.activeElement.blur());
+  // A new toast can slide under a stationary pointer when another one leaves.
+  // Leaving it used to replace the original clock with just 2.5 seconds.
+  await page.waitForTimeout(3200);
+  assert.deepEqual([await undo.isVisible(), await warning.isVisible()], [true, true]);
+  await undo.click();
+  assert.equal(await page.evaluate(() => window.hits), 1);
+  assert.ok(await warning.isVisible());
+});

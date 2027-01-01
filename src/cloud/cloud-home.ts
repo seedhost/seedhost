@@ -3,18 +3,19 @@
 // and stored world in its own folder and is served by an ordinary AlwaysOnHost in "Address + hand-offs" mode (the cloud
 // never runs Minecraft). Groups arrive through the same crash-safe home move a member's PC uses.
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, realpath, rm, stat, writeFile, access } from 'node:fs/promises';
-import { durableWriteJson } from '../core/atomic-fs.js';
+import { mkdir, lstat, readdir, readFile, realpath, rm, stat, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
 import { AlwaysOnHost } from '../core/always-on.js';
 import type { AccountEndpoint } from '../core/accounts.js';
-import { loadIdentity, type IdentityVault } from '../core/identity-store.js';
+import { durableWriteJson } from '../core/atomic-fs.js';
+import { assertBound, bindFolder, removeGroupFolder } from './group-root.js';
+import { loadIdentity, readIdentityFingerprint, type IdentityVault } from '../core/identity-store.js';
 import { decodeInvite } from '../core/invites.js';
 import { finishHomeMove, readPendingHome, receiveGroupHome, relayKeepOnlineRequest, relayKeepOnlineWithdraw, removeStagedHomes } from '../core/keep-online.js';
 import type { PeerIdentity } from '../core/peer-transport.js';
 import { joinRelayInvite, relayLeaveGroup } from '../core/relay-client.js';
 import { validAddressLabel } from './address-router.js';
-import { GroupStorage, uniqueBytes } from './group-storage.js';
+import { GroupStorage, uniqueBytes, tierBytes, tierState } from './group-storage.js';
 import type { CloudGroupInventory, CloudGroupSpace } from '../premium/cloud-inventory.js';
 import type { CloudObjectStore } from '../premium/storage.js';
 import { objectPrefix, readGroupAuthority, readGroupRegistry, type CloudGroupRecord } from './group-records.js';
@@ -61,10 +62,12 @@ const clean = (error: unknown) => String((error as Error)?.message ?? error).rep
 
 export class CloudHome {
   private readonly served = new Map<string, Served>();
+  private readonly offlineBytes = new WeakMap<CloudGroupRecord, number>();
   private records: CloudGroupRecord[] = [];
   private recordWrites: Promise<void> = Promise.resolve();
   private purgeTimer: NodeJS.Timeout | undefined;
   private readonly purging = new Map<CloudGroupRecord, Promise<void>>();
+  private readonly releasing = new Set<string>();
   /** Groups SeedHost Cloud keeps online now (released groups only wait for their durable copy to be deleted). */
   private get active(): CloudGroupRecord[] { return this.records.filter(r => !r.releasedAt); }
   private readonly pending = new Set<string>();
@@ -95,16 +98,45 @@ export class CloudHome {
     return Number.isFinite(value) && value > 0 ? value : 0;
   }
 
-  /** Bytes this owner's group worlds hold in durable storage. */
-  ownerBytes(owner: string, except?: string): number {
+  private storedBytes(record: CloudGroupRecord): number | null {
+    if (record.objectsCleared) return 0;
+    const serving = this.served.get(record.group);
+    if (serving?.record === record) return serving.storage?.cloudBytes ?? 0;
+    return this.offlineBytes.get(record) ?? record.releasedBytes ?? null;
+  }
+
+  /** Count each distinct home until its removal is confirmed, including earlier stays of the same group. */
+  ownerBytes(owner: string, except?: string | CloudGroupRecord): number {
     let total = 0;
-    for (const served of this.served.values()) if (served.record.owner === owner && served.record.group !== except) total += served.storage?.cloudBytes ?? 0;
+    for (const record of this.records) {
+      if (record.owner === owner && record !== except && record.group !== except) total += this.storedBytes(record) ?? 0;
+    }
     return total;
+  }
+
+  // A closed endpoint does not free the owner's storage. Read the durable
+  // inventory without opening a tier (and thus without starting a worker).
+  private async accountOffline(record: CloudGroupRecord): Promise<void> {
+    if (record.objectsCleared) return;
+    try {
+      const raw = await readFile(path.join(record.root, 'cloud-storage.json'), 'utf8');
+      this.offlineBytes.set(record, tierBytes(tierState(raw, objectPrefix(record))));
+    } catch (error) {
+      // Keep the last known reservation on a read failure. A newly moved or
+      // disk-only group need not have a storage record yet.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || record.releasedAt && this.options.objectStore) {
+        this.log(`Cannot verify cloud usage for ${record.label}. Check the storage record.`);
+      }
+    }
   }
 
   /** Headroom held by verified worlds still being copied, separate from actual stored bytes. */
   reservedBytes(owner: string, except?: string): number {
     let held = 0;
+    // Unknown usage after an incomplete read cannot turn into free space.
+    if (this.options.objectStore && this.records.some(row => row.owner === owner && row.releasedAt && this.storedBytes(row) === null)) {
+      return this.quotaFor(owner);
+    }
     for (const [group, move] of this.incoming) {
       if (group !== except && move.owner === owner && !this.served.has(group)) held += move.bytes;
     }
@@ -119,7 +151,7 @@ export class CloudHome {
   }
 
   private groupQuota(record: CloudGroupRecord): number {
-    return Math.max(0, this.quotaFor(record.owner) - this.ownerBytes(record.owner, record.group));
+    return Math.max(0, this.quotaFor(record.owner) - this.ownerBytes(record.owner, record));
   }
 
   /** A free address name made from a world name: "Moss Island!" -> "moss-island" (or "moss-island-2" if taken). */
@@ -166,7 +198,7 @@ export class CloudHome {
       if (record.owner !== owner) continue;
       const { group, label, releasedAt } = record;
       if (releasedAt) {
-        entries.push({ group, label, address: null, state: 'released', bytes: record.releasedBytes ?? null,
+        entries.push({ group, label, address: null, state: 'released', bytes: this.storedBytes(record),
           reservedBytes: 0, revisions: record.releasedRevisions ?? null, pendingUpload: false,
           releasedAt, purgeAfter: record.purgeAfter ?? releasedAt + this.releaseGraceMs });
         continue;
@@ -176,7 +208,7 @@ export class CloudHome {
       const tier = current?.storage;
       const moving = this.pending.has(`${group}:${label}`);
       entries.push({ group, label, address: current ? `${label}.${this.suffix}` : null,
-        state: current ? 'serving' : moving ? 'moving' : 'unavailable', bytes: tier?.cloudBytes ?? null,
+        state: current ? 'serving' : moving ? 'moving' : 'unavailable', bytes: this.storedBytes(record),
         reservedBytes: tier?.reservedBytes ?? this.incoming.get(group)?.bytes ?? 0,
         revisions: tier?.revisions ?? null, pendingUpload: tier?.pendingUpload ?? false });
     }
@@ -201,7 +233,7 @@ export class CloudHome {
       if (record.owner !== owner || record.releasedAt || !this.records.includes(record) || this.served.get(record.group) !== served) continue;
       const s = served?.storage;
       out.push({ group: record.group, label: record.label, address: `${record.label}.${this.options.suffix}`, state: served ? 'serving' : 'moving', error: null,
-        custody, cloudBytes: s?.cloudBytes ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: this.serviceProblem(record, served), since: record.since });
+        custody, cloudBytes: s?.cloudBytes ?? this.offlineBytes.get(record) ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: this.serviceProblem(record, served), since: record.since });
     }
     for (const job of this.jobs.values()) if (job.owner === owner && !this.active.some(r => r.group === job.group)) out.push(this.statusOf(job));
     return out;
@@ -234,7 +266,17 @@ export class CloudHome {
       }
     }
     // Never let a timestamp alone retire a live group, even after an operator restore.
-    for (const record of this.records) if (record.releasedAt) await readGroupAuthority(record, this.options.vault);
+    for (const record of this.records) {
+      if (record.releasedAt && !record.objectsCleared) {
+        try { await readGroupAuthority(record, this.options.vault); }
+        catch (error) {
+          if (/no confirmed move/.test(String((error as Error).message))) throw error;
+          // A failed read blocks that home's removal, not unrelated group startups.
+          this.log(`Cannot verify the release of ${record.label}. Keep its records until cleanup can retry.`);
+        }
+      }
+      await this.accountOffline(record);
+    }
     await removeStagedHomes(this.groupsDir);
     for (const record of this.active) {
       try { await this.finishAndServe(record); }
@@ -283,7 +325,7 @@ export class CloudHome {
       try { custody = (await served?.host.groupRelay?.custody())?.state ?? (served ? 'empty' : 'unknown'); } catch { /* unknown */ }
       const s = served?.storage;
       views.push({ group: record.group, label: record.label, owner: record.owner, since: record.since, custody, storedBytes: await folderBytes(path.join(record.root, 'store')), serving: Boolean(served), root: record.root,
-        cloudBytes: s?.cloudBytes ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: this.serviceProblem(record, served) });
+        cloudBytes: s?.cloudBytes ?? this.offlineBytes.get(record) ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: this.serviceProblem(record, served) });
     }
     return views;
   }
@@ -300,7 +342,9 @@ export class CloudHome {
     const invite = decodeInvite(String(input.invite));
     const group = invite.relayFingerprint;
     if (this.active.some(r => r.group === group)) throw new Error('SeedHost Cloud already keeps this group online.');
-    if ([...this.pending].some(p => p.startsWith(group + ':'))) throw new Error('SeedHost Cloud is already taking over this group.');
+    if (this.releasing.has(group) || [...this.pending].some(p => p.startsWith(group + ':'))) {
+      throw new Error('SeedHost Cloud is still moving this group. Wait a moment and try again.');
+    }
     // An invitation is not authority to delete the old copy. A new stay gets its own keys,
     // even if a cleanup of the previous stay finishes while this PC is waiting for approval.
     const returning = this.records.some(r => r.group === group);
@@ -319,15 +363,18 @@ export class CloudHome {
       const deadline = Date.now() + (input.approvalTimeoutMs ?? this.options.approvalTimeoutMs ?? 10 * 60_000);
       for (;;) {
         try {
-          await receiveGroupHome(me, peer, root, this.options.vault, snapshot => {
-            if (!this.quotaSource && !this.options.quotaFor) return; // No Premium service attached.
-            const owner = ownerName();
-            const remaining = this.quotaFor(owner) - this.ownerBytes(owner, group) - this.reservedBytes(owner, group);
-            const bytes = snapshot ? uniqueBytes([snapshot]) : 0;
-            if (remaining <= 0 || bytes > remaining) {
-              throw new Error('Not enough Cloud Sync space. The group has not moved. Free space or increase storage first.');
-            }
-            this.incoming.set(group, { owner, label, bytes });
+          await receiveGroupHome(me, peer, root, this.options.vault, {
+            recordEmpty: this.options.objectStore ? 'tiered' : 'disk',
+            checkIncoming: snapshot => {
+              if (!this.quotaSource && !this.options.quotaFor) return; // No Premium service attached.
+              const owner = ownerName();
+              const remaining = this.quotaFor(owner) - this.ownerBytes(owner) - this.reservedBytes(owner, group);
+              const bytes = snapshot ? uniqueBytes([snapshot]) : 0;
+              if (remaining <= 0 || bytes > remaining) {
+                throw new Error('Not enough Cloud Sync space. The group has not moved. Free space or increase storage first.');
+              }
+              this.incoming.set(group, { owner, label, bytes });
+            },
           });
           break;
         }
@@ -371,30 +418,39 @@ export class CloudHome {
   /** Finish a received move if needed, then serve the group with its address. Idempotent. */
   private async finishAndServe(record: CloudGroupRecord): Promise<void> {
     if (this.served.has(record.group) || this.closed) return;
+    // Establish the empty tier before clearing the move marker. A crash between
+    // these two checkpoints must not turn a new tier into an unexplained loss.
+    // A group folder may be a link to a larger disk. Snapshot safety rejects
+    // links on the path, so serve the verified folder at its real location.
+    const folder = await bindFolder(record.root);
     const identity = await readGroupAuthority(record, this.options.vault);
     await this.requireProvider(record);
-    if (await readPendingHome(record.root)) {
-      const age = Date.now() - (await stat(path.join(record.root, 'home-pending.json')).then(s => s.mtimeMs).catch(() => Date.now()));
-      const result = await finishHomeMove(this.options.identity, record.root, { markerAgeMs: age });
-      if (result === 'cancelled') { await this.saveRecords(undefined, record); throw new Error('The group cancelled the move'); }
-      if (result === 'waiting') throw new Error('Waiting for the old PC to confirm the move');
-    }
-    try { await access(path.join(record.root, 'always-on.json')); }
-    catch { await writeFile(path.join(record.root, 'always-on.json'), JSON.stringify({ version: 1, enabled: false, groupEnabled: true }), { mode: 0o600 }); }
-    const vault = this.options.vault;
-
+    await assertBound(folder);
+    const dir = folder.physical;
+    const arriving = await readPendingHome(dir);
     let storage: GroupStorage | undefined;
     if (this.options.objectStore) {
+      if (await readIdentityFingerprint(dir) !== record.group) throw new Error('The stored group identity does not match');
       storage = new GroupStorage({
-        objectStore: this.options.objectStore, prefix: objectPrefix(record), dir: record.root,
+        objectStore: this.options.objectStore, prefix: objectPrefix(record), dir,
         quota: () => this.groupQuota(record),
         admissionQuota: () => Math.max(0, this.groupQuota(record) - this.reservedBytes(record.owner, record.group)),
         log: line => this.log(`${record.label}: ${line}`),
         ...(this.options.uploadRetryMs ? { retryMs: this.options.uploadRetryMs } : {}),
       });
-      await storage.open(path.join(record.root, 'store'));
+      await storage.open(path.join(dir, 'store'), { waitForCustody: true, resume: !arriving });
     }
-    const host = new AlwaysOnHost(record.root, identity, {
+    if (arriving) {
+      const age = Date.now() - (await stat(path.join(dir, 'home-pending.json')).then(s => s.mtimeMs).catch(() => Date.now()));
+      const result = await finishHomeMove(this.options.identity, dir, { markerAgeMs: age });
+      if (result === 'cancelled') { await this.saveRecords(undefined, record); throw new Error('The group cancelled the move'); }
+      if (result === 'waiting') throw new Error('Waiting for the old PC to confirm the move');
+    }
+    try { await access(path.join(dir, 'always-on.json')); }
+    catch { await writeFile(path.join(dir, 'always-on.json'), JSON.stringify({ version: 1, enabled: false, groupEnabled: true }), { mode: 0o600 }); }
+    const vault = this.options.vault;
+    await assertBound(folder);
+    const host = new AlwaysOnHost(dir, identity, {
       host: '127.0.0.1', port: 0, discoveryPort: 0, vault, ...(storage ? { storageTier: storage } : {}),
       loadGroupIdentity: (root: string) => loadIdentity(root, vault, { requireExisting: true }),
       localDevice: () => this.fingerprint, cloudHome: true,
@@ -423,43 +479,95 @@ export class CloudHome {
   /** The group now runs on a member's PC (the move committed): stop serving it and its address; delete later. */
   private async release(record: CloudGroupRecord): Promise<void> {
     if (record.releasedAt || !this.records.includes(record)) return;
-    // A delayed callback is tied to its own stay. It cannot release a later home.
+    const { group } = record;
+    const served = this.served.get(group);
+    if (served && served.record !== record) throw new Error('The group home has changed. Check its status.');
     record.releasedAt = Math.max(Date.now(), record.since);
     record.purgeAfter = record.releasedAt + this.releaseGraceMs;
-    const served = this.served.get(record.group);
-    this.served.delete(record.group);
-    await served?.host.close().catch(() => undefined);
-    await served?.storage?.close().catch(() => undefined);
-    if (served?.storage) {
-      record.releasedBytes = served.storage.cloudBytes;
-      record.releasedRevisions = served.storage.revisions;
-    }
-    await this.saveRecords();
+    this.releasing.add(group);
+    try {
+      if (served?.storage) this.offlineBytes.set(record, served.storage.cloudBytes);
+      this.served.delete(group);
+      await served?.host.close().catch(() => undefined);
+      await served?.storage?.close();
+      await this.accountOffline(record);
+      if (served?.storage) {
+        record.releasedBytes = served.storage.cloudBytes;
+        record.releasedRevisions = served.storage.revisions;
+      }
+      await this.saveRecords();
+    } finally { this.releasing.delete(group); }
     this.log(`${record.label} moved back to a member's PC; SeedHost Cloud no longer keeps it online.`);
-    await this.purgeDue();
+    await this.purgeDue().catch(error => this.log(`Cleanup will retry: ${clean(error)}`));
   }
 
   private async purgeDue(): Promise<void> {
+    let failed: unknown;
     for (const record of this.records) {
-      if (!record.releasedAt || Date.now() < (record.purgeAfter ?? record.releasedAt + this.releaseGraceMs)) continue;
-      const running = this.purging.get(record);
-      if (running) { await running; continue; }
-      const task = this.purge(record).finally(() => this.purging.delete(record));
-      this.purging.set(record, task);
-      await task;
+      if (this.closed || !record.releasedAt || this.releasing.has(record.group) ||
+          Date.now() < (record.purgeAfter ?? record.releasedAt + this.releaseGraceMs)) continue;
+      try { await this.purge(record); }
+      catch (error) { failed ??= error; } // Give other expired copies a chance too.
     }
+    if (failed) throw failed;
   }
 
   private async purge(record: CloudGroupRecord): Promise<void> {
-    if (!await this.rootIsHere(record.root)) throw new Error('The group folder moved. Check the storage location before retrying cleanup.');
-    await readGroupAuthority(record, this.options.vault);
-    await this.requireProvider(record);
-    if (this.options.objectStore) {
-      await new GroupStorage({ objectStore: this.options.objectStore, prefix: objectPrefix(record), dir: record.root, quota: () => 0 }).purge();
+    if (!this.records.includes(record)) return;
+    const existing = this.purging.get(record);
+    if (existing) return existing;
+    const work = this.purgeReleased(record).catch(async error => {
+      await this.accountOffline(record);
+      throw error;
+    }).finally(() => this.purging.delete(record));
+    this.purging.set(record, work);
+    return work;
+  }
+
+  private async purgeReleased(record: CloudGroupRecord): Promise<void> {
+    if (!record.releasedAt || Date.now() < (record.purgeAfter ?? record.releasedAt + this.releaseGraceMs)
+      || this.served.get(record.group)?.record === record || this.releasing.has(record.group)
+      || this.records.some(r => r !== record && (objectPrefix(r) === objectPrefix(record) || path.relative(r.root, record.root) === ''))) {
+      throw new Error('The cloud copy may still be in use. Check the group before retrying cleanup.');
     }
-    // If registry publication fails, the expired home and its deletion index remain retryable.
+    if (!await this.rootIsHere(record.root)) throw new Error('The group folder moved. Check the storage location before retrying cleanup.');
+    const entry = await lstat(record.root).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    const folder = entry ? await bindFolder(record.root) : null;
+    if (folder) {
+      if (record.removing && record.removing !== folder.id) throw new Error('The released group folder changed.');
+      const fingerprint = await readIdentityFingerprint(record.root);
+      // Only an interrupted removal of this exact folder may lack its identity.
+      if (fingerprint !== record.group && !(record.objectsCleared && record.removing === folder.id && fingerprint === null)) {
+        throw new Error('The group folder or identity changed. Verify its storage before removing it.');
+      }
+      for (const row of this.records) {
+        if (row === record) continue;
+        const other = await realpath(row.root).catch(() => null);
+        if (other && path.relative(other, folder.physical) === '') throw new Error('Two groups share a storage folder. Check both before cleanup.');
+      }
+    }
+    if (!record.objectsCleared) {
+      if (!folder) throw new Error('The released group folder is missing. Check the backing store.');
+      await readGroupAuthority(record, this.options.vault);
+      await this.requireProvider(record);
+      await this.saveRecords(); // A release receipt must be durable before any destructive step.
+      await assertBound(folder);
+      if (this.options.objectStore) {
+        await new GroupStorage({ objectStore: this.options.objectStore, prefix: objectPrefix(record), dir: folder.physical, quota: () => 0 }).purge();
+      }
+      record.objectsCleared = true;
+      try { await this.saveRecords(); }
+      catch (error) { delete record.objectsCleared; throw error; }
+    }
+    if (folder) {
+      record.removing = folder.id;
+      await this.saveRecords();
+      await removeGroupFolder(folder);
+    }
     await this.saveRecords(undefined, record);
-    await rm(record.root, { recursive: true, force: true, maxRetries: 5 });
   }
 
   private saveRecords(move?: { from: string; to: string }, retire?: CloudGroupRecord): Promise<void> {

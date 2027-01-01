@@ -6,11 +6,10 @@ import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { LocalDiskObjectStore } from '../dist/src/premium/storage.js';
 import { DataBackups, restoreDataBackup, sealBackupForTest } from '../dist/src/premium/data-backup.js';
-import { fixture } from './cloud-fixture.mjs';
+import { fixture, vault } from './cloud-fixture.mjs';
+import { loadIdentity } from '../dist/src/core/identity-store.js';
 
-// The server's own records (accounts' Premium state, which groups SeedHost Cloud keeps, each group's sealed key,
-// members, ownership ledger) are small but irreplaceable; worlds already live in R2. They are backed up, encrypted,
-// to the same object store so a dead server disk costs nothing (docs/cloud-groups.md).
+// A recovery point needs both the service records and the world files those records describe.
 const KEY = randomBytes(32).toString('hex');
 async function bucket(t) {
   const dir = await mkdtemp(path.join(process.env.TMPDIR, 'backup-r2-'));
@@ -102,17 +101,24 @@ test('unchanged records are not uploaded again, and only the newest backups are 
 
 test('after the server disk is lost, restoring the backup brings every cloud group back and friends can still start', async t => {
   const r2 = await bucket(t);
-  const f = await fixture(t, { objectStore: r2.store, quotaFor: () => 15 * 1024 ** 3 });
+  // Use the real service's persisted device, not a substitute that lives through disk loss in memory.
+  const options = { objectStore: r2.store, quotaFor: () => 15 * 1024 ** 3 };
+  const f = await fixture(t, options);
+  const device = path.join(f.cloudRoot,'device');
+  options.identity = await loadIdentity(device, vault);
+  const original = options.identity.fingerprint;
   const first = await f.openCloud();
   await f.takeOver(first.cloud);
   await first.cloud.flushUploads();
-  const backups = new DataBackups({ root: f.root, paths: ['cloud'], store: r2.store, key: KEY });
+  const backups = new DataBackups({ vault, root: f.root, paths: ['cloud'], store: r2.store, key: KEY });
   assert.ok((await backups.backupNow()).uploaded);
   // The disk dies.
   await first.router.close(); await first.cloud.close();
   f.closers.splice(0);
   await rm(f.cloudRoot, { recursive: true, force: true, maxRetries: 5 });
   await restoreDataBackup({ root: f.root, store: r2.store, key: KEY });
+  options.identity = await loadIdentity(device, vault);
+  assert.equal(options.identity.fingerprint, original);
   const { cloud } = await f.openCloud();
   const [view] = await cloud.groups();
   assert.equal(view.label, 'moss-island');
@@ -121,4 +127,43 @@ test('after the server disk is lost, restoring the backup brings every cloud gro
   const dir = (await f.friend.getState()).server.serverDir;
   assert.equal(await readFile(path.join(dir, 'world.bin'), 'utf8'), 'the owner built a castle');
   await f.friend.stopServer();
+});
+
+test('a compacted database image, not its free pages, counts against the backup ceiling', async t => {
+  let r2 = await bucket(t);
+  const source = async churn => {
+    const root = await mkdtemp(path.join(process.env.TMPDIR, 'backup-pages-'));
+    t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    const db = new DatabaseSync(path.join(root, 'premium.sqlite'));
+    try {
+      db.exec('CREATE TABLE kept(v TEXT); CREATE TABLE churn(v BLOB)');
+      db.prepare('INSERT INTO kept VALUES (?)').run('same rows');
+      if (churn) {
+        for (let i = 0; i < 64; i++) db.prepare('INSERT INTO churn VALUES (?)').run(randomBytes(64 * 1024));
+        db.exec('DELETE FROM churn');
+      }
+    } finally { db.close(); }
+    return root;
+  };
+  const backup = async (root, maxBytes) => {
+    const worker = new DataBackups({ root, store: r2.store, key: KEY, paths: ['premium.sqlite'], vault, maxBytes });
+    try { return await worker.backupNow(); } finally { await worker.close(); }
+  };
+  const ceiling = 1024 * 1024;
+  let point;
+  for (const churn of [false, true]) {
+    r2 = await bucket(t); // Identical compact images would otherwise be deduplicated.
+    point = await backup(await source(churn), ceiling);
+    const target = await mkdtemp(path.join(process.env.TMPDIR, 'backup-pages-restore-'));
+    t.after(() => rm(target, { recursive: true, force: true, maxRetries: 5 }));
+    await restoreDataBackup({ root: target, store: r2.store, key: KEY });
+    const db = new DatabaseSync(path.join(target, 'premium.sqlite'), { readOnly: true });
+    try { assert.equal(db.prepare('SELECT v FROM kept').get().v, 'same rows'); } finally { db.close(); }
+  }
+  const large = await source(false);
+  const db = new DatabaseSync(path.join(large, 'premium.sqlite'));
+  try { db.prepare('INSERT INTO churn VALUES (?)').run(randomBytes(2 * ceiling)); } finally { db.close(); }
+  await assert.rejects(backup(large, ceiling), /exceed|larger|limit|too/i);
+  assert.equal(JSON.parse(await r2.store.getObject('backups/server-data/latest.json')).key, point.key);
+  assert.deepEqual((await readdir(large)).filter(f => f.endsWith('.tmp')), []);
 });

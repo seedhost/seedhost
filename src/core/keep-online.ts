@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { TLSSocket } from 'node:tls';
 import { connectPeer, isRetryablePeerError, readFrame, writeFrame, type PeerIdentity } from './peer-transport.js';
 import { RelayTooOld, type RelayOperation } from './relay-client.js';
+import { OwnershipLedger } from './ownership.js';
 import { receiveSnapshot } from './transfers.js';
 import { friendName, fingerprintOK, alwaysOnModeOK, readRelayConfig, type AlwaysOnMode } from './relay-friends-store.js';
 import { syncDirectory, type SnapshotManifest } from './snapshots.js';
@@ -148,7 +149,7 @@ export interface ReceivedHome { root: string; id: string; fingerprint: string }
  * commit (finishHomeMove) and starts serving only after it did.
  */
 export async function receiveGroupHome(identity: PeerIdentity, relay: RelayPeer, root: string, vault: IdentityVault,
-  checkIncoming?: (snapshot: SnapshotManifest | null) => void): Promise<ReceivedHome> {
+  options: { recordEmpty?: 'disk' | 'tiered'; checkIncoming?: (snapshot: SnapshotManifest | null) => void } = {}): Promise<ReceivedHome> {
   const staging = `${root}.staging`;
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true });
@@ -201,11 +202,18 @@ export async function receiveGroupHome(identity: PeerIdentity, relay: RelayPeer,
       let got: string | null = null;
       await receiveSnapshot(socket, relay.fingerprint, path.join(staging, 'store'), async snapshot => {
         // Refuse before acknowledging the copy. The source remains the only home.
-        checkIncoming?.(snapshot);
+        options.checkIncoming?.(snapshot);
         got = snapshot.id;
       });
       if (got !== snapshotId) throw new Error('The group sent a different world than it announced');
-    } else checkIncoming?.(null);
+    } else if (options.recordEmpty) {
+      options.checkIncoming?.(null);
+      const config = JSON.parse(await readFile(path.join(staging, 'relay.json'), 'utf8'));
+      if (seen.has('ownership.sqlite') || !Array.isArray(config.history) || config.history.length) {
+        throw new Error('The group has world records but sent no world. Check the original PC before moving it.');
+      }
+      await new OwnershipLedger(path.join(staging, 'ownership.sqlite'), relay.fingerprint).recordEmptyGroup(options.recordEmpty === 'tiered');
+    }
     // The group's key is kept with this PC's own OS key store, never in plain text.
     await durableWrite(path.join(staging, 'identity.json'), Buffer.from(JSON.stringify({ version: 1, certPem, fingerprint, encryptedKey: vault.encrypt(keyPem).toString('base64') })));
     await durableWrite(path.join(staging, 'home-pending.json'), Buffer.from(JSON.stringify({ version: 1, id, from: relay, committed: false })));
