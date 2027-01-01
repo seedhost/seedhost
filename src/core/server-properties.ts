@@ -79,8 +79,7 @@ export function propertiesForVersion(text: string, gameVersion: string): string 
   return Object.keys(patch).length ? writePropertyPatch(text, patch) : text;
 }
 
-export function readServerProperties(text: string): ServerPropertyPatch {
-  const result: ServerPropertyPatch = {};
+function* propertyRows(text: string) {
   const lines = text.split(/\r\n|\r|\n/);
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i]!;
@@ -92,7 +91,23 @@ export function readServerProperties(text: string): ServerPropertyPatch {
       line += lines[i]!.replace(/^[ \t\f]+/, '');
     }
     const row = propertyRow(line);
-    if (row && SERVER_PROPERTY_KEYS.includes(row.key as ServerPropertyKey)) result[row.key as ServerPropertyKey] = row.value;
+    if (row) yield row;
+  }
+}
+
+/** Diagnostic fields are a read-only allowlist, not a way to edit extra settings. */
+export function diagnosticServerProperties(text: string): string {
+  const allowed = new Set<string>([...SERVER_PROPERTY_KEYS, 'online-mode', 'enable-rcon', 'enable-query', 'max-tick-time',
+    'sync-chunk-writes', 'network-compression-threshold', 'use-native-transport', 'entity-broadcast-range-percentage']);
+  const settings = new Map<string, string>();
+  for (const { key, value } of propertyRows(text)) if (allowed.has(key)) settings.set(key, value);
+  return [...settings].map(([key, value]) => `${key}=${encodeValue(value)}`).join('\n');
+}
+
+export function readServerProperties(text: string): ServerPropertyPatch {
+  const result: ServerPropertyPatch = {};
+  for (const row of propertyRows(text)) {
+    if (SERVER_PROPERTY_KEYS.includes(row.key as ServerPropertyKey)) result[row.key as ServerPropertyKey] = row.value;
   }
   for (const key of NUMBERED_KEYS) if (/^[0-3]$/.test(result[key] ?? '')) result[key] = NUMBERED_SETTINGS[key][Number(result[key])]!;
   return result;
