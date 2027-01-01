@@ -60,6 +60,7 @@ import { findPortHolder } from './port-holder.js';
 import { readAdmission, saveAdmission, type AdmissionJournal } from './recovery-journal.js';
 import { AdmissionWriteQueue } from './app-store.js';
 import { launchedBeforeBoot, processImageName, sameProgram } from './process-image.js';
+import { recordDirectDecline } from './direct-receipts.js';
 import { OwnershipLedger, canAcceptOffer, sameOffer, type TransferOffer } from './ownership.js';
 import { receiveSnapshot, requireFreeSpaceFor, sendSnapshotToPeer, NOT_TAKEN } from './transfers.js';
 import { listenPeer, connectPeer, wrongPeerAnswered, type PeerIdentity } from './peer-transport.js';
@@ -9597,7 +9598,7 @@ export class SeedHostApplication {
 
   private async listen(port = 0): Promise<void> {
     this.listener = await listenPeer(this.identity, this.saved.peers.map((peer) => peer.fingerprint),
-      (socket, source) => { void this.handleIncoming(socket, source); }, { host: '127.0.0.1', port });
+      (socket, source) => { void this.handleIncoming(socket, source); }, { host: '127.0.0.1', port, directReceipts: true });
   }
 
   async startPeerListener(): Promise<void> {
@@ -10182,13 +10183,14 @@ export class SeedHostApplication {
         snapshotId = snapshot.id;
       }
       offer = await ledger.prepareTransfer(peer.fingerprint, snapshotId, !relay);
-      this.log(`Source fenced before offering ownership to ${target}. A failed or unanswered attempt keeps it fenced until a retry succeeds or ${target} declines.`);
+      this.log(`Source fenced before offering ownership to ${target}. This copy stays locked until the handoff is confirmed or all deliveries are ruled out.`);
     }
     let result: Awaited<ReturnType<typeof sendSnapshotToPeer>>;
     try {
       result = await this.timed('group copy', () => sendSnapshotToPeer(this.identity, peer, server.storeDir, offer.snapshotId, offer,
         relay ? { preface: relayRequest('park'), protocolVersion: relayTransferVersion(peer.fingerprint) }
-          : { beforeComplete: () => ledger.markCheckoutAcceptancePossible(offer.id, peer.fingerprint) }));
+          // A legacy peer sees no ID and cannot supply a matching receipt for this stream.
+          : { directReceipts: true, beforeComplete: attempt => ledger.markCheckoutAcceptancePossible(offer.id, peer.fingerprint, attempt ?? randomUUID()) }));
     } catch (error) {
       const message = String((error as Error)?.message ?? error);
       // NOT_TAKEN describes this attempt only. A retry can fail locally after the other PC
@@ -10202,8 +10204,8 @@ export class SeedHostApplication {
           if (damaged && !repaired) {
             await setAsideDamaged(server.storeDir);
             this.log('A stored file of this world was damaged; making a fresh copy from the world and trying again.', server.id);
-            try { return await this.transferOwnership(peer, undefined, true); }
-            catch (again) { throw new Error(`The world is still on this PC: ${String((again as Error)?.message ?? again)}`, { cause: again }); }
+            // The second attempt may have committed on the receiver. Preserve its exact outcome.
+            return this.transferOwnership(peer, undefined, true);
           }
           throw new Error(/file count limit/i.test(message)
             ? 'The world is still on this PC: it has more files than the group can take. Update SeedHost on the group’s PCs, or remove files the server doesn’t need, such as web map tiles, then try again.'
@@ -10227,10 +10229,10 @@ export class SeedHostApplication {
       result.ownershipAccepted = receipt.disposition === 'accepted';
     }
     if (!result.ownershipAccepted) {
-      // A direct refusal only resolves its own completion, not an earlier lost response.
+      // Without a complete set of receipts a direct refusal resolves only its own stream.
       if (relay) await ledger.cancelTransfer(offer.id, peer.fingerprint);
-      else if (!await ledger.cancelDeclinedCheckout(offer.id, peer.fingerprint)) {
-        throw new Error('The other PC could not confirm the earlier transfer. Keep both copies and retry the hand-off to the same PC.');
+      else if (!await ledger.cancelDeclinedCheckout(offer.id, peer.fingerprint, result.declineProof)) {
+        throw new Error('The other PC could not confirm the earlier transfer. Keep both copies and retry the hand-off to the same PC. Ask them to accept there and hand the latest world back.');
       }
       if (relay) {
         const status = await relayStatus(this.identity, peer).catch(() => null);
@@ -10836,8 +10838,8 @@ export class SeedHostApplication {
         catch { reachable = false; }
       }
       const name = this.nameOf(offer.target) ?? 'that PC';
-      // A missing reply can mean the world is already on the other PC. A later decline
-      // cannot settle that earlier attempt; only retrying the same offer can.
+      // A missing reply can mean the world is already on the other PC. Only the
+      // authenticated retry (never reachability) can settle an earlier attempt.
       if (reachable) {
         if (state.checkoutPhase === 'streaming' && state.checkoutCompletions === 0) {
           throw new Error(`${name} is online. Retry the hand-off there, or ask them to decline it.`);
@@ -10857,7 +10859,13 @@ export class SeedHostApplication {
           const targetStore = this.activeServer()?.storeDir ?? sharedDefaultStore(this.root);
           await receiveSnapshot(socket, source, targetStore,
             (snapshot, authenticatedSource, offer, verifyCopy) => this.considerIncoming(socket, token, snapshot, authenticatedSource, offer,
-              (pending) => { activation = pending; }, { verifyCopy }), { expectedOffer: repair });
+              (pending) => { activation = pending; }, { verifyCopy }), {
+              expectedOffer: repair,
+              recordDecline: (offer, attempt) => {
+                if (offer.source !== source || offer.target !== this.identity.fingerprint) throw new Error('Unverified handoff participants');
+                return recordDirectDecline(this.root, offer, attempt);
+              },
+            });
         } finally {
           // Drain only activation, not a potentially abandoned native dialog, before releasing the operation.
           await activation?.catch((error) => this.log('Incoming activation failed: ' + String(error)));

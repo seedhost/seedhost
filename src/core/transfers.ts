@@ -3,7 +3,7 @@ import { constants, type BigIntStats } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readFile, rm, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { TLSSocket } from 'node:tls';
-import { connectPeer, readBinaryFrame, readFrame, writeBinaryFrame, writeFrame, type PeerIdentity } from './peer-transport.js';
+import { connectPeer, DIRECT_RECEIPTS, readBinaryFrame, readFrame, writeBinaryFrame, writeFrame, type PeerIdentity } from './peer-transport.js';
 import { assertSafeStore, loadManifest, parseManifest, syncDirectory, type SnapshotManifest, DAMAGED_FOLDER, STORE_DAMAGED } from './snapshots.js';
 import { sameOffer, type TransferOffer } from './ownership.js';
 import { placeNewFile, renameRetryingWindowsLock } from './atomic-fs.js';
@@ -11,6 +11,7 @@ export type { TransferOffer } from './ownership.js';
 
 export interface TransferPeer { fingerprint: string; host: string; port: number }
 export interface ReceiveOptions {
+  recordDecline?: (offer: TransferOffer, attempt: string) => Promise<string>;
   /** Local recovery guard. Reject a different offer before reading or publishing any repair data. */
   expectedOffer?: TransferOffer;
   /** Read-only fetch to repair an already-acknowledged claim. Never grants custody. */
@@ -27,7 +28,8 @@ export interface ReceiveOptions {
  */
 export type TransferProtocolVersion = 2 | 3 | 4;
 export interface SendOptions {
-  beforeComplete?: () => Promise<void>;
+  beforeComplete?: (attempt?: string) => Promise<void>;
+  directReceipts?: boolean;
   preface?: unknown;
   /** Protocol 2 = base64 JSON chunks (0.9.x compatible); Protocol 3 = raw 256 KiB binary chunks (zero base64 overhead). */
   protocolVersion?: TransferProtocolVersion;
@@ -239,16 +241,16 @@ export async function requireFreeSpaceFor(directory: string, neededBytes: number
 export const NOT_TAKEN = 'TRANSFER_NOT_TAKEN';
 const notTaken = (error: unknown) => Object.assign(error instanceof Error ? error : new Error(String(error)), { notTaken: NOT_TAKEN });
 
-export interface SendResult { snapshot: SnapshotManifest; filesSent: number; bytesSent: number; ownershipAccepted: boolean }
+export interface SendResult { snapshot: SnapshotManifest; filesSent: number; bytesSent: number; ownershipAccepted: boolean; declineProof?: string }
 
 /**
  * Dial a pinned peer and send a snapshot. `preface` is an optional first frame (the relay uses it to select an
  * operation); everything after it is the ordinary transfer protocol.
  */
 export async function sendSnapshotToPeer(identity: PeerIdentity, peer: TransferPeer, storeDir: string,
-  snapshotId: string, offer?: TransferOffer, { preface, beforeComplete, protocolVersion = PROTOCOL_VERSION_V3 }: SendOptions = {}): Promise<SendResult> {
+  snapshotId: string, offer?: TransferOffer, { preface, beforeComplete, directReceipts, protocolVersion = PROTOCOL_VERSION_V3 }: SendOptions = {}): Promise<SendResult> {
   const prepared = await prepareSend(storeDir, snapshotId, offer).catch((error) => { throw notTaken(error); });
-  const socket = await connectPeer(identity, peer.fingerprint, peer.host, peer.port);
+  const socket = await connectPeer(identity, peer.fingerprint, peer.host, peer.port, directReceipts);
   try {
     if (preface !== undefined) await writeFrame(socket, preface);
     return await sendPrepared(socket, prepared, beforeComplete, protocolVersion);
@@ -271,7 +273,7 @@ async function prepareSend(storeDir: string, snapshotId: string, offer?: Transfe
   return { storeDir, snapshotId, snapshot, offer: validated, batches: fileBatches(snapshot.files), objects: objectsOf(snapshot.files) };
 }
 
-async function sendPrepared(socket: TLSSocket, { storeDir, snapshotId, snapshot, offer, batches, objects }: Awaited<ReturnType<typeof prepareSend>>, beforeComplete?: () => Promise<void>, protocolVersion: TransferProtocolVersion = PROTOCOL_VERSION): Promise<SendResult> {
+async function sendPrepared(socket: TLSSocket, { storeDir, snapshotId, snapshot, offer, batches, objects }: Awaited<ReturnType<typeof prepareSend>>, beforeComplete?: (attempt?: string) => Promise<void>, protocolVersion: TransferProtocolVersion = PROTOCOL_VERSION): Promise<SendResult> {
   {
     let completing = false;
     try {
@@ -335,14 +337,18 @@ async function sendPrepared(socket: TLSSocket, { storeDir, snapshotId, snapshot,
     }
     // Receiver callbacks cannot accept authority before complete. Fence cancellation durably first.
     completing = true;
-    await beforeComplete?.();
-    await writeTransferFrame(socket, { type: 'complete', snapshotId, filesSent, bytesSent });
+    const attempt = offer && beforeComplete && socket.alpnProtocol === DIRECT_RECEIPTS ? randomUUID() : undefined;
+    await beforeComplete?.(attempt);
+    await writeTransferFrame(socket, { type: 'complete', snapshotId, filesSent, bytesSent, attempt });
     const ack = await frame(socket, SLOW_PHASE_TIMEOUT_MS);
-    fields(ack, ['type', 'snapshotId', 'filesSent', 'bytesSent', 'ownershipAccepted']);
+    const hasProof = attempt && ack.ownershipAccepted === false && ack.declineProof !== undefined;
+    fields(ack, ['type', 'snapshotId', 'filesSent', 'bytesSent', 'ownershipAccepted', ...(hasProof ? ['declineProof'] : [])]);
+    if (hasProof) hex(ack.declineProof);
     if (ack.type !== 'ack' || ack.snapshotId !== snapshotId || ack.filesSent !== filesSent || ack.bytesSent !== bytesSent ||
         typeof ack.ownershipAccepted !== 'boolean') throw new Error('Snapshot acknowledgment id/counters mismatch');
     if (ack.ownershipAccepted && !offer) throw new Error('Ownership acknowledgment without a transfer offer');
-    return { snapshot, filesSent, bytesSent, ownershipAccepted: ack.ownershipAccepted };
+    return { snapshot, filesSent, bytesSent, ownershipAccepted: ack.ownershipAccepted,
+      ...(hasProof ? { declineProof: ack.declineProof as string } : {}) };
     } catch (error) { throw completing ? error : notTaken(error); }
   }
 }
@@ -517,7 +523,11 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
       bytesSent += size;
     }
     const complete = await frame(socket);
-    fields(complete, ['type', 'snapshotId', 'filesSent', 'bytesSent']);
+    const attempt = socket.alpnProtocol === DIRECT_RECEIPTS && options.recordDecline && offer ? complete.attempt : undefined;
+    fields(complete, ['type', 'snapshotId', 'filesSent', 'bytesSent', ...(attempt !== undefined ? ['attempt'] : [])]);
+    if (attempt !== undefined && (typeof attempt !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(attempt))) {
+      throw new Error('Invalid direct completion identifier');
+    }
     if (complete.type !== 'complete' || complete.snapshotId !== snapshot.id || complete.filesSent !== filesSent || complete.bytesSent !== bytesSent) {
       throw new Error('Transfer completion id/counters mismatch');
     }
@@ -604,7 +614,11 @@ export async function receiveSnapshot(socket: TLSSocket, authenticatedFingerprin
     // A callback that *returns* (rather than throws or times out) has given a definitive answer. `false` means it
     // committed nothing, which is what lets the sender safely cancel its offer.
     const ownershipAccepted = offer !== undefined && decision === true;
-    await writeTransferFrame(socket, { type: 'ack', snapshotId: snapshot.id, filesSent, bytesSent, ownershipAccepted });
+    // Persist even if the connection closed while the receiver was deciding. A thrown
+    // or timed-out callback can still activate later; it never gets a refusal receipt.
+    const declineProof = decision === false && offer && attempt && options.recordDecline
+      ? await options.recordDecline(offer, attempt) : undefined;
+    await writeTransferFrame(socket, { type: 'ack', snapshotId: snapshot.id, filesSent, bytesSent, ownershipAccepted, declineProof });
     socket.end();
   } catch (error) {
     if (!socket.destroyed) await writeFrame(socket, { type: 'error', message: error instanceof Error ? error.message.slice(0, 512) : 'Snapshot transfer failed' }).catch(() => {});

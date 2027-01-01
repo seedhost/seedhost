@@ -2,6 +2,7 @@ import { access, mkdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { coversCompletions, directHistory, recordCompletion } from './direct-receipts.js';
 export interface OwnershipState {
   version:1;
   /** Random id fixed at import and carried by every handoff, so a different server can never pass as a newer one. */
@@ -11,7 +12,7 @@ export interface OwnershipState {
   offer?:TransferOffer;
   /** The offer this device accepted to become owner. Lets a retried offer be re-acknowledged instead of re-applied. */
   acceptedOfferId?:string;
-  /** Relay checkout only: missing metadata means legacy/unknown, never safely cancellable. */
+  /** Relay checkout and direct handoffs: missing metadata means legacy/unknown, never safely cancellable. */
   checkoutPhase?:'streaming'|'acceptance-possible';
   /** Lifetime completion permissions for this exact checkout, including retried streams. */
   checkoutCompletions?:number;
@@ -90,20 +91,31 @@ export class OwnershipLedger {
     }
   }
   private readState(db:DatabaseSync):OwnershipState|undefined{
+    let state: OwnershipState | undefined;
     try{
       const row=db.prepare('SELECT data FROM ownership WHERE id = ?').get(1);
-      return row?JSON.parse(row.data as string):undefined;
+      state=row?JSON.parse(row.data as string):undefined;
     }catch(error){
       if(error instanceof Error&&/no such table/i.test(error.message))return undefined;
       throw error;
     }
+    if (state) {
+      // An interrupted or older copy of the state row cannot undo a completion fence.
+      // An upgraded sender may have counted more streams than it has receipts for.
+      const history = state.state === 'offered' && state.offer && directHistory(db, state.offer);
+      if (history && (state.checkoutPhase !== 'acceptance-possible' || !Number.isSafeInteger(state.checkoutCompletions) ||
+          !Number.isSafeInteger(history.attempts) || Number(history.attempts) < 1 || state.checkoutCompletions! < Number(history.attempts))) {
+        throw new Error('The ownership record conflicts with handoff history. Keep both copies and restore the original ownership record.');
+      }
+    }
+    return state;
   }
   /** Only a genuinely empty ledger may be treated as pre-acceptance. A missing state row
    * alongside durable history is damage, not permission to reset the lineage or roll back an install. */
   private recoverableState(db: DatabaseSync): OwnershipState | undefined {
     const state = this.readState(db);
     if (state) return state;
-    for (const table of ['accepted_offers', 'accepted_offer_details', 'withdrawn_offers']) {
+    for (const table of ['accepted_offers', 'accepted_offer_details', 'withdrawn_offers', 'direct_completions']) {
       // Some older ledgers predate the detail and withdrawal tables.
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
           db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) {
@@ -237,10 +249,11 @@ export class OwnershipLedger {
     return this.transaction(s=>{if(s?.state==='hosting')throw new Error('Stop hosting before handoff');if(!s||s.owner!==this.deviceId||s.state!=='owned'||s.snapshotId!==snapshotId)throw new Error('Ownership or revision mismatch');if(!target||target===this.deviceId)throw new Error('Invalid target device');const lineage=s.lineage??randomUUID();const offer={id:randomUUID(),lineage,source:this.deviceId,target,generation:s.generation+1,snapshotId};return {state:{...s,lineage,state:'offered',offer,...(fencedCheckout?{checkoutPhase:'streaming' as const,checkoutCompletions:0}:{})},value:offer};});
   }
   /** Must share the relay admission lock with cancellation. Persist BEFORE sending complete. */
-  async markCheckoutAcceptancePossible(offerId:string,target:string):Promise<void>{
-    await this.transaction(s=>{
+  async markCheckoutAcceptancePossible(offerId:string,target:string,attempt?:string):Promise<void>{
+    await this.transaction((s,db)=>{
       if(!s || s.state!=='offered' || s.owner!==this.deviceId || s.offer?.id!==offerId || s.offer.target!==target)throw new Error('Checkout was fenced or changed before completion');
       if(s.checkoutPhase && (!Number.isSafeInteger(s.checkoutCompletions) || s.checkoutCompletions!<0 || s.checkoutCompletions===Number.MAX_SAFE_INTEGER))throw new Error('Checkout completion fence metadata is unavailable');
+      if (attempt && s.checkoutPhase) recordCompletion(db, s.offer, attempt);
       return {state:{...s,...(s.checkoutPhase?{checkoutPhase:'acceptance-possible' as const,checkoutCompletions:s.checkoutCompletions!+1}:{})},value:undefined};
     });
   }
@@ -254,11 +267,12 @@ export class OwnershipLedger {
       return {state:{...rest,state:'owned'},value:true};
     });
   }
-  /** A pinned false ACK resolves the sole completed stream, never any other outstanding callback. */
-  async cancelDeclinedCheckout(offerId:string,target:string):Promise<boolean>{
+  /** A pinned negative ACK resolves only this stream unless every completion has a matching durable refusal. */
+  async cancelDeclinedCheckout(offerId:string,target:string,declineProof?:string):Promise<boolean>{
     return this.transaction((s,db)=>{
       if(!s)throw new Error('Missing checkout custody');
-      if(s.state!=='offered' || s.owner!==this.deviceId || s.offer?.id!==offerId || s.offer.target!==target || s.checkoutPhase!=='acceptance-possible' || s.checkoutCompletions!==1)return {state:s,value:false};
+      if(s.state!=='offered' || s.owner!==this.deviceId || s.offer?.id!==offerId || s.offer.target!==target || s.checkoutPhase!=='acceptance-possible')return {state:s,value:false};
+      if (s.checkoutCompletions !== 1 && !coversCompletions(db, s.offer, s.checkoutCompletions ?? 0, declineProof)) return {state:s,value:false};
       db.prepare('INSERT OR IGNORE INTO withdrawn_offers(id,data) VALUES (?,?)').run(offerId,JSON.stringify(s.offer));
       const {offer:_offer,checkoutPhase:_phase,checkoutCompletions:_completions,...rest}=s;
       return {state:{...rest,state:'owned'},value:true};
