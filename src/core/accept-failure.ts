@@ -3,8 +3,10 @@ import { GROUP_MIN_LABEL, compareAppVersions, validAppVersion } from './app-vers
 
 /** Why accepting a hosting invitation failed, in words a Minecraft player understands, plus details for the owner. */
 export type AcceptFailureKind = 'owner-offline' | 'unreachable' | 'directory-unsupported' | 'version-mismatch' | 'expired' | 'replaced' | 'used'
-  | 'other-device' | 'withdrawn' | 'closed' | 'group-full' | 'group-limit' | 'busy' | 'server-running' | 'signed-out' | 'unverified' | 'unknown';
+  | 'other-device' | 'unavailable' | 'withdrawn' | 'closed' | 'group-full' | 'group-limit' | 'busy' | 'server-running' | 'signed-out' | 'unverified' | 'unknown';
 export interface AcceptFailure { kind: AcceptFailureKind; message: string; details: string }
+/** A refusal already checked against this device's inbox. */
+export class RefusedInvitationNotice extends Error {}
 export interface AcceptContext {
   /** The friend who sent the invitation (account username), when known. */
   from?: string;
@@ -46,7 +48,7 @@ function classify(text: string, code: unknown): AcceptFailureKind {
   if (/^Sign in first$|Sign in again/im.test(text)) return 'signed-out';
   if (/cannot relay group connections yet/i.test(text)) return 'directory-unsupported';
   if (/host PC is offline|host PC did not answer|disconnected before the host answered/i.test(text)) return 'owner-offline';
-  if (code === 'PEER_AUTHORIZATION_DENIED') return 'closed';
+  if (code === 'PEER_AUTHORIZATION_DENIED') return 'unavailable';
   if (/Couldn’t reach the other PC|Could not complete invitation acceptance|handshake timed out|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNRESET|disconnected/i.test(text)) return 'unreachable';
   return 'unknown';
 }
@@ -62,7 +64,7 @@ function codeOf(error: unknown): unknown {
 
 export function explainAcceptFailure(error: unknown, ctx: AcceptContext = {}): AcceptFailure {
   const messages = chain(error), technical = messages.join(' → ').slice(0, 2000);
-  const kind = classify(messages.join('\n'), codeOf(error));
+  const kind = error instanceof RefusedInvitationNotice ? 'unavailable' : classify(messages.join('\n'), codeOf(error));
   const them = ctx.from ? '@' + ctx.from : 'your friend', their = ctx.from ? `@${ctx.from}’s` : 'your friend’s';
   const again = 'then press Accept again.';
   const ownerOld = ctx.fromVersion === null || (typeof ctx.fromVersion === 'string' && validAppVersion(ctx.fromVersion) && validAppVersion(ctx.appVersion) && compareAppVersions(ctx.fromVersion, ctx.appVersion) < 0);
@@ -78,7 +80,8 @@ export function explainAcceptFailure(error: unknown, ctx: AcceptContext = {}): A
     case 'replaced': message = `This invitation was replaced by a newer one or already used. Accept the newest invitation from ${them}, or ask them to send a new one.`; break;
     case 'used': message = `This invitation was already used on another PC. Ask ${them} to send a new one to this PC.`; break;
     case 'other-device': message = `This invitation was sent to another PC signed in to your account. Accept it on that PC, or ask ${them} to invite you again from this PC.`; break;
-    case 'withdrawn': message = `${them.charAt(0).toUpperCase() + them.slice(1)} withdrew this invitation. Ask them to send a new one if you still want to join.`; break;
+    case 'unavailable': message = error instanceof RefusedInvitationNotice ? error.message : `This invitation no longer works. Ask ${them} to send a new one.`; break;
+    case 'withdrawn': message = `This invitation was revoked. Ask ${them} to send a new one.`; break;
     case 'closed': message = messages.find(m => /has since closed|refused this invitation/.test(m)) ?? `${them.charAt(0).toUpperCase() + them.slice(1)} closed this group, so the invitation no longer works. Ask them to send a new one.`; break;
     case 'group-full': message = `${their.charAt(0).toUpperCase() + their.slice(1)} group is full. Ask them to remove a PC they no longer use, ${again}`; break;
     case 'group-limit': message = messages.find(m => /maximum of \d+ hosting groups/i.test(m))!; break;

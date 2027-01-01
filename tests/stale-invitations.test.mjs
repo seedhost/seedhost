@@ -5,7 +5,7 @@
 // AlwaysOnHost the desktop app runs, including its disband → create replacement), real loopback TLS and port 0.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createIdentity } from '../dist/src/core/peer-transport.js';
@@ -151,7 +151,7 @@ async function hosting(t, { retract = true } = {}) {
     await a.joinHostingGroup({ code: (await host.ownerInvite('alice', ai.fingerprint)).code, name: 'alice', serverId, parkOnStop: false, adoptable: true });
     return fingerprint;
   };
-  return { root, a, b, alice, bob, host, baseRoot, directory: directoryService, older, endpoint, serverId, createGroup, ai };
+  return { root, a, b, alice, bob, host, baseRoot, directory: directoryService, older, endpoint, serverId, createGroup, ai, bi };
 }
 
 test('(a) disbanding a group withdraws its delivered invitations, so the friend sees only the new group', async t => {
@@ -186,7 +186,7 @@ test('(b) with a directory that has no retract, disband still succeeds and a ref
   assert.equal(inbox.length, 2);
   assert.notEqual(inbox[0].id, stale.id, 'newest invitation first');
   assert.equal(inbox[0].group, inbox[1].group, 'both invitations carry the same group name');
-  await assert.rejects(f.bob.accept(stale.id), { message: 'That invitation was for a group @alice has since closed, so it was removed. Accept the newer invitation from @alice.' });
+  await assert.rejects(f.bob.accept(stale.id), { message: 'That invitation from @alice no longer works, so it was removed. Accept the newer invitation from @alice.' });
   assert.deepEqual((await f.bob.requests()).map(r => r.id), [inbox[0].id], 'only the refused invitation was removed');
   const state = await f.b.getState();
   assert.deepEqual(state.pendingGroups, [], 'a refusal enrolls nothing');
@@ -201,7 +201,7 @@ test('(b) a refused invitation with nothing newer from that friend asks for a ne
   await f.alice.send('bob', { fingerprint: A, serverId: f.serverId });
   const [stale] = await f.bob.requests();
   await f.alice.disbandGroup(f.serverId, A);
-  await assert.rejects(f.bob.accept(stale.id), { message: 'That invitation was for a group @alice has since closed, so it was removed. Ask @alice to send a new invitation.' });
+  await assert.rejects(f.bob.accept(stale.id), { message: 'That invitation from @alice no longer works, so it was removed. Ask @alice to send a new invitation.' });
   assert.deepEqual(await f.bob.requests(), []);
 });
 
@@ -326,4 +326,74 @@ test('a verified disband still withdraws its invitations when deleting the group
   f.a.purgeGroupAddress = async () => { throw Object.assign(new Error('EBUSY: resource busy or locked (fixture)'), { code: 'EBUSY' }); };
   assert.deepEqual(await f.alice.disbandGroup(f.serverId, A), { disbanded: true, serverId: f.serverId, fingerprint: A });
   assert.deepEqual(await f.bob.requests(), [], 'the closed group’s invitation was still withdrawn');
+});
+
+// A directory envelope alone cannot vouch for a relay's invitation. Exercise the exact request on each side of the change.
+async function permissionChange(t, { offline = false, ambiguous = false, other = false } = {}) {
+  const f = await hosting(t);
+  const fingerprint = await f.createGroup();
+  const send = () => f.alice.send('bob', { fingerprint, serverId: f.serverId });
+  await f.host.setMemberInvites(true);
+  if (offline) f.bob.close();
+  await send();
+  const seen = offline ? null : (await f.bob.requests())[0];
+  if (ambiguous) {
+    const dir = path.join(f.baseRoot, 'invites');
+    const [file] = await readdir(dir);
+    const rec = JSON.parse(await readFile(path.join(dir, file), 'utf8'));
+    assert.equal(rec.issuer, f.ai.fingerprint);
+    // Earlier relays did not attach issuer authority to the record.
+    delete rec.ownerIssued; delete rec.authority;
+    await writeFile(path.join(dir, file), JSON.stringify(rec));
+  }
+  await f.host.setMemberInvites(false);
+  if (other) await f.host.relay.createInvite({ minutes: 5 }); // Keep bootstrap admission open for an explicit refusal.
+  const restart = () => {
+    f.bob.close();
+    f.bob = new AccountIntegration(path.join(f.root, 'b'), f.bi, vault, f.b, f.endpoint);
+  };
+  if (offline) restart();
+  t.after(() => f.bob.close());
+  const [request] = await f.bob.requests();
+  if (seen) assert.equal(request.id, seen.id);
+  return { f, fingerprint, request, send, restart };
+}
+
+for (const offline of [false, true]) {
+  test(`an owner invitation remains usable with member invitations off (recipient offline: ${offline})`, async t => {
+    const { f, request, fingerprint, restart } = await permissionChange(t, { offline });
+    assert.equal((await f.bob.accept(request.id)).fingerprint, fingerprint);
+    restart();
+    assert.deepEqual(await f.bob.requests(), []);
+    assert.ok((await f.b.getState()).pendingGroups.some(g => g.fingerprint === fingerprint));
+    assert.equal((await f.host.controlRoute()).memberInvites, false);
+  });
+}
+
+for (const other of [false, true]) {
+  test(`an unprovable invitation is removed without calling a live group closed (another code: ${other})`, async t => {
+    const { f, request, fingerprint, send, restart } = await permissionChange(t, { ambiguous: true, other });
+    await assert.rejects(f.bob.accept(request.id), { message: 'That invitation from @alice no longer works, so it was removed. Ask @alice to send a new invitation.' });
+    restart();
+    assert.deepEqual(await f.bob.requests(), []);
+    assert.ok(!(await f.b.getState()).pendingGroups.some(g => g.fingerprint === fingerprint));
+    await send();
+    const [fresh] = await f.bob.requests();
+    assert.notEqual(fresh.id, request.id);
+    assert.equal((await f.bob.accept(fresh.id)).fingerprint, fingerprint);
+  });
+}
+
+test('failed inbox removal never re-offers a refused invitation, including after restarting the recipient', async t => {
+  const { f, request, restart } = await permissionChange(t, { ambiguous: true, other: true });
+  const call = f.bob.client.call.bind(f.bob.client);
+  f.bob.client.call = (op, payload) => op === 'dismiss' ? Promise.reject(new Error('offline')) : call(op, payload);
+  await assert.rejects(f.bob.accept(request.id), /refused this invitation.*new one/i);
+  restart();
+  const [kept] = await f.bob.requests();
+  assert.equal(kept.id, request.id);
+  assert.equal(kept.unavailable, true);
+  await assert.rejects(f.bob.accept(request.id), /refused this invitation.*new one/i);
+  await f.bob.decline(request.id);
+  assert.deepEqual(await f.bob.requests(), []);
 });

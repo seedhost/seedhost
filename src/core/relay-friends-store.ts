@@ -17,6 +17,9 @@ export interface RelayConfig {
   history: string[];
   name?: string;
   memberInvites?: boolean;
+  /** A permission round trip must not make an older pending file usable again. */
+  ownerInviteEpoch?: string;
+  memberInviteEpoch?: string;
   /** Owner-only group setting: whether non-owner members may reset the world (default false). */
   membersCanResetWorld?: boolean;
   /** Appointed locally; never inferred from invitation order or the current world holder. */
@@ -58,7 +61,8 @@ function alwaysOnFieldsOK(value: RelayConfig): boolean {
     (moving === undefined || (fingerprintOK(moving?.to) && uuidOK(moving.id) && timeOK(moving.at))) &&
     (moved === undefined || (fingerprintOK(moved?.device) && uuidOK(moved.id) && timeOK(moved.at) && typeof moved.done === 'boolean'));
 }
-export interface PendingInvite { version: 1; expiresAt: number; issuer: string | null; recipient?: string }
+/** `ownerIssued` records the issuer's authority when the invitation was made; it is never inferred later. */
+export interface PendingInvite { version: 1; expiresAt: number; issuer: string | null; recipient?: string; ownerIssued?: boolean; authority?: string }
 export const fingerprintOK = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 export function friendName(value: unknown, max = 60): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || /\p{Cc}/u.test(value)) throw new Error(`Friend name must be 1–${max} characters with no controls`);
@@ -103,6 +107,8 @@ export async function readRelayConfig(root: string, defaultName: string): Promis
         new Set(value.trusted.map((member) => member.fingerprint)).size !== value.trusted.length ||
         value.history.some((id) => !fingerprintOK(id)) || (value.name !== undefined && !friendName(value.name, 100)) ||
         (value.memberInvites !== undefined && typeof value.memberInvites !== 'boolean') ||
+        (value.ownerInviteEpoch !== undefined && !uuidOK(value.ownerInviteEpoch)) ||
+        (value.memberInviteEpoch !== undefined && !uuidOK(value.memberInviteEpoch)) ||
         (value.membersCanResetWorld !== undefined && typeof value.membersCanResetWorld !== 'boolean') ||
         (value.owner !== undefined && (!fingerprintOK(value.owner) || !value.trusted.some(m => m.fingerprint === value.owner))) ||
         (value.disbandNotice !== undefined && (!value.disbandedBy || !friendName(value.disbandNotice.owner, 100) || !Array.isArray(value.disbandNotice.recipients) || value.disbandNotice.recipients.some(id => !fingerprintOK(id) || id === value.disbandedBy))) ||

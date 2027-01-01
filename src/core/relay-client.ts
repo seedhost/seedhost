@@ -131,6 +131,15 @@ async function friendRequest(identity: PeerIdentity, relay: RelayPeer, request: 
   }
 }
 
+/** Only an explicit rejection of this code by the pinned group (not a connection failure). */
+export class InvitationUnavailable extends Error {}
+
+const rejectedCodes = new Set([
+  'Relay refused: Invite already used', 'Relay refused: Invite already used or not valid',
+  'Relay refused: Invite has expired', 'Relay refused: Invite has been revoked',
+  'Relay refused: Invite has been revoked: group disbanded',
+]);
+
 /** Redeem only against the code's pinned relay. Caller persists its local peer/config only after success.
  *  A version-2 code names a second route to the SAME pinned relay (Tailscale + LAN): the TLS pin authenticates the relay
  *  on either address before the token is disclosed, so trying the other route never widens who can redeem it. */
@@ -154,7 +163,10 @@ export async function joinRelayInvite(identity: PeerIdentity, code: string, name
       // Only an explicit refusal from the pinned relay warrants this diagnostic. Admission
       // precedes token disclosure, so the relay cannot identify which token condition failed.
       if (error instanceof PeerTransportError && error.code === 'PEER_AUTHORIZATION_DENIED') {
-        throw new PeerTransportError(error.code, 'Invitation unavailable: expired, used, revoked or not valid');
+        throw new PeerTransportError(error.code, 'Invitation unavailable: expired, used, revoked or not valid. Ask the group owner for a new invitation.');
+      }
+      if (error instanceof Error && rejectedCodes.has(error.message)) {
+        throw new InvitationUnavailable(`${error.message}. Ask the group owner to send a new invitation.`, { cause: error });
       }
       if (!isRetryablePeerError(error)) throw error;
       failures.push(`${host}:${invite.port} (${(error as Error).message})`);
