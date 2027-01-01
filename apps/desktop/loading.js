@@ -136,10 +136,24 @@
     const icon = toastIcon('info'); icon.classList.remove('toast-icon');
     icon.querySelector('use').setAttribute('href', '#i-close');
     close.append(icon); close.addEventListener('click', leave); toast.append(close);
-    const pause = () => clearTimeout(timer);
+    // A newly stacked action can pass under the pointer. Keep its unread time
+    // across hover and keyboard focus, with the usual grace period on return.
+    let remaining = wait, deadline = 0;
+    const arm = () => {
+      if (!toast.isConnected || toast.inert || toast.matches(':hover, :focus-within')) return;
+      deadline = performance.now() + remaining;
+      timer = setTimeout(leave, remaining);
+    };
+    const pause = () => {
+      if (timer === null) return;
+      clearTimeout(timer);
+      timer = null;
+      remaining = Math.max(0, deadline - performance.now());
+    };
     const resume = () => {
       pause();
-      if (!toast.inert && !toast.matches(':hover, :focus-within')) timer = setTimeout(leave, 2500);
+      remaining = Math.max(2500, remaining);
+      arm();
     };
     toast.addEventListener('mouseenter', pause); toast.addEventListener('focusin', pause);
     toast.addEventListener('mouseleave', resume); toast.addEventListener('focusout', () => queueMicrotask(resume));
@@ -151,7 +165,7 @@
       if (!replaceable && (plainSuccess || startFor)) { toast.remove(); return; }
       (replaceable || available.find(row => !row.classList.contains('toast-has-action')) || available[0] || stack.firstElementChild).remove();
     }
-    timer = setTimeout(leave, wait);
+    arm();
     if (plainSuccess) lastSuccess = { text, node: toast, leave, resume };
     return { dismiss: leave };
   }

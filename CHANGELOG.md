@@ -18,6 +18,7 @@ Keep an independent backup before updating. Update every PC in your hosting grou
 
 - **Mirror now** checks the current backup rather than silently copying an older one over your external save. If older backup records disagree, make a new backup with the drive connected.
 - Starting a newly imported server clears that world’s “Press Start” hint without dismissing other alerts or Undo actions.
+- Moving the pointer over Undo or tabbing through a warning no longer shortens the time you have to respond.
 
 **For self-hosted services**
 
