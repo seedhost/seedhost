@@ -14,6 +14,8 @@ while hosted. The world (evicted from the server's disk first) was restored from
 | R2 storage tier, plan quota, eviction, verified restore | `src/cloud/group-storage.ts`, `RelayStorageTier` in `src/core/relay.ts` | `tests/cloud-storage.test.mjs` |
 | Premium API (`/v1/cloud/groups`, `/v1/cloud/address`) | `src/premium/server.ts` | `tests/premium-cloud-groups.test.mjs` |
 | Owner's one click | `src/core/cloud-group-setup.ts`, `cloudGroupStatus`/`cloudKeepGroup` IPC | `tests/cloud-group-setup.test.mjs`, `tests/cloud-group-ui.test.mjs` |
+| Verified owner handoff and member address | `src/core/keep-online-service.ts`, `src/core/relay.ts` | `tests/cloud-group-owner-loopback.test.mjs`, `tests/cloud-group-control.test.mjs` |
+| Group storage and cleanup grace | `src/premium/cloud-inventory.ts`, `src/cloud/group-records.ts` | `tests/cloud-group-inventory.test.mjs`, `tests/cloud-return-grace.test.mjs`, `tests/premium-group-storage.test.mjs` |
 | Server launcher, sealed keys | `src/premium/cli.ts`, `src/cloud/server-vault.ts` | `tests/cloud-cli.test.mjs` |
 
 Server settings (environment file): `SEEDHOST_CLOUD_GROUPS=1`, `SEEDHOST_CLOUD_VAULT_KEY` (64 hex characters, kept
@@ -52,38 +54,47 @@ existing rules and tests.
      and the world stays on the host's PC.
 2. **Address router**: wildcard DNS `*.play.seedhost.org` → server; a TCP listener on 25565 parses the handshake's
    server address (ignoring Forge/FML suffixes), looks up the group, and pipes to its loopback game gateway. Unknown
-   names get a short Minecraft disconnect message. Names come from the world name, are unique, and can be changed by
-   the owner. Minecraft Java only; Bedrock and Rust keep each PC's own playit address.
+   names get a short Minecraft disconnect message. The service suggests a unique name based on the world name.
+   Minecraft Java only; Bedrock and Rust keep each PC's own address. Updated members see the routed
+   `*.play.seedhost.org` address through the group relay. Custom domains do not override a member's join bubble.
 3. **Turning it on (one click per world, owner only)**: Premium checks the entitlement, the app picks the address name
    from the world name, invites SeedHost Cloud with an invitation only it can use, approves its Keep-online request
    (same click), and the cloud pulls the group with `home-move`. The current home PC must be online once for this move.
    Progress shows on the world's Sharing → Group page. The card is hidden while a PC keeps the group online; turning that off shows it. Solo worlds keep the existing Cloud Sync backups.
-4. **Turning it off, or Cloud Sync ends**: "Move back to my PC" runs the existing verified move in reverse (files
-   evicted from the server are restored from R2 and re-checked first). Once the owner's PC commits the move, SeedHost
-   Cloud stops serving the group and its address, and deletes the R2 copy after a grace period (default 7 days). While
-   the plan is lapsed, parks are declined with a plain reason, so new progress stays with whoever hosted last; the
-   card asks the owner to move the group back. Not built yet: reminder emails and automatic deletion of groups whose
-   owner never moves them back.
-5. **Premium API**: entitlement checks for the cloud home, address names, storage used per world, the lapse timer.
+4. **Return to a PC**: use **Move back to my PC**, not a generic off switch. The verified home move hydrates
+   evicted files and checks them. Only a committed return releases the old address. While a plan is inactive, new
+   saves stay with the last host. Renew or bring the group home. Plan lapse alone never starts the cleanup clock.
+5. **Storage by world**: Premium → Cloud backups lists serving, moving, unavailable and returned homes separately.
+   Usage includes stored solo backups, active homes and held bytes, even during a provider outage. Pending writes
+   also reserve space. Retained homes are not solo restore points, and an old label no longer identifies a live address.
+
+## Grace and repeat moves
+
+The normal grace period is seven days **after verified return**. The next cleanup pass can remove an expired copy;
+space is not free until storage confirms removal. Starting another move, including a refused invitation, does not
+shorten that period. If a group returns during grace, the old and new copies count separately until cleanup succeeds.
+Choose enough storage for the new copy, or wait for verified removal.
+
+An updated writer stores `purgeAfter` on return. If a prior stay still exists it gives the new stay an `objectHome`
+and a separate `groups/<fingerprint>/homes/<home-id>/` prefix. Never mix it with the previous prefix or point both
+records at the same directory. The registry switches to version 2 when these fields are needed. Only one stay can serve.
+**Do not downgrade** a service over this registry. Confirm a complete recovery point and the old storage layout first.
 
 ## Safety rules carried over
 
-- Exactly one home at a time (existing `movedTo` commit point); a failed move changes nothing.
+- Exactly one home at a time (`movedTo` commit point). A lost reply is not proof of failure. Check both homes before retrying.
 - The cloud never runs Minecraft and never unpacks worlds; it only stores verified objects and forwards bytes.
 - A host that crashes while hosting keeps the world checked out as today; "Recover stuck host" restarts from the last
   stored revision.
 
 ## Recovering the group home
 
-The Premium service's encrypted **server records** backup covers `premium.sqlite` and `<root>/cloud`: the device and
-sealed group keys, registry, members, ownership ledgers, manifests and pending files that have not reached object
-storage. The service checks those records together before rotating the backup and before publishing a restore.
-A missing group record is not a new group. Keep the old copy and repair it; do not create replacement keys.
-
-This is **not** a second copy of every world. Protect the object store and the environment keys separately. Only
-restore with the old service stopped, to an empty folder, at the original path. A group might have changed hands
-since the backup. Reconcile custody with the latest holder before serving it. See the
-[operator recovery steps](premium-deploy.md#back-up-and-restore-service-records).
+The encrypted service archive covers `premium.sqlite` and `<root>/cloud`: device and sealed group keys, members,
+registry, ledgers, manifests and the verified payloads for captured active revisions. It cannot include a host's
+unreturned edits or replace separate key and storage backups. A missing record is not permission to create a new group.
+Keep every copy and check the latest holder. Restore only while the old service is stopped. Preserve the original
+absolute layout and keep `review-restored-groups.txt` until the operator has reconciled ownership and pending work.
+See [service recovery](service-recovery.md) and the [Premium deployment checklist](premium-deploy.md).
 
 ## Known gaps
 

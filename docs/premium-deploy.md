@@ -6,8 +6,8 @@ This is an operator checklist, not a release or deployment authorization. Follow
 | --- | ---: | --- |
 | Agentic Server Engineer Standard | $2.50 | $1.50 maximum monthly DeepSeek spend |
 | Agentic Server Engineer Pro | $5.00 | $3.00 maximum monthly DeepSeek spend |
-| Cloud Sync 15 GB | $2.50 | 15 GiB of encrypted snapshots |
-| Cloud Sync 50 GB | $5.00 | 50 GiB of encrypted snapshots |
+| Cloud Sync 15 GB | $2.50 | 15 GiB shared by solo backups and group worlds |
+| Cloud Sync 50 GB | $5.00 | 50 GiB shared by solo backups and group worlds |
 
 Select at most one tier per category. Prices are USD, monthly, `tax_behavior=exclusive`, `txcd_10103001`. Verify the product classification and applicable registrations in Stripe before launch. Automatic Tax calculates tax; a zero tax result alone does not establish that configuration is correct.
 
@@ -53,7 +53,7 @@ $env:SEEDHOST_TEST_LOOPBACK = '1'
 .\node_modules\.bin\electron.cmd dist/apps/desktop/main.js "--profile-root=$profileRoot"
 ```
 
-5. In Premium, sign in to the test account, checking the advanced service address. Do not select Demo. Start Standard, confirm the browser says **test mode**, then use [Stripe's test payment details](https://docs.stripe.com/testing) in Checkout. Confirm no paid access before payment. Confirm the success page and automatic desktop unlock; sandbox returns intentionally avoid `seedhost://` so the installed app cannot capture a test return. Production uses `seedhost://premium/return` plus polling. The desktop polls for three minutes.
+5. Sign in to the disposable SeedHost account and confirm that Premium shows the same username. Verify the test service URL before proceeding. Start Standard, confirm the browser says **test mode**, then use [Stripe's test payment details](https://docs.stripe.com/testing) in Checkout. Confirm no paid access before payment. Confirm the success page and automatic desktop unlock; sandbox returns intentionally avoid `seedhost://` so the installed app cannot capture a test return. Production uses `seedhost://premium/return` plus polling. The desktop polls for three minutes.
 6. Change to Pro + 15 GB ($7.50), then back to Standard ($2.50). Check the **same** subscription ID in Stripe: `always_invoice` + `error_if_incomplete` on upgrade, `create_prorations` on downgrade. Remove both tiers, confirm scheduled cancellation and access through period end, then Resume. Check the portal's invoice and card-update actions. Test a failed payment, repeated and delayed webhook deliveries; none should issue a duplicate subscription or change the wrong account. Confirm the old Checkout expires before a different plan is opened.
 7. Verify a Cloud Sync upload and restore using a disposable world. For a cross-PC restore use the same passphrase on both machines. Keep the profile key safe; the server cannot recover it. Stop the local processes and remove sandbox secrets when no longer needed. Do not push credentials, publish, or migrate sandbox data to production.
 
@@ -99,20 +99,37 @@ A failed verification does not replace the last good archive. Investigate before
 
 - Keep `SEEDHOST_CLOUD_VAULT_KEY` and, if set, the separate `SEEDHOST_BACKUP_KEY` in secure offline recovery storage.
   They are **not** in the archive. The archive key defaults to the vault key. Group keys require the original vault.
-- Back up the matching world objects independently, including `objects/` on disk when not using object storage.
-  A service archive omits world objects already recorded as uploaded. Verify their availability before any cutover.
+- Keep an independent backup of the object store, including `objects/` on disk. New archives include the verified
+  world bytes referenced by the captured records. Older points may be records only. The **512 MiB** uncompressed
+  limit includes payloads; exceeding it preserves the previous point, not the new changes. A 15 GB or 50 GB
+  subscription is not a guarantee that a complete operator archive will fit. Plan a separate coordinated backup.
 - Stop the old service and retain the old data, including SQLite journals. Restore to a vacant data directory, never
   over live data. In an isolated drill, **do not start the restored service**. For recovery the directory must return
   to its original absolute location; groups do not follow a relocated registry automatically.
 
 ```sh
 node dist/src/premium/cli.js --root /path/to/empty-data --env-file /secure/service.env --restore-data-backup
+node dist/src/premium/cli.js --root /path/to/empty-data --env-file /secure/service.env --verify-restored-worlds
 ```
 
-Restore checks the Premium database, sealed identities, membership, ledger and the current or pending group manifests
-before publishing. A successful offline restore is not proof that the object store is complete or that nobody has
-played since. Reconcile any newer holder or group move, then verify the latest world before accepting new hosts.
-Do not start two copies of a group home. Recovery does not change Stripe or redeploy the service.
+Restore checks the Premium database, captured identities, membership, ledger and required group manifests before
+publishing. The offline file check must also pass. Exit 2 means records were restored but some world data was missing
+or damaged. A successful file check cannot prove nobody has played since. Keep `review-restored-groups.txt` in place
+until the last host, outstanding transfers, newer releases and queued deletions have been reconciled. Never copy
+`cloud-upload-origin` into a restored root. Never start two copies of one group home. See the full
+[service recovery procedure](service-recovery.md), including S3 reconciliation. Recovery does not change Stripe.
+
+### Rolling out the desktop and service
+
+Publishing the desktop does **not** update the service. Back up the existing service and keys, rehearse on a disposable
+copy, then schedule any production change separately. New database fields and tables track the stable Engineer account,
+AI holds, per-world cleanup and private automatic-backup series. A previous service cannot enforce these rules. Do not
+point an older writer at upgraded data, especially a version 2 group catalog. Preserve the complete pre-upgrade point.
+
+Older services can still provide basic backups. The desktop does not invent storage splits or enable automatic cleanup
+without service support. Without a stable account identifier, chat stays in the current login rather than attaching
+saved messages by username. Local chat files live on the desktop and are not part of a service backup. See the
+[desktop guide](premium.md) and [group-home procedure](cloud-groups.md).
 
 ### Unconfirmed Engineer usage
 

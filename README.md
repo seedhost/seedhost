@@ -58,6 +58,8 @@
 
 Hosting is free and needs neither of these. [SeedHost Premium](https://seedhost.org/premium) adds **Cloud Sync** (encrypted off-site backups, and a group world that friends can start while your PC is off) and the **Agentic Server Engineer** (a chat that reads your server's logs and settings and helps fix problems). Minecraft always runs on a player's own PC.
 
+[How to choose a plan, review an Engineer fix, or restore on a different PC](docs/premium.md)
+
 ## Download
 
 Grab the latest version from **[seedhost.org/download](https://seedhost.org/download)** or **[GitHub Releases](https://github.com/seedhost/seedhost/releases/latest)**.

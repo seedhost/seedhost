@@ -1,6 +1,6 @@
 # Recovering the Premium service and cloud worlds
 
-This is an **operator** procedure for the service code in 1.3.5. Updating the desktop does not install a server update. Do not run a recovery drill against a live bucket, database or group.
+This is an **operator** procedure for the current service. It includes the recovery format introduced in 1.3.5. Updating the desktop does not install a server update. Do not run a recovery drill against a live bucket, database or group.
 
 ## What a recovery point contains
 
@@ -31,7 +31,11 @@ node dist/src/premium/cli.js --root <offline-root> --inventory-data-backups
 
 Local storage enumerates archive files. With S3 supply a fresh provider export using `--backup-key-list <file>` (one full archive key per line, not URLs). Without a complete listing the figures only cover known and supplied keys. Counts refer to archive objects, not total provider billing. An unknown file, including an unlisted pre-upgrade archive, is **not** automatically an orphan. Preserve and identify it separately. Do not edit the index or journal by hand.
 
-Each group's `cloud-storage.json` records pending uploads and removals. Even a new group without a world gets a verified inventory before serving. If an older group lacks one, restore the matching inventory. Automatic reinitialization on resume requires no surviving mirrors and independent confirmation of an empty prefix from the configured local store. For a remote store, stop and reconcile with an operator; a missing file is never enough to authorize purge. Failed removals keep their byte reservation. The service retries only known keys in that group, checks references and confirms absence. A returned group stops serving; its cleanup record remains until purge finishes. The usual seven-day hand-back grace still applies unless the same group returns earlier. A live-tier purge does not erase historical service archives; those age out under backup retention. Keep retired copies private and respect any separate removal obligations.
+Each group's `cloud-storage.json` records pending uploads and removals. Even a new group without a world gets a verified inventory before serving. If an older group lacks one, restore the matching inventory. Automatic reinitialization on resume requires no surviving mirrors and independent confirmation of an empty prefix from the configured store. A missing file is never enough to authorize purge. Failed removals keep their byte reservation. The service retries only known keys in that group, checks references and confirms absence.
+
+A returned group stops serving. The verified hand-back starts its own grace period (normally seven days). The version 2 catalog stores `purgeAfter` and can retain more than one stay for a group, never more than one active home. A repeat stay can have `objectHome` and its own `groups/<fingerprint>/homes/<home-id>/` prefix. Match each index to its own prefix. A new invitation or a shorter service default does not supersede an earlier stored deadline. The cleanup marker is not itself proof of a hand-back. An interrupted local removal resumes only against the recorded directory identity. Do not downgrade to the 1.3.5 writer over this catalog.
+
+A live-tier purge does not erase historical service archives; those age out under backup retention. Keep retired copies private and respect any separate removal obligations.
 
 ## Rehearse a restore offline
 
