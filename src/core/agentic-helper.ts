@@ -17,7 +17,7 @@ import { adviseMemory } from './memory-advice.js';
 import { diagnosticServerProperties, effectiveServerPropertyPatch, patchServerProperties, readServerProperties, validateServerProperties, SERVER_PROPERTY_KEYS, type ServerPropertyPatch } from './server-properties.js';
 
 export type AgentActionRisk = 'safe' | 'moderate' | 'destructive';
-export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed' | 'undone';
+export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed' | 'undone' | 'expired';
 
 export interface AgentActionProposal {
   id: string;
@@ -35,6 +35,7 @@ export interface AgentActionProposal {
   resultMessage: string | null;
   backupId?: string;
   undoLabel?: string;
+  archived?: true;
   createdAt: number;
 }
 
