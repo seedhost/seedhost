@@ -10,6 +10,45 @@ const { readLauncherPacks } = await core('launcher-sync');
 const { readZip } = await core('zip');
 const { syncBuiltinESMExports } = await import('node:module');
 const { fabricServerDir, fakeModrinth } = await local('tests/fabric-fixtures.mjs');
+test('delete and reopen: a regenerated multiplayer entry is retired even after a registry write fails', async t => {
+  const root = await mkdtemp(path.join(process.env.TMPDIR, 'pack-deletion-'));
+  const profile = path.join(root, 'profile'), home = path.join(root,'home');
+  const folder = path.join(home,'ModrinthApp','profiles','QA');
+  const marker = path.join(home,'Modrinth App','Modrinth App.exe');
+  await mkdir(path.dirname(marker), {recursive:true}); await writeFile(marker,'marker');
+  const identity = await createIdentity(), {client} = await fakeModrinth(t, []);
+  const host = {platform:'win32',home,env:{APPDATA:home,LOCALAPPDATA:home},cores:4,totalMiB:8192,
+    open:async()=>{},isRunning:async()=>false,fetchJson:async()=>assert.fail('offline')};
+  const make = () => new SeedHostApplication(profile,identity,{launcherHost:host,modrinth:client,groupHandbackCheckMs:0,
+    playerAddress:async()=> 'tree.example'});
+  let app=make();
+  t.after(async()=>{try {await app.close();} finally {await rm(root,{recursive:true,force:true,maxRetries:5});}});
+  const source=await fabricServerDir(root,path.join(root,'source'),{mods:[{id:'lights',name:'Lights'}]});
+  await app.open();await app.importExisting(source,true);
+  await app.addPackToLauncher('modrinth',{downloadsDir:home});
+  const [pack] = await readLauncherPacks(profile);
+  const {markerData,PACK_MARKER} = await core('launcher-sync');
+  const {withServer,readServerList} = await core('server-list-file');
+  const list=withServer(withServer(null,{name:'Friend',address:'friend.example'}),{name:pack.serverName,address:pack.address});
+  await mkdir(path.dirname(path.join(folder,PACK_MARKER)),{recursive:true});
+  await writeFile(path.join(folder,PACK_MARKER),markerData(pack.id));
+  const files=['servers.dat','servers.essential.dat'].map(n=>path.join(folder,n));
+  for(const name of files)await writeFile(name,list);
+  await app.syncLauncherPacks();
+  const rename=fs.rename;let faults=0;
+  fs.rename=async (from,to,...rest)=>{
+    if(to===path.join(profile,'launcher-packs.json')){faults++;throw Object.assign(Error('registry unavailable'),{code:'EIO'});}
+    return rename(from,to,...rest);
+  };
+  syncBuiltinESMExports();
+  try {await app.deleteServer(pack.serverId);} finally {fs.rename=rename;syncBuiltinESMExports();}
+  assert.ok(faults>0);
+  await app.close();
+  for(const name of files)await writeFile(name,list); // game exited after SeedHost
+  app=make();await app.open();await app.syncLauncherPacks();
+  for(const name of files)assert.deepEqual(readServerList(await fs.readFile(name)),[{name:'Friend',ip:'friend.example'}]);
+});
+
 for (const fault of [false, true]) {
   test(`registration fault=${fault}: avoid repeating a completed Modrinth handoff`, async t => {
     const root = await mkdtemp(path.join(process.env.TMPDIR, 'pack-reg-'));

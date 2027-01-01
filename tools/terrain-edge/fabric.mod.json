@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "seedhost_terrain_edge",
+  "version": "1.0.1",
+  "name": "SeedHost Terrain Edge",
+  "environment": "client",
+  "mixins": [
+    "seedhost-edge.mixins.json"
+  ],
+  "depends": {
+    "minecraft": "26.3"
+  },
+  "suggests": {
+    "voxyseedgen": "0.3.1"
+  }
+}

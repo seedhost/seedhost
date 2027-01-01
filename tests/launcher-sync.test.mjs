@@ -210,6 +210,50 @@ test('a deleted managed library cannot satisfy a new dependency', async t => {
   assert.deepEqual(await mods(game()),[]);
 });
 
+test('player controls are never installed, changed or retired by sync, including legacy exports', async t => {
+  const {host,install,game,want}=await setup(t);
+  const pack=await install({'options.txt':'fov:0.2\nkey_key.sprint:key.keyboard.x','servers.essential.dat':'personal'});
+  const result=await syncLauncherPack(pack,await want({'optionsOF.txt':'old','Options.txt.bak':'personal','shaderpacks/photon.zip.txt':'VL=false'}),'new',host);
+  assert.equal(result.pack.problem,null);
+  assert.equal(await readFile(path.join(game(),'options.txt'),'utf8'),'fov:0.2\nkey_key.sprint:key.keyboard.x');
+  assert.deepEqual(Object.keys(result.pack.files),['shaderpacks/photon.zip.txt']);
+  assert.equal(await readFile(path.join(game(),'servers.essential.dat'),'utf8'),'personal');
+  assert.deepEqual((await readdir(game())).filter(n=>/^options/i.test(n)),['options.txt']);
+});
+
+test('deletion clears a regenerated import and Essential mirror but keeps a player-owned current address', async t=>{
+  const {host,install,game}=await setup(t), pack=await install({});
+  const {unlinkLauncherServer}=await import('../dist/src/core/launcher-sync.js');
+  const old={name:pack.serverName,address:pack.address};
+  const bytes=withServer(await readFile(path.join(game(),'servers.dat')),{name:'Friend',address:'friend.example'});
+  const files=['servers.dat','servers.essential.dat','servers.dat_old'];
+  for(const name of files)await writeFile(path.join(game(),name),bytes);
+  const changed={...pack,importedEntry:old,address:'friend.example',serverName:'Friend',ownsAddress:false};
+  for(const receipt of [changed, pack]) {
+    for(const name of files.slice(0,2))await writeFile(path.join(game(),name),bytes);
+    assert.equal(await unlinkLauncherServer(receipt,host),true);
+    for(const name of files.slice(0,2))assert.deepEqual(readServerList(await readFile(path.join(game(),name))),[{name:'Friend',ip:'friend.example'}]);
+    assert.deepEqual(await readFile(path.join(game(),files[2])),bytes);
+  }
+});
+
+test('deletion does not follow an Essential hardlink or claim a player-renamed listing',async t=>{
+  const {link}=await import('node:fs/promises');
+  const {unlinkLauncherServer}=await import('../dist/src/core/launcher-sync.js');
+  const {host,install,game,put}=await setup(t), pack=await install({});
+  const main=path.join(game(),'servers.dat'), mirror=path.join(game(),'servers.essential.dat');
+  const original=await readFile(main), foreign=await put('another-profile/servers.dat',original);
+  await link(foreign,mirror);
+  const custom=withServer(null,{name:'My own label',address:pack.address});
+  await writeFile(main,custom);
+  await assert.rejects(unlinkLauncherServer(pack,host),/shared server list/);
+  assert.deepEqual(await readFile(foreign),original);
+  assert.deepEqual(await readFile(main),custom);
+  await rm(mirror);
+  assert.equal(await unlinkLauncherServer(pack,host),true);
+  await assert.rejects(readFile(mirror),{code:'ENOENT'});
+});
+
 test('deleted world leaves only player entries and preserves the launcher instance',async t=>{
   const {host,install,game}=await setup(t), pack=await install({'mods/a.jar':'keep'});
   const {unlinkLauncherServer}=await import('../dist/src/core/launcher-sync.js');
@@ -247,6 +291,43 @@ test('disabled mod stays disabled when its jar name changes',async t=>{
   await rename(old,old+'.disabled');const src=path.join(game(),'next.jar');await jar(src,'2.0');
   const next=await want({});next.files.push({name:'mods/lights-2.jar',path:src});
   await syncLauncherPack(pack,next,'next',host);assert.deepEqual(await mods(game()),['lights-2.jar.disabled']);
+});
+
+test('Far terrain upgrades only the matching old Photon preset after Iris rewrites it', async t => {
+  const { shaderSettingsFiles } = await import('../dist/src/core/server-optimize.js');
+  const { host, install, game, want } = await setup(t);
+  const zip = 'photon_v1.4.zip', { name, text } = shaderSettingsFiles(zip, 'iris')[0];
+  assert.match(text, /^VL=false$/m, 'regular optimization stays low');
+  const updated = shaderSettingsFiles(zip, 'iris', true)[0].text;
+  const saved = '#Fri Jan 01 11:03:44 MST 2027\r\n' + `BLOOMY_FOG_INTENSITY=0.5
+BORDER_FOG=false
+CLOUDS_CUMULUS_AMBIENT_STEPS=1
+CLOUDS_CUMULUS_LIGHTING_STEPS=3
+CLOUDS_CUMULUS_PRIMARY_STEPS_H=20
+CLOUDS_CUMULUS_PRIMARY_STEPS_Z=10
+ENTITY_SHADOWS=false
+ENVIRONMENT_REFLECTIONS=false
+INFO=0
+OVERWORLD_FOG_INTENSITY=0.50
+SHADER_AO=SHADER_AO_SSAO
+SHADOW_COLOR=false
+SHADOW_SSRT=false
+SHADOW_VPS=false
+VL=false
+WATER_PARALLAX=false
+shadowDistance=64.0
+shadowMapResolution=1024
+`.replaceAll('\n', '\r\n');
+  for (const [folder, current, expected] of [
+    ['Original', saved, updated], ['Customized', saved.replace('64.0', '96.0'), null],
+    ['Extra', saved + 'MORE=true\r\n', null], ['Removed', saved.replace('VL=false\r\n', ''), null],
+  ]) {
+    const pack = await install({ [name]: text }, { folder });
+    const file = path.join(game(folder), name);
+    await writeFile(file, current);
+    await syncLauncherPack(pack, await want({ [name]: updated }), 'terrain', host);
+    assert.equal(await readFile(file, 'utf8'), expected ?? current, folder);
+  }
 });
 
 test('Iris rewrites its properties: migrate the managed selection, keep player settings and shader toggle',async t=>{

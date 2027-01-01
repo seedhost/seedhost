@@ -434,7 +434,7 @@ async function detectInstalledForgeVersion(serverDir: string, gameVersion: strin
   return null;
 }
 
-type PackMod = { name: string; filePath: string; clientSide: 'required' | 'optional' | 'unsupported'; versionId?: string };
+type PackMod = { name: string; filePath: string; clientOnly?: boolean; clientSide: 'required' | 'optional' | 'unsupported'; versionId?: string };
 /** What a player's game needs for this world: its mods (with whether players need each), other files, and the loader. */
 export interface ClientPackContents { loader: ModLoader | null; gameVersion: string; dependencies: Record<string, string>; loaderVersion: string | null; mods: PackMod[]; files: Array<{ name: string; path: string }> }
 
@@ -539,7 +539,7 @@ export async function exportClientMrpack(
     } else {
       // The lookup can take time. Embed only the bytes we matched, not a later replacement.
       zipEntries.push({
-        name: `${clientSide === 'unsupported' ? 'server-overrides' : 'overrides'}/mods/${mod.name}`,
+        name: `${clientSide === 'unsupported' ? 'server-overrides' : mod.clientOnly ? 'client-overrides' : 'overrides'}/mods/${mod.name}`,
         file: mod.filePath, expected: { hash: hashes.sha256, size: hashes.size },
       });
       overrideMods++;
