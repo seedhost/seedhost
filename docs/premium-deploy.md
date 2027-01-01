@@ -90,6 +90,30 @@ Stripe events: `checkout.session.completed`, `checkout.session.async_payment_suc
 
 AI usage reserves peak uncached prompt and reply cost before a call. A lost provider response can still be billable; reconcile outstanding holds with the provider rather than clearing them blindly. Recheck [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing) on each release. Refresh the Chinese public-holiday exclusions in `src/premium/deepseek.ts` annually; the current list covers 2026 and 2027.
 
+### Back up and restore service records
+
+With object storage configured, the worker writes encrypted archives under `backups/server-data/`. Without object
+storage, set `SEEDHOST_BACKUP_DIR` to a **separate disk**, outside the data tree. Check backup logs and the age of
+`latest.json`. The default is one check every ten minutes and up to 48 different archives, not 48 guaranteed intervals.
+A failed verification does not replace the last good archive. Investigate before that recovery point gets stale.
+
+- Keep `SEEDHOST_CLOUD_VAULT_KEY` and, if set, the separate `SEEDHOST_BACKUP_KEY` in secure offline recovery storage.
+  They are **not** in the archive. The archive key defaults to the vault key. Group keys require the original vault.
+- Back up the matching world objects independently, including `objects/` on disk when not using object storage.
+  A service archive omits world objects already recorded as uploaded. Verify their availability before any cutover.
+- Stop the old service and retain the old data, including SQLite journals. Restore to a vacant data directory, never
+  over live data. In an isolated drill, **do not start the restored service**. For recovery the directory must return
+  to its original absolute location; groups do not follow a relocated registry automatically.
+
+```sh
+node dist/src/premium/cli.js --root /path/to/empty-data --env-file /secure/service.env --restore-data-backup
+```
+
+Restore checks the Premium database, sealed identities, membership, ledger and the current or pending group manifests
+before publishing. A successful offline restore is not proof that the object store is complete or that nobody has
+played since. Reconcile any newer holder or group move, then verify the latest world before accepting new hosts.
+Do not start two copies of a group home. Recovery does not change Stripe or redeploy the service.
+
 ### Unconfirmed Engineer usage
 
 The monthly allowance resets on the first day of each **UTC calendar month**. Completed requests debit measured usage, not the maximum reservation. A definitive rejection releases the hold. A lost response, missing usage or server error may still cost money: the app shows that amount as pending, separate from spent. Renaming an account does not reset its balance.

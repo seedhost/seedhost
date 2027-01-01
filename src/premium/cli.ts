@@ -10,6 +10,7 @@ import { LocalDiskObjectStore, S3CompatObjectStore, type CloudObjectStore, type 
 import { DataBackups, restoreDataBackup } from './data-backup.js';
 import { loadIdentity } from '../core/identity-store.js';
 import { CloudHome } from '../cloud/cloud-home.js';
+import { readGroupRegistry } from '../cloud/group-records.js';
 import { CloudAddressRouter } from '../cloud/address-router.js';
 import { createServerVault } from '../cloud/server-vault.js';
 import { setPeerRouteFallback } from '../core/peer-transport.js';
@@ -153,9 +154,11 @@ const backupStore: CloudObjectStore | undefined = s3 ? new S3CompatObjectStore(s
   : process.env.SEEDHOST_BACKUP_DIR ? new LocalDiskObjectStore(path.resolve(process.env.SEEDHOST_BACKUP_DIR)) : undefined;
 if (backupKey && !/^[a-f0-9]{64}$/i.test(backupKey)) throw new Error('SEEDHOST_BACKUP_KEY must be 64 hex characters.');
 if (liveBilling && (!backupStore || !backupKey)) throw new Error('Live Stripe requires server backups: set SEEDHOST_CLOUD_VAULT_KEY or SEEDHOST_BACKUP_KEY.');
+const cloudVault = process.env.SEEDHOST_CLOUD_VAULT_KEY ? createServerVault(process.env.SEEDHOST_CLOUD_VAULT_KEY) : undefined;
+const verifyGroups = { ...(cloudVault ? { cloudVault } : {}), requireCloudVault: true, requireCloudDevice: process.env.SEEDHOST_CLOUD_GROUPS === '1' };
 if (values['restore-data-backup']) {
   if (!backupStore || !backupKey) throw new Error('Restoring needs the backup storage (S3_* or SEEDHOST_BACKUP_DIR) and the key it was made with.');
-  const restored = await restoreDataBackup({ root: path.resolve(dataRoot), store: backupStore, key: backupKey });
+  const restored = await restoreDataBackup({ ...verifyGroups, requirePremiumDatabase: true, root: path.resolve(dataRoot), store: backupStore, key: backupKey });
   console.log(`Restored ${restored.files} files from ${restored.key}${restored.createdAt ? ` (made ${new Date(restored.createdAt).toISOString()})` : ''}. These are service records, not a complete copy of the worlds.`);
   console.log(s3
     ? 'Before serving players, reconnect the matching object store and verify the world files for this restore point.'
@@ -168,15 +171,16 @@ let cloud: CloudHome | undefined;
 let router: CloudAddressRouter | undefined;
 const cloudSuffix = (process.env.CLOUD_ADDRESS_SUFFIX ?? 'play.seedhost.org').trim().toLowerCase();
 if (process.env.SEEDHOST_CLOUD_GROUPS === '1') {
-  if (!process.env.SEEDHOST_CLOUD_VAULT_KEY) throw new Error('SeedHost Cloud needs SEEDHOST_CLOUD_VAULT_KEY (64 hex characters) in the environment file.');
+  if (!cloudVault) throw new Error('SeedHost Cloud needs SEEDHOST_CLOUD_VAULT_KEY (64 hex characters) in the environment file.');
   if (liveBilling && !s3) throw new Error('SeedHost Cloud with live billing keeps worlds in object storage; configure S3_*.');
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(cloudSuffix)) throw new Error('Invalid CLOUD_ADDRESS_SUFFIX');
   // Owners' groups live behind home NAT: reach them (and let them reach us) through the account directory splice,
   // end-to-end pinned TLS, exactly as the desktop app does.
   if (accountCfg) setPeerRouteFallback(directoryRouteFallback(accountCfg));
-  const vault = createServerVault(process.env.SEEDHOST_CLOUD_VAULT_KEY);
+  const vault = cloudVault;
   const cloudRoot = path.join(path.resolve(dataRoot), 'cloud');
-  const identity = await loadIdentity(path.join(cloudRoot, 'device'), vault);
+  const existing = await readGroupRegistry(cloudRoot);
+  const identity = await loadIdentity(path.join(cloudRoot, 'device'), vault, { requireExisting: existing !== null });
   cloud = new CloudHome(cloudRoot, {
     identity, vault, suffix: cloudSuffix, deviceName: 'SeedHost Cloud',
     ...(accountCfg ? { directory: accountCfg } : {}),
@@ -228,7 +232,7 @@ if (cloud) {
 let backups: DataBackups | undefined;
 if (backupStore && backupKey) {
   const interval = Number(process.env.SEEDHOST_BACKUP_INTERVAL_MS ?? 10 * 60_000);
-  backups = new DataBackups({ root: path.resolve(dataRoot), paths: ['premium.sqlite', 'cloud'], store: backupStore, key: backupKey,
+  backups = new DataBackups({ ...verifyGroups, root: path.resolve(dataRoot), paths: ['premium.sqlite', 'cloud'], store: backupStore, key: backupKey,
     intervalMs: Number.isFinite(interval) && interval >= 100 ? interval : 10 * 60_000, log: line => console.log('[backup] ' + line) });
   backups.start();
 }

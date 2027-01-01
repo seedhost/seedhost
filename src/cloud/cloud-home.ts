@@ -3,7 +3,7 @@
 // and stored world in its own folder and is served by an ordinary AlwaysOnHost in "Address + hand-offs" mode (the cloud
 // never runs Minecraft). Groups arrive through the same crash-safe home move a member's PC uses.
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile, access } from 'node:fs/promises';
+import { mkdir, open, readdir, realpath, rename, rm, stat, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
 import { AlwaysOnHost } from '../core/always-on.js';
 import type { AccountEndpoint } from '../core/accounts.js';
@@ -15,8 +15,9 @@ import { joinRelayInvite, relayLeaveGroup } from '../core/relay-client.js';
 import { validAddressLabel } from './address-router.js';
 import { GroupStorage, uniqueBytes } from './group-storage.js';
 import type { CloudObjectStore } from '../premium/storage.js';
+import { readGroupAuthority, readGroupRegistry, type CloudGroupRecord } from './group-records.js';
 
-export interface CloudGroupRecord { group: string; label: string; owner: string; root: string; since: number; releasedAt?: number }
+export type { CloudGroupRecord } from './group-records.js';
 export interface CloudGroupView {
   group: string; label: string; owner: string; since: number; custody: string; storedBytes: number; serving: boolean; root: string;
   /** Durable storage (R2): bytes held, revisions kept, a copy still on its way, and any plan problem for the owner. */
@@ -182,14 +183,7 @@ export class CloudHome {
 
   async open(): Promise<void> {
     await mkdir(this.groupsDir, { recursive: true });
-    try {
-      const saved = JSON.parse(await readFile(this.recordsFile, 'utf8'));
-      if (saved?.version !== 1 || !Array.isArray(saved.groups)) throw new Error('Damaged cloud group list');
-      this.records = saved.groups.filter((g: CloudGroupRecord) => /^[a-f0-9]{64}$/.test(g?.group) && validAddressLabel(g?.label) && typeof g.root === 'string');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      this.records = [];
-    }
+    this.records = await readGroupRegistry(this.root) ?? [];
     // Records hold absolute folders. After a disaster restore to a new location they would point at the
     // old service's copy: it could serve an older or newer world, or purgeDue() could delete the other folder.
     // Hold everything until the folders are back where the records say, or the group is reconciled.
@@ -316,6 +310,7 @@ export class CloudHome {
   /** Finish a received move if needed, then serve the group with its address. Idempotent. */
   private async finishAndServe(record: CloudGroupRecord): Promise<void> {
     if (this.served.has(record.group) || this.closed) return;
+    const identity = await readGroupAuthority(record, this.options.vault);
     if (await readPendingHome(record.root)) {
       const age = Date.now() - (await stat(path.join(record.root, 'home-pending.json')).then(s => s.mtimeMs).catch(() => Date.now()));
       const result = await finishHomeMove(this.options.identity, record.root, { markerAgeMs: age });
@@ -325,8 +320,7 @@ export class CloudHome {
     try { await access(path.join(record.root, 'always-on.json')); }
     catch { await writeFile(path.join(record.root, 'always-on.json'), JSON.stringify({ version: 1, enabled: false, groupEnabled: true }), { mode: 0o600 }); }
     const vault = this.options.vault;
-    const identity = await loadIdentity(record.root, vault);
-    if (identity.fingerprint !== record.group) throw new Error('The stored group identity does not match');
+
     let storage: GroupStorage | undefined;
     if (this.options.objectStore) {
       storage = new GroupStorage({
@@ -340,7 +334,7 @@ export class CloudHome {
     }
     const host = new AlwaysOnHost(record.root, identity, {
       host: '127.0.0.1', port: 0, discoveryPort: 0, vault, ...(storage ? { storageTier: storage } : {}),
-      loadGroupIdentity: (root: string) => loadIdentity(root, vault),
+      loadGroupIdentity: (root: string) => loadIdentity(root, vault, { requireExisting: true }),
       localDevice: () => this.fingerprint,
       ...(this.options.directory ? { directory: this.options.directory } : {}),
     });

@@ -97,6 +97,11 @@ export async function readRelayConfig(root: string, defaultName: string): Promis
     // New groups: only the owner invites until they opt members in (members could otherwise add people who host the world).
     return { version: 1, trusted: [], history: [], name: defaultName, memberInvites: false, redeemed: {} };
   }
+  return parseRelayConfig(value, defaultName);
+}
+
+/** Validate the same membership bytes for a live relay and an operator backup. */
+export function parseRelayConfig(value: RelayConfig, defaultName: string): RelayConfig {
   try {
     if (value?.version !== 1 || !Array.isArray(value.trusted) || !Array.isArray(value.history) ||
         value.trusted.length > 200 || value.trusted.some((member) => !fingerprintOK(member?.fingerprint) || !friendName(member.name, 100)) ||

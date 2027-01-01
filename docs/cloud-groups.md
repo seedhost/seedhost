@@ -73,10 +73,20 @@ existing rules and tests.
 - A host that crashes while hosting keeps the world checked out as today; "Recover stuck host" restarts from the last
   stored revision.
 
+## Recovering the group home
+
+The Premium service's encrypted **server records** backup covers `premium.sqlite` and `<root>/cloud`: the device and
+sealed group keys, registry, members, ownership ledgers, manifests and pending files that have not reached object
+storage. The service checks those records together before rotating the backup and before publishing a restore.
+A missing group record is not a new group. Keep the old copy and repair it; do not create replacement keys.
+
+This is **not** a second copy of every world. Protect the object store and the environment keys separately. Only
+restore with the old service stopped, to an empty folder, at the original path. A group might have changed hands
+since the backup. Reconcile custody with the latest holder before serving it. See the
+[operator recovery steps](premium-deploy.md#back-up-and-restore-service-records).
+
 ## Known gaps
 
-- The server's own folder (group ledgers, member lists, sealed keys) is not backed up yet; only worlds are in R2.
-  Back up `<root>/cloud` and the environment file until that exists.
 - Worlds in R2 rely on R2's encryption at rest; they are not additionally encrypted by SeedHost.
 - Not tested on the VPS, against real Cloudflare R2, or with a real Minecraft client from another network.
 
