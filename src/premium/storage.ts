@@ -12,6 +12,8 @@ export interface CloudObjectStore {
   getObject(key: string): Promise<Buffer | null>;
   deleteObject(key: string, signal?: AbortSignal): Promise<void>;
   listBackupArchives?(): Promise<string[]>;
+  /** Positive evidence that an existing group has no provider objects. Never guess on an unavailable store. */
+  emptyGroupPrefix?(prefix: string): Promise<boolean>;
   /** Identity of an immutable, locally written archive, or undefined for a full reread. */
   archiveRevision?(key: string): Promise<string | undefined>;
 }
@@ -60,6 +62,19 @@ export class LocalDiskObjectStore implements CloudObjectStore {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     return undefined;
+  }
+
+  async emptyGroupPrefix(prefix: string): Promise<boolean> {
+    if (!/^groups\/[a-f0-9]{64}\/$/.test(prefix) || !(await lstat(this.rootDir)).isDirectory()) return false;
+    for (const sub of ['groups', prefix.slice(0, -1)]) {
+      const info = await lstat(this.resolve(sub)).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (!info) return true;
+      if (!info.isDirectory()) return false;
+    }
+    return (await readdir(this.resolve(prefix))).length === 0;
   }
 
   async listBackupArchives(): Promise<string[]> {

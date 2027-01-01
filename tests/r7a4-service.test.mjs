@@ -26,7 +26,7 @@ const loopback='127.0.0.1';
 const get=async file=>JSON.parse(await fs.readFile(file,'utf8'));
 const exists=async file=>fs.lstat(file).then(()=>true,e=>{if(e.code==='ENOENT')return false;throw e;});
 const marker=revision=>Buffer.from(`A tiny synthetic world ${revision}.`);
-async function serviceFixture(t) {
+async function serviceFixture(t, empty = false) {
   const root=await fs.mkdtemp(path.join(tmpdir(),'r7a4-service-'));
   const service=path.join(root,'operator'),bucket=path.join(root,'provider');
   const store=new LocalDiskObjectStore(bucket), key=randomBytes(32).toString('hex');
@@ -70,7 +70,7 @@ async function serviceFixture(t) {
   await relay.trust('Synthetic owner',owner.fingerprint);await relay.setOwner(owner.fingerprint);
   await fs.mkdir(source);await fs.writeFile(path.join(source,'level.dat'),marker('A'));
   const a=await createSnapshot(source,path.join(old,'store'));
-  await new OwnershipLedger(path.join(old,'ownership.sqlite'),fingerprint).initialize(a.id);
+  if (!empty) await new OwnershipLedger(path.join(old,'ownership.sqlite'),fingerprint).initialize(a.id);
   const peer={fingerprint,...relay.endpoint};assert.equal(peer.host,loopback);
   const invite=await relay.createInvite({advertise:{host:loopback,port:peer.port}});
   const takeover=first.cloud.takeOver({invite:invite.code,label:'blue-hills',owner:'local'}).catch(e=>e);
@@ -82,7 +82,7 @@ async function serviceFixture(t) {
   }
   const taken=await takeover;if(taken instanceof Error)throw taken;
   await close(relay);await first.cloud.flushUploads(5000);
-  const row=await first.inspect();assert.equal(row.serving,true);assert.equal(row.custody,'owned');
+  const row=await first.inspect();assert.equal(row.serving,true);assert.equal(row.custody,empty ? 'empty' : 'owned');
   const relative=path.relative(service,row.root);
   assert.equal(path.dirname(relative),path.join('cloud','groups'));
   const connect=async(current,op)=>{
@@ -468,4 +468,54 @@ test('S04: group and account storage views agree, even after a world moves back 
   await seen();
   assert.deepEqual(await f.first.cloud.ownerGroups('local'),[]);
   await f.first.stop();
+});
+
+async function returnAndStop(f, current) {
+  const peer = {fingerprint: f.fingerprint, ...current.cloud.endpointOf(f.fingerprint)};
+  await relayKeepOnlineRequest(f.owner, peer, 'address');
+  await relayKeepOnlineApprove(f.owner, peer, f.owner.fingerprint, true);
+  const home = await receiveGroupHome(f.owner, peer, path.join(f.root, 'home-again'), f.vault);
+  assert.equal(await finishHomeMove(f.owner, home.root), 'serving');
+  const catalog = path.join(f.service, 'cloud/cloud-groups.json');
+  const end = Date.now() + 12_000;
+  while (!(await get(catalog)).groups[0]?.releasedAt) { assert.ok(Date.now() < end, 'return'); await wait(20); }
+  await current.stop();
+  return {home, catalog};
+}
+
+async function reclaim(f, current, home, custody) {
+  const group = await loadIdentity(home.root, f.vault);
+  assert.equal(group.fingerprint, f.fingerprint);
+  const previous = new RelayNode(home.root, group, {log: () => {}, name: 'Map'});
+  try {
+    await previous.open(); await previous.listen({host: loopback, port: 0});
+    const peer = {fingerprint: f.fingerprint, ...previous.endpoint};
+    const invite = await previous.createInvite({advertise: {host: loopback, port: peer.port}});
+    const pending = current.cloud.takeOver({invite: invite.code, label: 'blue-hills', owner: 'local', approvalTimeoutMs: 12_000}).catch(e => e);
+    const end = Date.now() + 12_000;
+    while (Date.now() < end) {
+      const view = await relayAlwaysOnStatus(f.owner, peer);
+      if (view.request?.device === current.cloud.fingerprint) {
+        await relayKeepOnlineApprove(f.owner, peer, current.cloud.fingerprint, true);
+        break;
+      }
+      await wait(30);
+    }
+    const answer = await pending;
+    if (answer instanceof Error) throw answer;
+    assert.equal(answer.group, f.fingerprint);
+    await current.cloud.flushUploads(12_000);
+    const row = await current.inspect();
+    assert.equal(row.serving, true);
+    assert.equal(row.custody, custody);
+  } finally { await previous.close(); }
+}
+
+test('S04: an empty group can return to the owner, expire and move to Cloud again', {timeout: 45_000}, async t => {
+  const f = await serviceFixture(t, true);
+  const {home, catalog} = await returnAndStop(f, f.first);
+  const restarted = await f.start(f.service, 0);
+  assert.deepEqual((await get(catalog)).groups, [], f.log.join(' '));
+  await reclaim(f, restarted, home, 'empty');
+  assert.equal(restarted.cloud.ownerBytes('local'), 0);
 });

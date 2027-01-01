@@ -316,7 +316,20 @@ export class CloudHome {
   /** Finish a received move if needed, then serve the group with its address. Idempotent. */
   private async finishAndServe(record: CloudGroupRecord): Promise<void> {
     if (this.served.has(record.group) || this.closed) return;
-    if (await readPendingHome(record.root)) {
+    // Establish the empty tier before clearing the move marker. A crash between
+    // these two checkpoints must not turn a new tier into an unexplained loss.
+    const arriving = await readPendingHome(record.root);
+    let storage: GroupStorage | undefined;
+    if (this.options.objectStore) {
+      if (await readIdentityFingerprint(record.root) !== record.group) throw new Error('The stored group identity does not match');
+      storage = new GroupStorage({
+        objectStore: this.options.objectStore, prefix: `groups/${record.group}/`, dir: record.root,
+        quota: () => this.groupQuota(record), log: line => this.log(`${record.label}: ${line}`),
+        ...(this.options.uploadRetryMs ? { retryMs: this.options.uploadRetryMs } : {}),
+      });
+      await storage.open(path.join(record.root, 'store'), { waitForCustody: true, resume: !arriving });
+    }
+    if (arriving) {
       const age = Date.now() - (await stat(path.join(record.root, 'home-pending.json')).then(s => s.mtimeMs).catch(() => Date.now()));
       const result = await finishHomeMove(this.options.identity, record.root, { markerAgeMs: age });
       if (result === 'cancelled') { await this.forget(record.group); throw new Error('The group cancelled the move'); }
@@ -327,15 +340,6 @@ export class CloudHome {
     const vault = this.options.vault;
     const identity = await loadIdentity(record.root, vault);
     if (identity.fingerprint !== record.group) throw new Error('The stored group identity does not match');
-    let storage: GroupStorage | undefined;
-    if (this.options.objectStore) {
-      storage = new GroupStorage({
-        objectStore: this.options.objectStore, prefix: `groups/${record.group}/`, dir: record.root,
-        quota: () => this.groupQuota(record), log: line => this.log(`${record.label}: ${line}`),
-        ...(this.options.uploadRetryMs ? { retryMs: this.options.uploadRetryMs } : {}),
-      });
-      await storage.open(path.join(record.root, 'store'), { waitForCustody: true });
-    }
     const host = new AlwaysOnHost(record.root, identity, {
       host: '127.0.0.1', port: 0, discoveryPort: 0, vault, ...(storage ? { storageTier: storage } : {}),
       loadGroupIdentity: (root: string) => loadIdentity(root, vault),

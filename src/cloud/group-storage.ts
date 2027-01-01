@@ -90,16 +90,30 @@ export class GroupStorage implements RelayStorageTier {
   private get manifestsDir(): string { return path.join(this.options.dir, 'cloud-manifests'); }
   private key(kind: 'objects' | 'snapshots', name: string): string { return `${this.options.prefix}${kind}/${name}`; }
 
-  async open(storeDir: string, options?: { waitForCustody?: boolean }): Promise<void> {
+  async open(storeDir: string, options?: { waitForCustody?: boolean; resume?: boolean }): Promise<void> {
     this.storeDir = storeDir;
-    await mkdir(this.manifestsDir, { recursive: true });
-    try { this.state = tierState(await readFile(this.stateFile, 'utf8'), this.options.prefix); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      if ((await readdir(this.manifestsDir)).some(name => name.endsWith('.json'))) {
-        throw new Error('The group storage record is missing. Check the storage location before retrying.');
-      }
+    const inspect = (file: string) => lstat(file).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    const inventory = await inspect(this.stateFile);
+    const mirrors = await inspect(this.manifestsDir);
+    if (mirrors && !mirrors.isDirectory() || inventory && !inventory.isFile()) {
+      throw new Error('Check the group storage record and manifest folder before retrying.');
     }
+    if (inventory) {
+      this.state = tierState(await readFile(this.stateFile, 'utf8'), this.options.prefix);
+    } else {
+      // A fresh move has no prior tier, even when there is no custody snapshot to queue.
+      // A restart needs independent evidence: a missing inventory alone is not an empty tier.
+      if (mirrors && (await readdir(this.manifestsDir)).length ||
+          (options?.resume || mirrors) && !await this.options.objectStore.emptyGroupPrefix?.(this.options.prefix)) {
+        throw new Error('The group storage record is missing. Restore its inventory or verify the backing store before retrying.');
+      }
+      await mkdir(this.options.dir, { recursive: true });
+      await this.save();
+    }
+    await mkdir(this.manifestsDir, { recursive: true });
     if (this.state.purging) throw new Error('This group has left SeedHost Cloud. Finish clearing its old copy before using it again.');
     this.cleanupDue = Object.keys(this.state.removals).length > 0;
     if (this.state.pending.length) this.resuming = true;

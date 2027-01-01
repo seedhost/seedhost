@@ -281,3 +281,53 @@ test('S04: missing storage records cannot be silently replaced while a manifest 
   await assert.rejects(fs.stat(path.join(one.dir, 'cloud-storage.json')), {code: 'ENOENT'});
   assert.equal((await stored(sand.store, a.key)).toString(), 'map A');
 });
+
+test('S04: a never-populated tier has a verified inventory for hand-back and reuse', async t => {
+  const sand = await sandbox(t);
+  const root = path.join(sand.root, 'cloud'), dir = path.join(root, 'groups', 'clearwater');
+  const vault = { encrypt: v => Buffer.from(v), decrypt: v => v.toString() };
+  const identity = await loadIdentity(dir, vault);
+  const group = identity.fingerprint, prefix = `groups/${group}/`;
+  const options = { dir, prefix, objectStore: sand.store, quota: () => 100 };
+  const tier = new GroupStorage(options);
+  sand.closers.push(tier);
+  await tier.open(path.join(dir, 'store'), { waitForCustody: true });
+  await tier.ensure(null);
+  await tier.close();
+  const data = path.join(root, 'cloud-groups.json');
+  const record = { group, label: 'clearwater', owner: 'tester', root: dir, since: 1, releasedAt: 2 };
+  await fs.writeFile(data, JSON.stringify({version: 1, groups: [record]}));
+  const log = [];
+  const manager = new CloudHome(root, { identity, vault, suffix: 'invalid', releaseGraceMs: 0,
+    objectStore: sand.store, log: s => log.push(s) });
+  sand.closers.push(manager);
+  await manager.open();
+  assert.deepEqual(JSON.parse(await fs.readFile(data)).groups, [], log.join('; '));
+  await assert.rejects(fs.stat(dir), {code: 'ENOENT'});
+  await manager.close();
+  const next = new GroupStorage(options);
+  sand.closers.push(next);
+  await next.open(path.join(dir, 'store'));
+  const saved = JSON.parse(await fs.readFile(path.join(dir, 'cloud-storage.json')));
+  assert.equal(saved.prefix, prefix);
+  assert.deepEqual([saved.uploaded, saved.revisions, saved.pending, saved.removals], [{}, [], [], {}]);
+});
+
+for (const mode of ['unknown', 'populated', 'provider unavailable']) {
+  test(`S04: do not replace unexplained inventory loss on resume: ${mode}`, async t => {
+    const sand = await sandbox(t);
+    const dir = path.join(sand.root, 'cloud/groups/uncertain');
+    const prefix = `groups/${'c'.repeat(64)}/`;
+    const key = prefix + 'objects/' + 'e'.repeat(64);
+    await sand.store.putObject(key, Buffer.from('earlier saved bytes'));
+    const objects = mode === 'unknown' ? {} : sand.store;
+    if (mode === 'provider unavailable') objects.emptyGroupPrefix = async () => {throw Error('offline');};
+    const tier = new GroupStorage({ dir, prefix, objectStore: objects, quota: () => 50 });
+    sand.closers.push(tier);
+    await fs.mkdir(dir, {recursive: true});
+    await assert.rejects(tier.open(path.join(dir, 'store'), {waitForCustody: true, resume: true}), /missing|offline/i);
+    await assert.rejects(tier.purge(), /storage record.*missing/i);
+    await assert.rejects(fs.stat(path.join(dir, 'cloud-storage.json')), {code: 'ENOENT'});
+    assert.equal((await stored(sand.store, key)).toString(), 'earlier saved bytes');
+  });
+}
