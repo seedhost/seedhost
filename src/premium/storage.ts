@@ -179,12 +179,13 @@ export class S3CompatObjectStore implements CloudObjectStore {
     this.region = cfg.region ?? 'auto';
   }
 
-  private signHeaders(method: string, key: string, body: Buffer | { digest: string }, contentType?: string, now = new Date()): { url: string; headers: Record<string, string> } {
-    const safe = assertSafeKey(key);
+  // `query` is an already-encoded, name-sorted bucket query; it replaces the object key.
+  private signHeaders(method: string, key: string, body: Buffer | { digest: string }, contentType?: string, now = new Date(), query = ''): { url: string; headers: Record<string, string> } {
+    const safe = query ? '' : assertSafeKey(key);
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
     const payloadHash = Buffer.isBuffer(body) ? sha256(body) : body.digest;
-    const encodedPath = `/${encodeURIComponent(this.cfg.bucket)}/${safe.split('/').map(encodeURIComponent).join('/')}`;
+    const encodedPath = `/${encodeURIComponent(this.cfg.bucket)}${safe ? `/${safe.split('/').map(encodeURIComponent).join('/')}` : ''}`;
     const host = this.endpoint.host;
 
     const headerMap: Record<string, string> = {
@@ -197,7 +198,7 @@ export class S3CompatObjectStore implements CloudObjectStore {
     const sortedKeys = Object.keys(headerMap).sort();
     const canonicalHeaders = sortedKeys.map((k) => `${k}:${headerMap[k]!.trim()}\n`).join('');
     const signedHeaders = sortedKeys.join(';');
-    const canonicalRequest = [method, encodedPath, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
+    const canonicalRequest = [method, encodedPath, query, canonicalHeaders, signedHeaders, payloadHash].join('\n');
 
     const credentialScope = `${dateStamp}/${this.region}/s3/aws4_request`;
     const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256(canonicalRequest)].join('\n');
@@ -215,7 +216,19 @@ export class S3CompatObjectStore implements CloudObjectStore {
     };
     if (contentType) headers['content-type'] = contentType;
 
-    return { url: `${this.endpoint.origin}${encodedPath}`, headers };
+    return { url: `${this.endpoint.origin}${encodedPath}${query ? `?${query}` : ''}`, headers };
+  }
+
+  /** True only for a complete, successful and empty listing of one group's prefix. */
+  async emptyGroupPrefix(prefix: string): Promise<boolean> {
+    if (!/^groups\/[a-f0-9]{64}\/$/.test(prefix)) return false;
+    const query = `list-type=2&max-keys=1&prefix=${encodeURIComponent(prefix)}`;
+    const { url, headers } = this.signHeaders('GET', '', Buffer.alloc(0), undefined, new Date(), query);
+    const res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) { await res.body?.cancel(); throw new Error(`S3/R2 LIST failed (HTTP ${res.status})`); }
+    const listing = await res.text();
+    return /<ListBucketResult[\s>]/.test(listing) && listing.includes('</ListBucketResult>')
+      && listing.includes('<IsTruncated>false</IsTruncated>') && !/<(Contents|CommonPrefixes)[\s>/]/.test(listing);
   }
 
   // A file-backed Blob gives fetch a Content-Length without holding the archive in RAM.

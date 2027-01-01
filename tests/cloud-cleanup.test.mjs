@@ -1,3 +1,6 @@
+import { createServer } from 'node:http';
+import { createHash, createHmac } from 'node:crypto';
+import { S3CompatObjectStore } from '../dist/src/premium/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -368,4 +371,53 @@ test('R9: a failed final cleanup checkpoint does not leave the blocked-space war
   await until(() => failed);
   await until(() => tier.state.problem === null);
   assert.equal(await stored(sand.store, a.key), null);
+});
+
+test('R9: an S3 store proves an empty group prefix with a signed listing, and refuses every other answer', async t => {
+  const sand = await sandbox(t);
+  const group = 'a'.repeat(64), prefix = `groups/${group}/`, secret = 'fixture-secret';
+  let reply = { status: 200, body: '<ListBucketResult><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>' };
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push({ url: req.url, headers: req.headers });
+    res.writeHead(reply.status, { 'content-type': 'application/xml' }); res.end(reply.body);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const store = new S3CompatObjectStore({ endpoint: `http://127.0.0.1:${server.address().port}`, bucket: 'worlds', region: 'auto', accessKeyId: 'fixture', secretAccessKey: secret });
+  // A group that 1.3.4 hosted without a world: an empty manifest folder and no record.
+  const dir = path.join(sand.root, 'cloud/groups/empty');
+  await fs.mkdir(path.join(dir, 'cloud-manifests'), { recursive: true });
+  const open = async () => {
+    const tier = new GroupStorage({ dir, prefix, objectStore: store, quota: () => 5 });
+    sand.closers.push(tier);
+    await tier.open(path.join(dir, 'store'), { resume: true });
+  };
+  for (const unsafe of [
+    { status: 200, body: `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${prefix}objects/x</Key></Contents></ListBucketResult>` },
+    { status: 200, body: '<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>' },
+    { status: 200, body: '<html>portal</html>' },
+    { status: 403, body: '<Error/>' },
+    { status: 404, body: '<Error/>' },
+  ]) {
+    reply = unsafe;
+    await assert.rejects(open(), /storage record is missing|LIST failed|listing/i);
+    await assert.rejects(fs.stat(path.join(dir, 'cloud-storage.json')), { code: 'ENOENT' });
+  }
+  reply = { status: 200, body: '<ListBucketResult><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>' };
+  await open();
+  assert.ok(await fs.stat(path.join(dir, 'cloud-storage.json')));
+
+  // Check the signature the way S3 does, independently of the client.
+  const { url, headers } = seen.at(-1);
+  const [pathname, query] = url.split('?');
+  assert.equal(pathname, '/worlds');
+  assert.equal(query, `list-type=2&max-keys=1&prefix=${encodeURIComponent(prefix)}`);
+  const signed = /SignedHeaders=([^,]+), Signature=([a-f0-9]+)/.exec(headers.authorization);
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const mac = (key, value) => createHmac('sha256', key).update(value).digest();
+  const canonical = ['GET', pathname, query, signed[1].split(';').map(name => `${name}:${headers[name]}\n`).join(''), signed[1], headers['x-amz-content-sha256']].join('\n');
+  const date = headers['x-amz-date'].slice(0, 8);
+  const key = mac(mac(mac(mac(`AWS4${secret}`, date), 'auto'), 's3'), 'aws4_request');
+  assert.equal(signed[2], mac(key, ['AWS4-HMAC-SHA256', headers['x-amz-date'], `${date}/auto/s3/aws4_request`, hash(canonical)].join('\n')).toString('hex'));
 });
