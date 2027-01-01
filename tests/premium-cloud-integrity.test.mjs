@@ -296,3 +296,61 @@ test('Service shutdown drains a pending object upload before closing the ledger 
   assert.equal(await f.objectStore.getObject(stored), null);
   assert.equal((await readdir(f.root)).some(name => name.startsWith('incoming-')), false);
 });
+
+test('The cloud upload slot stays reserved until its staging file is gone, even after an interrupted write', async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+  const remove = fs.rm;
+  let pending = true;
+  t.mock.method(fs, 'rm', async (file, ...rest) => {
+    if (pending && String(file).startsWith(join(f.root, 'incoming-'))) {
+      pending = false;
+      entered.resolve();
+      await finish.promise;
+    }
+    return remove(file, ...rest);
+  });
+  syncBuiltinESMExports();
+  const first = f.upload(bytes, { 'x-seedhost-content-sha256': 'f'.repeat(64) });
+  try {
+    await entered.promise;
+    assert.ok((await readdir(f.root)).some(name => name.startsWith('incoming-')));
+    assert.equal(f.service.uploads.size, 1, 'slot was returned before freeing space');
+    assert.equal((await f.upload()).status, 429, 'no second staging file for the same owner');
+  } finally {
+    finish.resolve();
+    await first;
+    t.mock.restoreAll(); syncBuiltinESMExports();
+  }
+  assert.equal((await first).status, 400);
+  assert.equal(f.service.uploads.size, 0);
+  assert.equal((await f.upload()).status, 201);
+  assert.equal(f.service.uploads.size, 0, 'a successful receipt releases the slot for immediate retry');
+  assert.equal((await readdir(f.root)).some(name => name.startsWith('incoming-')), false);
+});
+
+test('Disconnect during the free space check does not allocate a late staging file', async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers(), closed = Promise.withResolvers();
+  const stat = fs.statfs, open = fs.open;
+  let created = false;
+  f.service.server.once('request', req => req.socket.once('close', () => closed.resolve()));
+  t.mock.method(fs, 'statfs', async (...args) => { entered.resolve(); await finish.promise; return stat(...args); });
+  t.mock.method(fs, 'open', async (file, ...args) => {
+    if (String(file).startsWith(join(f.root, 'incoming-'))) created = true;
+    return open(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const controller = new AbortController();
+    const pending = fetch(f.baseUrl + '/v1/cloud-sync/snapshots', { method: 'POST', body: bytes, headers: f.headers,
+      signal: controller.signal }).catch(error => error);
+    await entered.promise;
+    controller.abort();
+    await Promise.all([pending, closed.promise]);
+    finish.resolve();
+    await Promise.all(f.service.requests);
+    assert.equal(created, false);
+    assert.equal(f.service.uploads.size, 0);
+  } finally { finish.resolve(); t.mock.restoreAll(); syncBuiltinESMExports(); }
+});

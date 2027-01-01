@@ -1034,6 +1034,8 @@ export class PremiumService {
       const expected = Number(req.headers['content-length']) || max;
       if (max <= 0 || expected > max) throw new HttpError(413, 'Cloud Sync storage quota or snapshot size limit exceeded.');
       const free = await statfs(this.options.root).then(s => Number(s.bavail) * Number(s.bsize)).catch(() => 0);
+      // The request may have ended while waiting on disk. Do not admit disconnected senders.
+      if (req.aborted || res.destroyed) throw new HttpError(409, 'The backup was interrupted.');
       // Admission is synchronous after statfs: concurrent reads may all have seen the same free space.
       const ownerKey = this.store.accountIdOf(username) ?? username;
       if (this.uploads.has(ownerKey) || this.uploads.size >= MAX_UPLOADS) {
@@ -1045,10 +1047,12 @@ export class PremiumService {
       }
       this.uploads.set(ownerKey, expected);
       const file = path.join(this.options.root, `incoming-${randomUUID()}`);
+      let staged = false;
       try {
         const digest = createHash('sha256');
         let sizeBytes = 0;
         const output = await open(file, 'wx', 0o600);
+        staged = true;
         try {
           for await (const chunk of req.iterator({ destroyOnReturn: false })) {
             sizeBytes += chunk.length;
@@ -1079,6 +1083,9 @@ export class PremiumService {
         let record, quotaBytes;
         try {
           await this.objectStore.putFile(objectKey, file, sha256);
+          // Do not announce success before releasing the temporary copy. A new upload may follow the receipt immediately.
+          await rm(file, { force: true });
+          staged = false;
           // A group hand-off, account move or dispute may have finished during storage I/O.
           quotaBytes = checkPublication();
           record = this.store.insertCloudSnapshot({ username, serverId, serverName, game, snapshotId,
@@ -1097,8 +1104,9 @@ export class PremiumService {
         }
         throw error;
       } finally {
-        this.uploads.delete(ownerKey);
-        await rm(file, { force: true });
+        // A failed/cancelled transfer keeps its disk reservation until cleanup has finished too.
+        try { if (staged) await rm(file, { force: true }); }
+        finally { this.uploads.delete(ownerKey); }
       }
       return;
     }
