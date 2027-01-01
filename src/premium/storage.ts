@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, rm, open } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, rm, open } from 'node:fs/promises';
 import { createReadStream, openAsBlob } from 'node:fs';
 import { Readable } from 'node:stream';
 import path from 'node:path';
@@ -11,6 +11,7 @@ export interface CloudObjectStore {
   putObject(key: string, data: Buffer, contentType?: string): Promise<void>;
   getObject(key: string): Promise<Buffer | null>;
   deleteObject(key: string): Promise<void>;
+  listBackupArchives?(): Promise<string[]>;
 }
 
 const SAFE_OBJECT_KEY = /^[A-Za-z0-9/_.-]{1,256}$/;
@@ -36,6 +37,15 @@ export class LocalDiskObjectStore implements CloudObjectStore {
       throw new Error(`Cloud object key escapes storage root: ${key}`);
     }
     return target;
+  }
+
+  async listBackupArchives(): Promise<string[]> {
+    const prefix = 'backups/server-data/';
+    const entries = await readdir(this.resolve(prefix), { withFileTypes: true }).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
+    });
+    return entries.filter(e => e.isFile() && e.name.endsWith('.shb')).map(e => prefix + e.name);
   }
 
   // Preserve the concrete two-argument API; CloudObjectStore callers supply the expected digest.

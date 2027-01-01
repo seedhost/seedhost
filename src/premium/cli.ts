@@ -26,6 +26,8 @@ const { values } = parseArgs({
     'tls-key': { type: 'string' },
     'dev-mock': { type: 'boolean' },
     'restore-data-backup': { type: 'boolean' },
+    'inventory-data-backups': { type: 'boolean' },
+    'backup-key-list': { type: 'string' },
     'verify-restored-worlds': { type: 'boolean' },
   },
 });
@@ -137,6 +139,16 @@ const recoveryHold = async () => lstat(path.join(restoreRoot, RECOVERY_HOLD)).th
   return false;
 });
 const review = `Keep the service stopped. Reconcile group ownership and pending cleanup before removing ${RECOVERY_HOLD}.`;
+if (values['backup-key-list'] && !values['inventory-data-backups']) throw Error('Use --backup-key-list with --inventory-data-backups.');
+if (values['inventory-data-backups']) {
+  if (!backupStore || !backupKey) throw Error('Set the backup storage and key to inspect its archive inventory.');
+  const keys = values['backup-key-list'] ? (await readFile(path.resolve(values['backup-key-list']), 'utf8')).split(/\r?\n/).filter(Boolean) : [];
+  const reader = new DataBackups({ root: restoreRoot, store: backupStore, key: backupKey, paths: [] });
+  const inventory = await reader.inventory(keys);
+  if (!inventory.listed) console.error('Counts cover indexed, journaled and supplied keys only. Compare with a provider listing; do not delete unknown files.');
+  console.log(JSON.stringify(inventory));
+  process.exit(0);
+}
 if (values['verify-restored-worlds']) process.exit(await reportRestoredWorlds() ? 0 : 1);
 if (values['restore-data-backup']) {
   if (!backupStore || !backupKey) throw new Error('Restoring needs the backup storage (S3_* or SEEDHOST_BACKUP_DIR) and the key it was made with.');

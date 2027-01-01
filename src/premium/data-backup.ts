@@ -8,16 +8,15 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { cacheIntact, overCapacity, RecoveryWorlds, type BackupFile } from './recovery-worlds.js';
+import { BackupJournal, backupWriter, LATEST, PREFIX, type Archive, type Latest } from './backup-journal.js';
 import type { CloudObjectStore } from './storage.js';
 
 export const RECOVERY_HOLD = 'review-restored-groups.txt';
-const PREFIX = 'backups/server-data/';
-const LATEST = `${PREFIX}latest.json`;
 const MAGIC = Buffer.from('SHB1');
 const MAX_BYTES = 512 * 1024 ** 2;
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0');
 
-interface Latest { version: 1; key: string; createdAt: number; contentSha256: string; bytes: number; history: string[]; cloudCatalog?: boolean; cloudDevice?: boolean }
+interface BackupResult { uploaded: boolean; key?: string; bytes?: number; cleanupPendingBytes: number }
 
 function backupKey(hexKey: string): Buffer {
   if (!/^[a-f0-9]{64}$/i.test(hexKey)) throw new Error('The backup key must be 64 hex characters');
@@ -202,15 +201,38 @@ export class DataBackups {
   private chain: Promise<unknown> = Promise.resolve();
   private timer: NodeJS.Timeout | undefined;
   private closed = false;
-  private verified?: { name: string; content: string; bytes: number; hash: string };
+  private verified?: Archive;
 
   constructor(private readonly options: DataBackupOptions) { backupKey(options.key); }
 
   /** Back up now unless nothing changed since the last backup. */
-  backupNow(): Promise<{ uploaded: boolean; key?: string; bytes?: number }> {
-    const run = this.chain.then(() => this.run(), () => this.run());
+  backupNow(): Promise<BackupResult> {
+    const run = backupWriter(this.options.root, this.options.store, () => this.run());
     this.chain = run.catch(() => undefined);
     return run;
+  }
+
+  private journal() {
+    const { store, key, log } = this.options;
+    return new BackupJournal(store, {
+      encode: state => {
+        const blob = seal(key, [{ path: 'writes.json', data: Buffer.from(JSON.stringify(state)) }]);
+        return Buffer.from(JSON.stringify({ sealed: blob.toString('base64') }));
+      },
+      decode: raw => {
+        const entry = unseal(key, Buffer.from(JSON.parse(raw.toString('utf8')).sealed, 'base64'));
+        if (entry.length !== 1 || entry[0]?.path !== 'writes.json') throw Error('Invalid backup journal');
+        return JSON.parse(entry[0].data.toString('utf8'));
+      },
+      identify: blob => recordsDigest(unseal(key, blob)),
+    }, log);
+  }
+
+  /** Read-only: also usable when the service disk has been lost. */
+  async inventory(additional: string[] = []) {
+    const journal = this.journal();
+    await journal.open();
+    return journal.inventory(additional);
   }
 
   start(): void {
@@ -261,13 +283,16 @@ export class DataBackups {
     return true;
   }
 
-  private async run(): Promise<{ uploaded: boolean; key?: string; bytes?: number }> {
+  private async run(): Promise<BackupResult> {
     const { store, key, root, paths } = this.options;
     const limit = this.options.maxBytes ?? MAX_BYTES;
     if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('Invalid backup size limit');
     const { files, result } = await collect(root, paths, store, Math.min(MAX_BYTES, limit));
     const contentSha256 = recordsDigest(files);
-    const previous = await readLatest(store);
+    const keep = this.options.keep ?? 48;
+    if (!Number.isSafeInteger(keep) || keep < 1) throw Error('Invalid backup retention limit');
+    const journal = this.journal();
+    const previous = await journal.open();
     // Cloud can be disabled or use an externally managed device identity.
     // Do not let a detached volume look like a deliberate empty group list.
     const cloudCatalog = result.hasGroups;
@@ -275,25 +300,26 @@ export class DataBackups {
     if (previous?.cloudCatalog && !files.some(f => f.path === 'cloud/cloud-groups.json') || previous?.cloudDevice && !cloudDevice) {
       throw new Error('A cloud group catalog or device identity is missing. Check the data folder before retrying.');
     }
-    if (previous?.contentSha256 === contentSha256 && await this.stillRestorable(previous)) return { uploaded: false };
-    const blob = seal(key, files);
-    const name = `${PREFIX}${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}.shb`;
-    await store.putObject(name, blob);
-    await verifyUpload(store, name, blob);
-    this.verified = { name, content: contentSha256, bytes: blob.length, hash: sha256(blob) };
-    const keep = Math.max(1, this.options.keep ?? 48);
-    const history = [...(previous?.history ?? []), name];
-    const dropped = history.splice(0, Math.max(0, history.length - keep));
-    const latest: Latest = { version: 1, key: name, createdAt: Date.now(), contentSha256, bytes: blob.length, history, cloudCatalog, cloudDevice };
-    const index = Buffer.from(JSON.stringify(latest));
-    await store.putObject(LATEST, index, 'application/json');
-    if (!(await store.getObject(LATEST))?.equals(index)) throw new Error('The server backup index could not be verified');
-    // A damaged history must never authorize deleting the index, unrelated data or a retained copy.
-    for (const old of dropped) {
-      if (history.includes(old) || !/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[a-f0-9]{6}\.shb$/.test(old.slice(PREFIX.length))) continue;
-      await store.deleteObject(old).catch(error => this.options.log?.(`Could not delete old backup ${old}: ${(error as Error).message}`));
+    const unchanged = previous?.contentSha256 === contentSha256 && await this.stillRestorable(previous);
+    let item = await journal.resume(unchanged ? null : contentSha256);
+    const pending = await journal.reconcile(async () => !!previous && this.stillRestorable(previous));
+    if (unchanged) return { uploaded: false, cleanupPendingBytes: pending };
+    if (!item) {
+      const blob = seal(key, files);
+      const name = `${PREFIX}${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}.shb`;
+      item = { name, content: contentSha256, bytes: blob.length, hash: sha256(blob) };
+      await journal.reserve(item, keep, cloudCatalog, cloudDevice);
+      await store.putObject(name, blob);
+      await verifyUpload(store, name, blob);
     }
-    return { uploaded: true, key: name, bytes: blob.length };
+    this.verified = item;
+    await journal.publish();
+    const cleanupPendingBytes = await journal.reconcile(async () => {
+      const latest = await readLatest(store);
+      if (latest?.key !== item.name) throw Error('The backup index changed during retention. Check storage before retrying.');
+      return this.stillRestorable(latest);
+    }, true);
+    return { uploaded: true, key: item.name, bytes: item.bytes, cleanupPendingBytes };
   }
 }
 
