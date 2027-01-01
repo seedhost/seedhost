@@ -1,0 +1,261 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { sandbox, tierFor, load_, stored, until } from './cloud-recovery-fixture.mjs';
+import { CloudHome } from '../dist/src/cloud/cloud-home.js';
+import { loadIdentity } from '../dist/src/core/identity-store.js';
+import { GroupStorage } from '../dist/src/cloud/group-storage.js';
+
+test('S04: a failed remote deletion stays recorded and accounted across restarts until the bytes are gone', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A');
+  const remove = sand.store.deleteObject.bind(sand.store);
+  let failures = 0;
+  sand.store.deleteObject = async key => { if (key === a.key) { failures++; throw Error('unreachable'); } return remove(key); };
+  const b = await one.park('map B');
+  await until(() => failures >= 2);
+  assert.equal(one.tier.cloudBytes,10,'stored bytes that were not deleted must stay accounted');
+  await one.tier.close();
+  const two = await tierFor(t,sand);
+  assert.equal(two.tier.cloudBytes,10);
+  assert.equal(await load_(sand,two.tier,two.folder,b.id,'b'),'map B');
+  await assert.rejects(two.tier.purge(),/unreachable/);
+  assert.equal((await stored(sand.store,a.key)).toString(),'map A');
+  // Lost acknowledgment: the delete lands, the reply does not.
+  sand.store.deleteObject = async key => { await remove(key); if (key === a.key) throw Error('lost reply'); };
+  const three = await tierFor(t,sand);
+  await until(async () => await stored(sand.store,a.key) === null);
+  sand.store.deleteObject = remove;
+  await until(() => three.tier.cloudBytes === 5);
+  await three.tier.purge();
+  assert.equal(await stored(sand.store,b.key),null);
+});
+
+test('S04: content that returns while its deletion is pending is kept, not deleted later', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand,sand.root,10);
+  const other = 'groups/other/objects/'+'e'.repeat(64); await sand.store.putObject(other,Buffer.from('neighbour'));
+  const a = await one.park('map A 0123');
+  const remove = sand.store.deleteObject.bind(sand.store);
+  sand.store.deleteObject = async () => { throw Error('unreachable'); };
+  await one.park('map B 0123');
+  const again = await one.park('map A 0123');
+  sand.store.deleteObject = remove;
+  await until(() => one.tier.cloudBytes === 10);
+  assert.equal((await stored(sand.store,a.key)).toString(),'map A 0123');
+  assert.equal(await load_(sand,one.tier,one.folder,again.id,'again'),'map A 0123');
+  assert.equal((await stored(sand.store,other)).toString(),'neighbour');
+});
+
+test('S04: a successful DELETE response without deletion is not a completed cleanup or purge', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A');
+  const remove = sand.store.deleteObject.bind(sand.store);
+  sand.store.deleteObject = async key => { if (key !== a.key) await remove(key); };
+  const b = await one.park('map B');
+  await one.tier.close();
+  const two = await tierFor(t,sand);
+  assert.equal(two.tier.cloudBytes,10);
+  assert.equal(await load_(sand,two.tier,two.folder,b.id,'restarted'),'map B');
+  await assert.rejects(two.tier.purge(),/not removed|still in storage/);
+  assert.equal((await stored(sand.store,a.key)).toString(),'map A');
+  sand.store.deleteObject = remove;
+  await two.tier.purge();
+  assert.equal(await stored(sand.store,a.key),null);
+  assert.equal(await stored(sand.store,b.key),null);
+  assert.equal(two.tier.cloudBytes,0);
+});
+
+test('S04: missing local pending manifest cannot erase the record of an unconfirmed remote PUT', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A');
+  await one.tier.close();
+  const file = path.join(one.dir,'cloud-storage.json');
+  const pending = JSON.parse(await fs.readFile(file));
+  pending.revisions = []; pending.uploaded = {}; pending.pending = [a.id];
+  await fs.writeFile(file, JSON.stringify(pending));
+  const manifest = `snapshots/${a.id}.json`;
+  await fs.rm(path.join(one.folder,manifest));
+  await fs.rm(path.join(one.dir,'cloud-manifests',`${a.id}.json`));
+  const purge = () => new GroupStorage({dir:one.dir,prefix:'groups/fixture/',objectStore:sand.store,quota:()=>0}).purge();
+  // The provider still has the manifest. It is authoritative only after verification.
+  await purge(); await purge();
+  assert.equal(await stored(sand.store,a.key),null);
+  assert.equal(await stored(sand.store,`groups/fixture/${manifest}`),null);
+});
+
+test('S04: no readable pending manifest means incomplete purge, never assumed clean', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A'); await one.tier.close();
+  const file = path.join(one.dir,'cloud-storage.json');
+  const pending = JSON.parse(await fs.readFile(file));
+  pending.pending = ['b'.repeat(64)];
+  await fs.writeFile(file,JSON.stringify(pending));
+  await assert.rejects(one.tier.purge(),/manifest|incomplete/i);
+  assert.equal((await stored(sand.store,a.key)).toString(),'map A');
+});
+
+test('S04: reject unrelated targets; stale cleanup entries never delete a live object', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A'); await one.tier.close();
+  const file = path.join(one.dir,'cloud-storage.json');
+  const state = JSON.parse(await fs.readFile(file));
+  state.removals = { [a.key.slice('groups/fixture/'.length)]: 5, [`snapshots/${a.id}.json`]: 0 };
+  await fs.writeFile(file,JSON.stringify(state));
+  const two = await tierFor(t,sand); await two.tier.flush(1000);
+  assert.equal(await load_(sand,two.tier,two.folder,a.id,'kept'),'map A');
+  assert.equal(two.tier.cloudBytes,5); await two.tier.close();
+  state.removals = {'other-world/file':123}; await fs.writeFile(file,JSON.stringify(state));
+  await assert.rejects(two.tier.purge(),/damaged|invalid/i);
+  assert.ok(await stored(sand.store,a.key));
+});
+
+test('S04: a reader blocks purge; a deletion error after a successful write is safely repeatable', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A');
+  const release = await one.tier.hydrate(one.folder,a.id);
+  try { await assert.rejects(one.tier.purge(),/use|reading/i); assert.ok(await stored(sand.store,a.key)); }
+  finally { release(); }
+  const remove = sand.store.deleteObject.bind(sand.store);
+  sand.store.deleteObject = async key => { await remove(key); throw Error('ack lost'); };
+  await one.tier.purge(); await one.tier.purge();
+  assert.equal(await stored(sand.store,a.key),null);
+  assert.equal(one.tier.cloudBytes,0);
+});
+
+test('S04: a new park after a crash can reuse an evicted file before old removal resumes', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A');
+  const remove = sand.store.deleteObject.bind(sand.store);
+  sand.store.deleteObject = async key => { if (key === a.key) throw Error('offline'); return remove(key); };
+  await one.park('map B'); await one.tier.close();
+  // The ledger committed A again immediately before the service died. Its queue write didn't land.
+  sand.store.deleteObject = remove;
+  const options = { dir:one.dir, prefix:'groups/fixture/', objectStore:sand.store, quota:()=>5 };
+  const next = new GroupStorage(options); sand.closers.push(next);
+  await next.open(one.folder,{waitForCustody:true});
+  await next.flush(1000);
+  assert.equal((await stored(sand.store,a.key))?.toString(),'map A');
+  await next.ensure(a.id); await next.flush(2000);
+  assert.equal(await load_(sand,next,one.folder,a.id,'again'),'map A');
+  assert.equal(next.cloudBytes,5);
+});
+
+test('S04: state cannot move a purge into a different group, even with shared content', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A'); await one.tier.close();
+  const other = a.key.replace('fixture','neighbour');
+  await sand.store.putObject(other,Buffer.from('map A'));
+  const wrong = new GroupStorage({dir:one.dir,prefix:'groups/neighbour/',objectStore:sand.store,quota:()=>0});
+  await assert.rejects(wrong.purge(),/group|storage/i);
+  assert.equal((await stored(sand.store,other)).toString(),'map A');
+  assert.equal((await stored(sand.store,a.key)).toString(),'map A');
+});
+
+test('S04: purge checks manifest dependencies, not just completed upload flags', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A'); await one.tier.close();
+  const file = path.join(one.dir,'cloud-storage.json');
+  const state = JSON.parse(await fs.readFile(file)); state.uploaded = {};
+  await fs.writeFile(file,JSON.stringify(state));
+  await one.tier.purge();
+  assert.equal(await stored(sand.store,a.key),null);
+});
+
+async function releasedHome(t) {
+  const sand = await sandbox(t);
+  const root = path.join(sand.root,'cloud');
+  const vault = { encrypt:v=>Buffer.from(v), decrypt:v=>Buffer.from(v).toString() };
+  const dir = path.join(root,'groups','first');
+  const identity = await loadIdentity(dir,vault);
+  const group = identity.fingerprint, prefix = `groups/${group}/`;
+  const record = {group, label:'forest', owner:'tester', root:dir, since:1, releasedAt:2};
+  const data = path.join(root,'cloud-groups.json');
+  const write = groups => fs.writeFile(data,JSON.stringify({version:1,groups}));
+  await write([record]);
+  const storage = new GroupStorage({dir, prefix, objectStore:sand.store, quota:()=>5});
+  sand.closers.push(storage);
+  const store = path.join(dir,'store'), live = path.join(sand.home,'live');
+  await storage.open(store); await fs.mkdir(live);
+  await fs.writeFile(path.join(live,'level.dat'),'map A');
+  const {createSnapshot} = await import('../dist/src/core/snapshots.js');
+  const a = await createSnapshot(live,store,null);
+  await storage.ensure(a.id); await storage.flush(2000); await storage.close();
+  const key = `${prefix}objects/${a.files[0].hash}`;
+  const log = [];
+  const start = async () => {
+    const manager = new CloudHome(root,{identity,vault,suffix:'invalid',releaseGraceMs:0,
+      objectStore:sand.store,log:s=>log.push(s)});
+    sand.closers.push(manager); await manager.open(); return manager;
+  };
+  return { ...sand, record, key, log, start, write, data, dir };
+}
+
+test('S04: operator restart retries a failed hand-back purge without blocking the service', async t => {
+  const f = await releasedHome(t);
+  const remove = f.store.deleteObject.bind(f.store);
+  f.store.deleteObject = async k => { if(k === f.key) throw Error('provider offline'); return remove(k); };
+  const first = await f.start();
+  assert.equal((await first.groups()).length,0);
+  assert.match(f.log.join(' '),/cleanup.*retry/i);
+  assert.equal(JSON.parse(await fs.readFile(f.data)).groups.length,1);
+  assert.equal((await stored(f.store,f.key)).toString(),'map A');
+  await first.close(); f.store.deleteObject = remove;
+  const second = await f.start();
+  assert.equal(JSON.parse(await fs.readFile(f.data)).groups.length,0);
+  assert.equal(await stored(f.store,f.key),null);
+  await fs.mkdir(f.dir,{recursive:true});
+  await fs.writeFile(path.join(f.dir,'reused'),'fresh');
+  await second.purge(f.record);
+  assert.equal(await fs.readFile(path.join(f.dir,'reused'),'utf8'),'fresh');
+});
+
+test('S04: mismatched group identity blocks stale scheduled purge', async t => {
+  const f = await releasedHome(t);
+  await f.write([{...f.record, group:'f'.repeat(64)}]);
+  await f.start();
+  assert.equal(JSON.parse(await fs.readFile(f.data)).groups.length,1);
+  assert.match(f.log.join(' '),/cleanup.*retry/i);
+  assert.equal((await stored(f.store,f.key)).toString(),'map A');
+  await fs.stat(path.join(f.dir,'identity.json'));
+});
+
+test('S04: a pruned queue entry with no PUT cannot strand the current copy', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const a = await one.park('map A');
+  const {createSnapshot} = await import('../dist/src/core/snapshots.js');
+  const live = path.join(sand.home,'live');
+  await fs.writeFile(path.join(live,'level.dat'),'map B');
+  const b = await createSnapshot(live,one.folder,null);
+  await fs.rm(path.join(one.folder,'snapshots',b.id+'.json'));
+  await one.tier.ensure(b.id);
+  await assert.rejects(one.tier.flush(125),/Timed out/);
+  await one.tier.close();
+  assert.ok(await stored(sand.store,a.key));
+  const two = await tierFor(t,sand);
+  await fs.writeFile(path.join(live,'level.dat'),'map C');
+  const c = await createSnapshot(live,two.folder,null);
+  await two.tier.ensure(c.id); await two.tier.flush(1500);
+  assert.equal(await load_(sand,two.tier,two.folder,c.id,'latest'),'map C');
+  assert.equal(two.tier.cloudBytes,5);
+  await two.tier.purge();
+  assert.equal(await stored(sand.store,a.key),null);
+  assert.equal(await stored(sand.store,'groups/fixture/objects/'+c.files[0].hash),null);
+});
+
+test('S04: a verified PUT whose response was lost is never invisible to accounting or purge', async t => {
+  const sand = await sandbox(t), one = await tierFor(t,sand);
+  const put = sand.store.putFile.bind(sand.store);
+  sand.store.putFile = async (...args) => { await put(...args); throw Error('lost reply'); };
+  const {createSnapshot} = await import('../dist/src/core/snapshots.js');
+  const live = path.join(sand.home,'live');
+  await fs.writeFile(path.join(live,'level.dat'),'map B');
+  const b = await createSnapshot(live,one.folder,null);
+  await one.tier.ensure(b.id); await one.tier.flush(1200);
+  assert.equal(one.tier.cloudBytes,5);
+  await one.tier.close();
+  const two = await tierFor(t,sand);
+  assert.equal(two.tier.cloudBytes,5);
+  await Promise.all([two.tier.purge(),two.tier.purge()]);
+  assert.equal(await stored(sand.store,'groups/fixture/objects/'+b.files[0].hash),null);
+});

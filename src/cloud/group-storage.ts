@@ -13,7 +13,38 @@ import { loadManifest, parseManifest, type SnapshotManifest } from '../core/snap
 import type { CloudObjectStore } from '../premium/storage.js';
 
 interface Revision { id: string; at: number }
-interface TierState { version: 1; uploaded: Record<string, number>; revisions: Revision[]; pending: string[]; problem: string | null }
+interface TierState {
+  version: 1;
+  uploaded: Record<string, number>;
+  revisions: Revision[];
+  pending: string[];
+  problem: string | null;
+  /** Write-ahead deletion intent, relative to this group. As with uploads, only file content counts towards quota. */
+  removals: Record<string, number>;
+  purging?: true;
+  prefix?: string;
+  /** True only for a head queued by this writer, before its first provider write. Absent on legacy queues. */
+  notStarted?: true;
+}
+
+const digest = /^[a-f0-9]{64}$/;
+const removalKey = /^(?:objects\/[a-f0-9]{64}|snapshots\/[a-f0-9]{64}\.json)$/;
+const clearingSpace = `SeedHost Cloud is still clearing a previous copy. This world stays on the host's PC. Try again in a few minutes.`;
+
+function tierState(text: string, prefix: string): TierState {
+  const state = JSON.parse(text) as TierState;
+  const sizes = (map: Record<string, number>, pattern: RegExp) => map && typeof map === 'object' && !Array.isArray(map)
+    && Object.entries(map).every(([key, size]) => pattern.test(key) && Number.isSafeInteger(size) && size >= 0);
+  if (state?.version !== 1 || state.prefix !== undefined && state.prefix !== prefix || !sizes(state.uploaded, digest)
+    || !Array.isArray(state.revisions) || !state.revisions.every(r => typeof r?.id === 'string' && digest.test(r.id))
+    || !Array.isArray(state.pending) || !state.pending.every(id => typeof id === 'string' && digest.test(id))
+    || state.removals !== undefined && !sizes(state.removals, removalKey)
+    || state.purging !== undefined && (state.purging !== true || state.revisions.length || state.pending.length || Object.keys(state.uploaded).length)) {
+    throw new Error('The cloud storage record is damaged. Check the group before retrying cleanup.');
+  }
+  state.removals ??= {};
+  return state;
+}
 
 export interface GroupStorageOptions {
   objectStore: CloudObjectStore;
@@ -30,7 +61,10 @@ export interface GroupStorageOptions {
 const gib = (n: number) => `${(n / 1024 ** 3).toFixed(n < 1024 ** 3 ? 2 : 1)} GB`;
 
 export class GroupStorage implements RelayStorageTier {
-  private state: TierState = { version: 1, uploaded: {}, revisions: [], pending: [], problem: null };
+  private state: TierState = { version: 1, uploaded: {}, revisions: [], pending: [], problem: null, removals: {} };
+  private purgeRun: Promise<void> | undefined;
+  private cleanupTimer: NodeJS.Timeout | undefined;
+  private cleanupDue = false;
   private readonly inUse = new Map<string, number>();
   private readonly evicting = new Map<string, Promise<void>>();
   private readers = 0;
@@ -48,21 +82,28 @@ export class GroupStorage implements RelayStorageTier {
   private get manifestsDir(): string { return path.join(this.options.dir, 'cloud-manifests'); }
   private key(kind: 'objects' | 'snapshots', name: string): string { return `${this.options.prefix}${kind}/${name}`; }
 
-  async open(storeDir: string): Promise<void> {
+  async open(storeDir: string, options?: { waitForCustody?: boolean }): Promise<void> {
     this.storeDir = storeDir;
     await mkdir(this.manifestsDir, { recursive: true });
-    try {
-      const saved = JSON.parse(await readFile(this.stateFile, 'utf8')) as TierState;
-      if (saved?.version !== 1) throw new Error('Unknown cloud storage state');
-      this.state = { version: 1, uploaded: saved.uploaded ?? {}, revisions: saved.revisions ?? [], pending: saved.pending ?? [], problem: saved.problem ?? null };
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    if (this.state.pending.length) { this.resuming = true; this.kick(); }
+    try { this.state = tierState(await readFile(this.stateFile, 'utf8'), this.options.prefix); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (this.state.purging) throw new Error('This group has left SeedHost Cloud. Finish clearing its old copy before using it again.');
+    this.cleanupDue = Object.keys(this.state.removals).length > 0;
+    if (this.state.pending.length) this.resuming = true;
+    // After a crash the ledger can be ahead of the queue. Do not act on an old deletion
+    // until the host has supplied the actual committed head via ensure().
+    if (!options?.waitForCustody && (this.pendingUpload || this.cleanupDue)) this.kick();
   }
 
   /** Make sure the revision a group rests on is in R2 (also covers a crash between commit and the queued copy). */
   async ensure(snapshotId: string | null | undefined): Promise<void> {
-    if (!snapshotId || this.state.revisions.some(r => r.id === snapshotId)) return;
-    if (!this.state.pending.includes(snapshotId)) this.state.pending.push(snapshotId);
+    if (this.closed) throw new Error('Cloud storage is closed');
+    if (!snapshotId || (this.state.pending.at(-1) ?? this.state.revisions.at(-1)?.id) === snapshotId) {
+      if (this.pendingUpload || this.cleanupDue) this.kick();
+      return;
+    }
+    if (!this.state.pending.length) this.state.notStarted = true;
+    this.state.pending.push(snapshotId);
     try { await this.save(); }
     catch (error) { this.retry(); throw error; }
     this.kick();
@@ -73,7 +114,16 @@ export class GroupStorage implements RelayStorageTier {
   async admit(_storeDir: string, snapshot: SnapshotManifest): Promise<string | null> {
     const bytes = uniqueBytes([snapshot]);
     const quota = this.options.quota();
-    if (bytes <= quota) return null;
+    const wanted = new Set(snapshot.files.map(f => `objects/${f.hash}`));
+    const held = Object.entries(this.state.removals).reduce((sum, [key, size]) => sum + (wanted.has(key) ? 0 : size), 0);
+    if (bytes + held <= quota) return null;
+    if (bytes <= quota) {
+      // Another upload would stack a third copy beyond the plan. The host keeps this one until the old files are gone.
+      this.cleanupDue = true; this.kick();
+      this.state.problem = clearingSpace;
+      await this.save();
+      return clearingSpace;
+    }
     // Kept apart from the saved state: another upload can finish, or fail to save, while this answer is on its way.
     const refusal = quota <= 0
       ? 'Cloud Sync is not active for the group owner, so the world stays on the host\'s PC. The owner can renew Cloud Sync or move the group back to their PC.'
@@ -89,6 +139,7 @@ export class GroupStorage implements RelayStorageTier {
 
   async hydrate(storeDir: string, snapshotId: string): Promise<() => void> {
     // Pin before the first async read: a newer park can commit during hydration.
+    if (this.closed) throw new Error('Cloud storage is closed');
     this.readers++;
     let hashes: string[] = [];
     let released = false;
@@ -113,7 +164,13 @@ export class GroupStorage implements RelayStorageTier {
   get pendingUpload(): boolean { return this.state.pending.length > 0; }
   get revisions(): number { return this.state.revisions.length; }
   get problem(): string | null { return this.state.problem; }
-  get cloudBytes(): number { return Object.values(this.state.uploaded).reduce((a, b) => a + b, 0); }
+  get cloudBytes(): number {
+    let bytes = Object.values(this.state.uploaded).reduce((sum, n) => sum + n, 0);
+    for (const [key, size] of Object.entries(this.state.removals)) {
+      if (key.startsWith('objects/') && this.state.uploaded[key.slice(8)] === undefined) bytes += size;
+    }
+    return bytes;
+  }
 
   /** Remove local copies of files R2 already holds and nobody is being sent right now. Returns bytes freed. */
   async evict(): Promise<number> {
@@ -150,19 +207,78 @@ export class GroupStorage implements RelayStorageTier {
     }
   }
 
-  /** Delete everything this group keeps in durable storage (after the group left SeedHost Cloud). */
+  /** Only after the verified hand-back. Record every target before deleting even the first manifest. */
   async purge(): Promise<void> {
+    if (!this.purgeRun) this.purgeRun = this.purgeStored().finally(() => { this.purgeRun = undefined; });
+    return this.purgeRun;
+  }
+
+  private async purgeStored(): Promise<void> {
+    if (this.readers) throw new Error('This world is still in use. Retry cleanup after the transfer finishes.');
     await this.close();
-    try {
-      const saved = JSON.parse(await readFile(this.stateFile, 'utf8')) as TierState;
-      for (const r of saved.revisions ?? []) await this.options.objectStore.deleteObject(this.key('snapshots', `${r.id}.json`));
-      for (const hash of Object.keys(saved.uploaded ?? {})) await this.options.objectStore.deleteObject(this.key('objects', hash));
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    let text: string;
+    try { text = await readFile(this.stateFile, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      throw new Error('Cloud cleanup is incomplete: the group storage record is missing. Check the backing store.');
+    }
+    this.state = tierState(text, this.options.prefix);
+    if (!this.state.purging) {
+      const removals: Record<string, number> = {};
+      // A PUT can land before its response, including before the progress checkpoint.
+      const ids = new Set([...this.state.pending, ...this.state.revisions.map(r => r.id)]);
+      for (const id of ids) {
+        const manifest = await this.pendingManifest(this.storeDir ?? path.join(this.options.dir, 'store'), id);
+        for (const file of manifest.files) removals[`objects/${file.hash}`] = file.size;
+        removals[`snapshots/${id}.json`] = 0;
+      }
+      for (const [hash, size] of Object.entries(this.state.uploaded)) removals[`objects/${hash}`] = size;
+      // Drain previous failures first. Do not dismantle the last active copy if old cleanup is still blocked.
+      for (const key of Object.keys(this.state.removals)) {
+        if (removals[key] === undefined) await this.remove(key);
+      }
+      this.state = { version: 1, uploaded: {}, pending: [], revisions: [], problem: null, removals, purging: true };
+      await this.save();
+    }
+    for (const key of Object.keys(this.state.removals)) {
+      await this.remove(key);
+      delete this.state.removals[key];
+      await this.save('progress');
+    }
+    await this.save();
+  }
+
+  private async pendingManifest(store: string, id: string): Promise<SnapshotManifest> {
+    try { return await loadManifest(store, id); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    try { return await this.savedManifest(id); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    return this.rebuildManifest(id);
+  }
+
+  /** A successful response can be a no-op. A failed response can mean an already completed delete. */
+  private async remove(relative: string): Promise<void> {
+    if (!removalKey.test(relative)) throw new Error('Invalid cloud storage deletion target');
+    const key = this.options.prefix + relative;
+    const store = this.options.objectStore;
+    let failure: unknown;
+    try { await store.deleteObject(key); } catch (error) { failure = error; }
+    const remaining = await store.openStream(key);
+    if (remaining) {
+      remaining.destroy();
+      throw failure ?? new Error('A cloud file is still in storage. Retry cleanup.');
+    }
+  }
+
+  private live(key: string): boolean {
+    return key.startsWith('objects/') ? this.state.uploaded[key.slice(8)] !== undefined
+      : this.state.revisions.some(r => key === `snapshots/${r.id}.json`);
   }
 
   async close(): Promise<void> {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.cleanupTimer) clearTimeout(this.cleanupTimer);
     await this.running?.catch(() => undefined);
     await this.writing.catch(() => undefined);
   }
@@ -185,7 +301,7 @@ export class GroupStorage implements RelayStorageTier {
     }).finally(() => {
       this.running = undefined;
       // A new park or the last reader can arrive during the previous retention pass.
-      if (this.storeDir && !this.timer && (this.pendingUpload || this.retentionDeferred && !this.readers)) this.kick();
+      if (this.storeDir && !this.timer && (this.pendingUpload || this.retentionDeferred && !this.readers || this.cleanupDue)) this.kick();
     });
   }
 
@@ -194,13 +310,22 @@ export class GroupStorage implements RelayStorageTier {
     while (this.state.pending.length && !this.closed) {
       const id = this.state.pending[0]!;
       let manifest: SnapshotManifest;
-      try { manifest = await loadManifest(storeDir, id); }
+      try { manifest = await this.pendingManifest(storeDir, id); }
       catch (error) {
-        // Only skip an already pruned revision if a newer one is actually queued.
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.pending.length === 1) throw error;
-        this.state.pending.shift(); await this.save(); continue;
+        // Relay history can prune an obsolete entry before it ever reached the uploader.
+        // Never discard the current entry or forget a possible partial PUT from an older service.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.pending.length < 2
+          || this.state.notStarted !== true) throw error;
+        this.state.pending.shift();
+        await this.save();
+        continue;
       }
       const files = uniqueFiles(manifest);
+      // Pin the inventory before the first PUT. Relay retention may remove the queued source manifest.
+      const mirror = path.join(this.manifestsDir, `${id}.json`);
+      await durableWriteFile(mirror, JSON.stringify(manifest), { verify: true });
+      delete this.state.notStarted;
+      await this.save();
       const unchanged = await this.unchangedObjects(files);
       for (const file of files) {
         if (this.closed) return;
@@ -211,6 +336,7 @@ export class GroupStorage implements RelayStorageTier {
         }
         await this.uploadObject(storeDir, file.hash);
         this.state.uploaded[file.hash] = file.size;
+        delete this.state.removals[`objects/${file.hash}`];
         await this.save('progress');
       }
       if (this.closed) return;
@@ -218,15 +344,17 @@ export class GroupStorage implements RelayStorageTier {
       const key = this.key('snapshots', `${id}.json`);
       await this.options.objectStore.putObject(key, body, 'application/json');
       if (!(await this.options.objectStore.getObject(key))?.equals(body)) throw new Error('The stored world manifest failed verification');
-      await writeFile(path.join(this.manifestsDir, `${id}.json`), body, { mode: 0o600 });
       const { revisions, problem } = this.state;
+      delete this.state.removals[`snapshots/${id}.json`];
       this.state.revisions = revisions.filter(r => r.id !== id).concat({ id, at: Date.now() });
       this.state.pending.shift();
+      if (this.pendingUpload) this.state.notStarted = true;
       if (uniqueBytes([manifest]) <= this.options.quota()) this.state.problem = null;
       try { await this.save(); }
       catch (error) {
         // Do not acknowledge this upload or skip its retry on a failed state write.
         this.state.pending.unshift(id);
+        delete this.state.notStarted;
         this.state.revisions = revisions;
         if (this.state.problem === null) this.state.problem = problem;
         throw error;
@@ -237,6 +365,8 @@ export class GroupStorage implements RelayStorageTier {
     // Never prune that object just because an intermediate revision did not need it.
     const current = this.state.revisions.at(-1)?.id;
     if (current && !this.closed) await this.retain(current);
+    this.cleanupDue = false;
+    if (!this.closed) await this.cleanup();
   }
 
   /** A restored records backup can name a revision whose local mirror was written after the folder scan.
@@ -302,7 +432,11 @@ export class GroupStorage implements RelayStorageTier {
         if (await this.storedObjectMatches(hash)) return;
         throw new Error('A stored world file failed its check before upload');
       }
-      await this.options.objectStore.putFile(this.key('objects', hash), temporary, hash);
+      try { await this.options.objectStore.putFile(this.key('objects', hash), temporary, hash); }
+      catch (error) {
+        if (await this.storedObjectMatches(hash)) return;
+        throw error;
+      }
       if (!await this.storedObjectMatches(hash)) throw new Error('The uploaded world file failed verification');
     } finally { await rm(temporary, { force: true }); }
   }
@@ -338,27 +472,52 @@ export class GroupStorage implements RelayStorageTier {
     this.state.revisions = revisions.filter(r => kept.includes(r.id));
     const gone = Object.keys(uploaded).filter(h => !needed.has(h));
     this.state.uploaded = { ...uploaded };
-    for (const h of gone) delete this.state.uploaded[h];
+    const removals = this.state.removals;
+    this.state.removals = { ...removals };
+    // The deletion is recorded together with the decision, and stays until storage confirms it. Manifests go first:
+    // a park arriving during cleanup may still need an evicted object, and must find it.
+    for (const id of dropped) this.state.removals[`snapshots/${id}.json`] = 0;
+    for (const h of gone) { this.state.removals[`objects/${h}`] = uploaded[h]!; delete this.state.uploaded[h]; }
     try { await this.save(); }
     catch (error) {
       this.state.revisions = revisions;
       this.state.uploaded = uploaded;
+      this.state.removals = removals;
       throw error;
     }
-    for (const id of dropped) {
-      await this.options.objectStore.deleteObject(this.key('snapshots', `${id}.json`)).catch(() => undefined);
-      await rm(path.join(this.manifestsDir, `${id}.json`), { force: true });
-    }
-    for (const [index, h] of gone.entries()) {
-      // A new park can arrive while saving the prune decision or removing a manifest.
-      // It may need an evicted object. Let the queued upload's retention pass decide
-      // which remaining objects to delete, without reinstating any dropped revision.
-      if (this.pendingUpload) {
-        for (const hash of gone.slice(index)) this.state.uploaded[hash] = uploaded[hash]!;
-        await this.save();
-        return;
+    for (const id of dropped) await rm(path.join(this.manifestsDir, `${id}.json`), { force: true });
+  }
+
+  /** One serial drain handles uploads and deletes. A new park or reader may arrive between any two awaits. */
+  private async cleanup(): Promise<void> {
+    if (!Object.keys(this.state.removals).length) return;
+    // Recompute dependencies after a restart. A leftover intent is not permission to remove live bytes.
+    const kept = new Set<string>();
+    try {
+      for (const { id } of this.state.revisions) {
+        const manifest = await this.pendingManifest(this.storeDir!, id);
+        kept.add(`snapshots/${id}.json`);
+        for (const file of manifest.files) kept.add(`objects/${file.hash}`);
       }
-      await this.options.objectStore.deleteObject(this.key('objects', h)).catch(() => undefined);
+      for (const key of Object.keys(this.state.removals)) {
+        if (this.closed || this.pendingUpload) return;
+        if (this.readers) { this.retentionDeferred = true; return; }
+        if (!this.live(key) && !kept.has(key)) await this.remove(key);
+        else if (!this.live(key)) throw new Error('A retained world still needs a file marked for removal');
+        delete this.state.removals[key];
+        await this.save('progress');
+      }
+      if (this.state.problem === clearingSpace) this.state.problem = null;
+      await this.save();
+    } catch (error) {
+      this.options.log?.(`Cloud cleanup will retry: ${(error as Error).message}`);
+      if (this.closed || this.cleanupTimer) return;
+      this.cleanupTimer = setTimeout(() => {
+        this.cleanupTimer = undefined;
+        this.cleanupDue = true;
+        this.kick();
+      }, this.options.retryMs ?? 30_000);
+      this.cleanupTimer.unref?.();
     }
   }
 
@@ -397,7 +556,7 @@ export class GroupStorage implements RelayStorageTier {
 
   private save(kind: 'checkpoint' | 'progress' = 'checkpoint'): Promise<void> {
     const next = this.writing.then(async () => {
-      const text = JSON.stringify(this.state);
+      const text = JSON.stringify({ ...this.state, prefix: this.options.prefix });
       await durableWriteFile(this.stateFile, text);
       // Verify the exact serialized checkpoint within the write queue, before
       // acknowledging the park or allowing a prune. Per-file progress is resumable.
