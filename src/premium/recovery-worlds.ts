@@ -1,6 +1,7 @@
 // A service archive must stand on its own. Live group rotation, hand-back and
 // solo snapshot removal can all retire keys before even the next backup runs.
-import { createHash, X509Certificate } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { decodeStoredIdentity, type IdentityVault } from '../core/identity-store.js';
 import type { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { cloudGroupRecords, type CloudGroupRecord as CatalogEntry } from '../cloud/group-records.js';
@@ -43,6 +44,21 @@ export async function cacheIntact(store: CloudObjectStore, file: BackupFile): Pr
 }
 
 export class RecoveryWorlds {
+  constructor(private readonly vault?: IdentityVault) {}
+
+  // Use precisely the bytes going into the archive, and the service vault,
+  // which can be different from the key protecting the backup itself.
+  private checkIdentity(raw: Buffer | undefined, expected?: string): void {
+    if (!this.vault) throw new Error('Cloud identity verification needs the original service vault key. Keep the service stopped during recovery.');
+    try {
+      if (raw) {
+        const { fingerprint } = decodeStoredIdentity(raw.toString('utf8'), this.vault);
+        if (expected === undefined || fingerprint === expected) return;
+      }
+    } catch { /* Do not log vault or key details. */ }
+    throw new Error('Missing or damaged cloud identity. Check the service vault key and identity files before retrying.');
+  }
+
   private validCatalog = false;
   private readonly heads = new Map<string, string>();
   private readonly required = new Map<string, Reference>();
@@ -78,6 +94,8 @@ export class RecoveryWorlds {
 
   private catalog(files: Map<string, Buffer>, groups: Set<string>): Map<string, CatalogEntry> {
     const records = new Map<string, CatalogEntry>();
+    const device = files.get('cloud/device/identity.json');
+    if (device) this.checkIdentity(device);
     const data = files.get('cloud/cloud-groups.json');
     if (!data) {
       if ([...groups].some(dir => files.has(`${dir}/identity.json`))) throw new Error('Missing cloud group catalog');
@@ -88,6 +106,7 @@ export class RecoveryWorlds {
     catch { if (!groups.size) return records; }
     if (parsed?.version === undefined && !this.heads.size && !parsed?.groups?.some?.((g: CatalogEntry) => g?.group)) return records;
     const entries = cloudGroupRecords(parsed);
+    if (!device && entries.some(record => !record.releasedAt)) throw new Error('Missing cloud device identity.');
     this.validCatalog = true;
     for (const record of entries) {
       // Never follow an absolute path copied from another machine.
@@ -99,11 +118,9 @@ export class RecoveryWorlds {
       }
       if (!record.releasedAt) {
         const config = files.get(`${dir}/relay.json`), raw = files.get(`${dir}/identity.json`);
-        const identity = raw && JSON.parse(raw.toString('utf8'));
+        this.checkIdentity(raw, record.group);
         const relay = config && JSON.parse(config.toString('utf8'));
-        if (!identity?.encryptedKey || identity.version !== 1
-            || identity.fingerprint !== record.group || sha(new X509Certificate(identity.certPem).raw) !== record.group
-            || relay?.version !== 1 || !Array.isArray(relay.trusted) || !Array.isArray(relay.history)) {
+        if (relay?.version !== 1 || !Array.isArray(relay.trusted) || !Array.isArray(relay.history)) {
           throw new Error('Missing or damaged cloud group identity or membership');
         }
       }

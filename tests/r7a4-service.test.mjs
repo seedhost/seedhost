@@ -54,7 +54,7 @@ async function serviceFixture(t) {
     const health=await fetch(endpoint.baseUrl+'/v1/health',{signal:AbortSignal.timeout(3000)});
     assert.equal((await health.json()).ok,true);
     cloud.useQuota(()=>1024*1024); // No accounts or providers are used.
-    const worker=new DataBackups({store,key,root:at,paths:['premium.sqlite','cloud'],keep:3});
+    const worker=new DataBackups({vault,store,key,root:at,paths:['premium.sqlite','cloud'],keep:3});
     active.push(worker);
     const stop=async()=>{await close(api);await close(cloud);await close(worker);};
     const inspect=async()=>{
@@ -101,7 +101,7 @@ async function serviceFixture(t) {
     return {manifest,bytes:await fs.readFile(path.join(dest,'level.dat'))};
   };
   const restore=async at=>restoreDataBackup({root:at,store,key});
-  return {root,service,first,start,store,restore,fetchCopy,a,relative,fingerprint,owner,connect,log,vault};
+  return {root,service,first,start,store,key,restore,fetchCopy,a,relative,fingerprint,owner,connect,log,vault};
 }
 
 test('Operator closes, restores at the original root and serves a fresh verified copy', {timeout:25000},async t=>{
@@ -357,3 +357,22 @@ test('Cloud holds a missing inventory with prior uploads until the matching reco
   assert.deepEqual(copy.manifest, f.a);
   assert.ok(copy.bytes.equals(marker('A')));
 });
+
+for (const kind of ['group','device','other valid key','vault disabled']) {
+  test(`Keep a good point when the ${kind} identity is damaged or unavailable`,{timeout:35000},async t=>{
+    const f=await serviceFixture(t); const index='backups/server-data/latest.json';
+    await f.first.cloud.evictAll();const point=await f.first.worker.backupNow();await f.first.stop();
+    const target=path.join(f.service,kind==='device'?'cloud/device':f.relative,'identity.json');
+    const record=await get(target);
+    if (kind!=='vault disabled') {
+      record.encryptedKey=kind==='other valid key'?(await get(path.join(f.service,'cloud/device/identity.json'))).encryptedKey:'damaged';
+      await fs.writeFile(target,JSON.stringify(record));
+    }
+    const vault=kind==='vault disabled'?undefined:f.vault;
+    const worker=new DataBackups({vault,root:f.service,store:f.store,key:f.key,paths:['premium.sqlite','cloud'],keep:1});
+    try {await assert.rejects(worker.backupNow(),/vault|identity/i);}finally{await worker.close();}
+    assert.equal(JSON.parse(await f.store.getObject(index)).key,point.key);
+    await fs.rename(f.service,path.join(f.root,'old-service'));await f.restore(f.service);
+    const r=await f.start();const copy=await f.fetchCopy(r);assert.deepEqual(copy.bytes,marker('A'));await r.stop();
+  });
+}

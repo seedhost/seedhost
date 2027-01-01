@@ -14,17 +14,19 @@ export async function readIdentityFingerprint(root:string):Promise<string|null>{
   if(fingerprint!==data.fingerprint)throw new Error('Invalid stored peer identity');
   return fingerprint;
 }
+/** Validate a captured identity without reading a changing directory or creating a replacement. */
+export function decodeStoredIdentity(raw:string,vault:IdentityVault):PeerIdentity{
+  const data=JSON.parse(raw);
+  if(data.version!==1||typeof data.certPem!=='string'||typeof data.encryptedKey!=='string'||typeof data.fingerprint!=='string')throw new Error('Invalid stored peer identity');
+  const keyPem=vault.decrypt(Buffer.from(data.encryptedKey,'base64'));
+  const cert=new X509Certificate(data.certPem);
+  const fingerprint=createHash('sha256').update(cert.raw).digest('hex');
+  if(fingerprint!==data.fingerprint||!cert.checkPrivateKey(createPrivateKey(keyPem)))throw new Error('Peer identity certificate/key mismatch');
+  return {keyPem,certPem:data.certPem,fingerprint};
+}
 export async function loadIdentity(root:string,vault:IdentityVault):Promise<PeerIdentity>{
   await mkdir(root,{recursive:true});const file=path.join(root,'identity.json');
-  const read=async()=>{
-    const data=JSON.parse(await readFile(file,'utf8'));
-    if(data.version!==1||typeof data.certPem!=='string'||typeof data.encryptedKey!=='string'||typeof data.fingerprint!=='string')throw new Error('Invalid stored peer identity');
-    const keyPem=vault.decrypt(Buffer.from(data.encryptedKey,'base64'));
-    const cert=new X509Certificate(data.certPem);
-    const fingerprint=createHash('sha256').update(cert.raw).digest('hex');
-    if(fingerprint!==data.fingerprint||!cert.checkPrivateKey(createPrivateKey(keyPem)))throw new Error('Peer identity certificate/key mismatch');
-    return {keyPem,certPem:data.certPem,fingerprint};
-  };
+  const read=async()=>decodeStoredIdentity(await readFile(file,'utf8'),vault);
   try{return await read();}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
   // Never invent a new device identity for an existing application state.
   try{await access(path.join(root,'state.json'));throw new Error('Peer identity is missing for existing app state; recovery is required');}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}

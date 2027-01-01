@@ -125,9 +125,10 @@ if (backupKey && !/^[a-f0-9]{64}$/i.test(backupKey)) throw new Error('SEEDHOST_B
 if (liveBilling && (!backupStore || !backupKey)) throw new Error('Live Stripe requires server backups: set SEEDHOST_CLOUD_VAULT_KEY or SEEDHOST_BACKUP_KEY.');
 /** A restored catalog is not a recovered world: read every file the records depend on. */
 const restoreRoot = path.resolve(dataRoot);
+const backupVault = process.env.SEEDHOST_CLOUD_VAULT_KEY ? createServerVault(process.env.SEEDHOST_CLOUD_VAULT_KEY) : undefined;
 async function reportRestoredWorlds(): Promise<boolean> {
   const worlds = s3 ? new S3CompatObjectStore(s3) : new LocalDiskObjectStore(path.join(restoreRoot, 'objects'));
-  const { checked, missing } = await verifyRestoredWorlds(restoreRoot, worlds);
+  const { checked, missing } = await verifyRestoredWorlds(restoreRoot, worlds, backupVault);
   if (!missing.length) { console.log(`World files verified: ${checked} of ${checked} are present and intact.`); return true; }
   console.error(`NOT RECOVERED: ${missing.length} of ${checked} world files are missing or damaged. Keep the service stopped.`);
   for (const key of missing.slice(0, 20)) console.error('  ' + key);
@@ -230,7 +231,7 @@ let backups: DataBackups | undefined;
 if (backupStore && backupKey) {
   const interval = Number(process.env.SEEDHOST_BACKUP_INTERVAL_MS ?? 10 * 60_000);
   backups = new DataBackups({ root: path.resolve(dataRoot), paths: ['premium.sqlite', 'cloud'], store: backupStore, key: backupKey,
-    intervalMs: Number.isFinite(interval) && interval >= 100 ? interval : 10 * 60_000, log: line => console.log('[backup] ' + line) });
+    vault: backupVault, intervalMs: Number.isFinite(interval) && interval >= 100 ? interval : 10 * 60_000, log: line => console.log('[backup] ' + line) });
   backups.start();
 }
 console.log('PREMIUM_SERVICE=' + JSON.stringify({

@@ -6,11 +6,10 @@ import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { LocalDiskObjectStore } from '../dist/src/premium/storage.js';
 import { DataBackups, restoreDataBackup, sealBackupForTest } from '../dist/src/premium/data-backup.js';
-import { fixture } from './cloud-fixture.mjs';
+import { fixture, vault } from './cloud-fixture.mjs';
+import { loadIdentity } from '../dist/src/core/identity-store.js';
 
-// The server's own records (accounts' Premium state, which groups SeedHost Cloud keeps, each group's sealed key,
-// members, ownership ledger) are small but irreplaceable; worlds already live in R2. They are backed up, encrypted,
-// to the same object store so a dead server disk costs nothing (docs/cloud-groups.md).
+// A recovery point needs both the service records and the world files those records describe.
 const KEY = randomBytes(32).toString('hex');
 async function bucket(t) {
   const dir = await mkdtemp(path.join(process.env.TMPDIR, 'backup-r2-'));
@@ -102,17 +101,24 @@ test('unchanged records are not uploaded again, and only the newest backups are 
 
 test('after the server disk is lost, restoring the backup brings every cloud group back and friends can still start', async t => {
   const r2 = await bucket(t);
-  const f = await fixture(t, { objectStore: r2.store, quotaFor: () => 15 * 1024 ** 3 });
+  // Use the real service's persisted device, not a substitute that lives through disk loss in memory.
+  const options = { objectStore: r2.store, quotaFor: () => 15 * 1024 ** 3 };
+  const f = await fixture(t, options);
+  const device = path.join(f.cloudRoot,'device');
+  options.identity = await loadIdentity(device, vault);
+  const original = options.identity.fingerprint;
   const first = await f.openCloud();
   await f.takeOver(first.cloud);
   await first.cloud.flushUploads();
-  const backups = new DataBackups({ root: f.root, paths: ['cloud'], store: r2.store, key: KEY });
+  const backups = new DataBackups({ vault, root: f.root, paths: ['cloud'], store: r2.store, key: KEY });
   assert.ok((await backups.backupNow()).uploaded);
   // The disk dies.
   await first.router.close(); await first.cloud.close();
   f.closers.splice(0);
   await rm(f.cloudRoot, { recursive: true, force: true, maxRetries: 5 });
   await restoreDataBackup({ root: f.root, store: r2.store, key: KEY });
+  options.identity = await loadIdentity(device, vault);
+  assert.equal(options.identity.fingerprint, original);
   const { cloud } = await f.openCloud();
   const [view] = await cloud.groups();
   assert.equal(view.label, 'moss-island');
