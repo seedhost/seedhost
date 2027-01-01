@@ -207,8 +207,11 @@ export class CloudHome {
         else this.log(`Group ${record.label} is not served yet: ${clean(error)}`);
       }
     }
-    await this.purgeDue();
-    this.purgeTimer = setInterval(() => { void this.purgeDue().catch(error => this.log(`Cleanup will retry: ${clean(error)}`)); }, 60 * 60 * 1000);
+    // Released copies are not live routes. A storage outage must not keep the healthy
+    // homes from starting; the index survives so the regular cleanup can finish later.
+    const cleanup = () => this.purgeDue().catch(error => this.log(`Cleanup will retry: ${clean(error)}`));
+    await cleanup();
+    this.purgeTimer = setInterval(() => { void cleanup(); }, 60 * 60 * 1000);
     this.purgeTimer.unref?.();
   }
 
@@ -319,10 +322,21 @@ export class CloudHome {
     } finally { this.incoming.delete(group); this.pending.delete(lock); }
   }
 
+  // A missing storage configuration is not permission to forget files already evicted to the provider.
+  private async requireProvider(record: CloudGroupRecord): Promise<void> {
+    if (this.options.objectStore) return;
+    const exists = await access(path.join(record.root, 'cloud-storage.json')).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+    if (exists) throw new Error('Restore the cloud storage provider before serving or cleaning up this group.');
+  }
+
   /** Finish a received move if needed, then serve the group with its address. Idempotent. */
   private async finishAndServe(record: CloudGroupRecord): Promise<void> {
     if (this.served.has(record.group) || this.closed) return;
     const identity = await readGroupAuthority(record, this.options.vault);
+    await this.requireProvider(record);
     if (await readPendingHome(record.root)) {
       const age = Date.now() - (await stat(path.join(record.root, 'home-pending.json')).then(s => s.mtimeMs).catch(() => Date.now()));
       const result = await finishHomeMove(this.options.identity, record.root, { markerAgeMs: age });
@@ -397,6 +411,7 @@ export class CloudHome {
   private async purge(record: CloudGroupRecord): Promise<void> {
     if (!await this.rootIsHere(record.root)) throw new Error('The group folder moved. Check the storage location before retrying cleanup.');
     await readGroupAuthority(record, this.options.vault);
+    await this.requireProvider(record);
     if (this.options.objectStore) {
       await new GroupStorage({ objectStore: this.options.objectStore, prefix: objectPrefix(record), dir: record.root, quota: () => 0 }).purge();
     }

@@ -15,6 +15,36 @@ import type { CloudObjectStore } from '../premium/storage.js';
 interface Revision { id: string; at: number }
 interface TierState { version: 1; uploaded: Record<string, number>; revisions: Revision[]; pending: string[]; problem: string | null }
 
+/** The group index is used both to admit new worlds and to choose which objects can be deleted.
+ * A malformed entry must never turn into spare quota or an object key. Pre-upgrade homes used
+ * only groups/<fingerprint>/ and did not record their prefix. Never infer a return-home prefix. */
+export function parseGroupStorage(text: string, prefix: string): TierState {
+  const invalid = () => new Error('The cloud storage index could not be verified. Keep the local group folder and restore its records.');
+  let saved: TierState & { prefix?: string };
+  try { saved = JSON.parse(text); } catch { throw invalid(); }
+  if (saved?.version !== 1 || !Array.isArray(saved.pending) || !Array.isArray(saved.revisions) ||
+      !saved.uploaded || typeof saved.uploaded !== 'object' || Array.isArray(saved.uploaded) ||
+      (saved.problem != null && typeof saved.problem !== 'string') ||
+      (saved.prefix !== undefined ? saved.prefix !== prefix : prefix.includes('/homes/'))) throw invalid();
+  const hash = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+  const seen = new Set<string>();
+  for (const r of saved.revisions) {
+    if (!hash(r?.id) || seen.has(r.id) || !Number.isSafeInteger(r.at) || r.at < 0) throw invalid();
+    seen.add(r.id);
+  }
+  for (const id of saved.pending) {
+    if (!hash(id) || seen.has(id)) throw invalid();
+    seen.add(id);
+  }
+  let total = 0;
+  for (const [id, bytes] of Object.entries(saved.uploaded)) {
+    if (!hash(id) || !Number.isSafeInteger(bytes) || bytes < 0) throw invalid();
+    total += bytes;
+    if (!Number.isSafeInteger(total)) throw invalid();
+  }
+  return { version: 1, uploaded: saved.uploaded, revisions: saved.revisions, pending: saved.pending, problem: saved.problem ?? null };
+}
+
 export interface GroupStorageOptions {
   objectStore: CloudObjectStore;
   /** Durable key prefix for this group, e.g. `groups/<fingerprint>/`. */
@@ -54,11 +84,8 @@ export class GroupStorage implements RelayStorageTier {
   async open(storeDir: string): Promise<void> {
     this.storeDir = storeDir;
     await mkdir(this.manifestsDir, { recursive: true });
-    try {
-      const saved = JSON.parse(await readFile(this.stateFile, 'utf8')) as TierState;
-      if (saved?.version !== 1) throw new Error('Unknown cloud storage state');
-      this.state = { version: 1, uploaded: saved.uploaded ?? {}, revisions: saved.revisions ?? [], pending: saved.pending ?? [], problem: saved.problem ?? null };
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const index = await this.readIndex();
+    if (index) this.state = index;
     if (this.state.pending.length) { this.resuming = true; this.kick(); }
   }
 
@@ -175,14 +202,23 @@ export class GroupStorage implements RelayStorageTier {
     }
   }
 
+  private async readIndex(): Promise<TierState | null> {
+    const info = await lstat(this.stateFile).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!info) return null;
+    if (!info.isFile() || info.nlink !== 1) throw new Error('Cloud storage index is not an ordinary file');
+    return parseGroupStorage(await readFile(this.stateFile, 'utf8'), this.options.prefix);
+  }
+
   /** Delete everything this group keeps in durable storage (after the group left SeedHost Cloud). */
   async purge(): Promise<void> {
     await this.close();
-    try {
-      const saved = JSON.parse(await readFile(this.stateFile, 'utf8')) as TierState;
-      for (const r of saved.revisions ?? []) await this.options.objectStore.deleteObject(this.key('snapshots', `${r.id}.json`));
-      for (const hash of Object.keys(saved.uploaded ?? {})) await this.options.objectStore.deleteObject(this.key('objects', hash));
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const saved = await this.readIndex();
+    if (!saved) return;
+    for (const r of saved.revisions) await this.options.objectStore.deleteObject(this.key('snapshots', `${r.id}.json`));
+    for (const hash of Object.keys(saved.uploaded)) await this.options.objectStore.deleteObject(this.key('objects', hash));
   }
 
   async close(): Promise<void> {
@@ -424,7 +460,7 @@ export class GroupStorage implements RelayStorageTier {
 
   private save(kind: 'checkpoint' | 'progress' = 'checkpoint'): Promise<void> {
     const next = this.writing.then(async () => {
-      const text = JSON.stringify(this.state);
+      const text = JSON.stringify({ ...this.state, prefix: this.options.prefix });
       await durableWriteFile(this.stateFile, text);
       // Verify the exact serialized checkpoint within the write queue, before
       // acknowledging the park or allowing a prune. Per-file progress is resumable.
