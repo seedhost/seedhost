@@ -216,12 +216,13 @@ export class PremiumService {
   }
 
   /** Solo backups plus group worlds kept in SeedHost Cloud. */
-  private cloudUsedBytes(username: string): number {
-    return this.store.getCloudSyncUsageBytes(username) + (this.options.cloud?.ownerBytes(username) ?? 0);
-  }
-
-  private cloudHeadroom(username: string, quota: number): number {
-    return Math.max(0, quota - this.cloudUsedBytes(username) - (this.options.cloud?.reservedBytes?.(username) ?? 0));
+  private cloudUsage(username: string, quotaBytes = this.store.getEntitlements(username).cloudSyncQuotaBytes) {
+    const { soloBytes, snapshotCount } = this.store.cloudTotals(username);
+    const groupBytes = this.options.cloud?.ownerBytes(username) ?? 0;
+    const reservedBytes = this.options.cloud?.reservedBytes?.(username) ?? 0;
+    const usedBytes = soloBytes + groupBytes;
+    return { usedBytes, quotaBytes, snapshotCount, soloBytes, groupBytes, reservedBytes,
+      availableBytes: Math.max(0, quotaBytes - usedBytes - reservedBytes), groupsAvailable: Boolean(this.options.cloud) };
   }
 
   get address(): { host: string; port: number; baseUrl: string } | null {
@@ -369,7 +370,6 @@ export class PremiumService {
     const entitlements = this.store.getEntitlements(username);
     const period = currentPeriodYm();
     const usage = this.store.getAiUsage(username, period);
-    const syncUsedBytes = this.store.getCloudSyncUsageBytes(username);
     const quote = quoteModularSelection(user.selection);
     return {
       username: user.username,
@@ -385,11 +385,7 @@ export class PremiumService {
       devMock: Boolean(this.options.devMock && !this.options.stripe?.secretKey),
       entitlements,
       aiUsage: formatAiQuota(period, usage, entitlements.agentBudgetMicroUsd),
-      cloudSync: {
-        usedBytes: syncUsedBytes,
-        quotaBytes: entitlements.cloudSyncQuotaBytes,
-        snapshotCount: this.store.listCloudSnapshots(username).length,
-      },
+      cloudSync: this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
     };
   }
 
@@ -905,8 +901,7 @@ export class PremiumService {
         sendJson(res, 200, {
           entitled: entitlements.active && entitlements.cloudSyncTier !== 'none',
           cloudDevice: cloud.fingerprint,
-          quotaBytes: entitlements.cloudSyncQuotaBytes,
-          usedBytes: this.cloudUsedBytes(username),
+          ...this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
           groups: await cloud.ownerGroups(username),
         });
         return;
@@ -931,12 +926,21 @@ export class PremiumService {
     // ---- Cloud Sync Snapshots (15 GB / 50 GB Encrypted World Storage) ----
     if (method === 'GET' && pathname === '/v1/cloud-sync/snapshots') {
       const serverId = url.searchParams.get('serverId') || undefined;
+      const cursor = url.searchParams.get('before') || undefined, id = url.searchParams.get('id');
+      if (cursor) {
+        const anchor = this.store.getCloudSnapshot(username, cursor);
+        if (!anchor || (serverId && anchor.serverId !== serverId)) throw new HttpError(400, 'Backup list changed. Reopen Cloud backups.');
+      }
+      const selected = id ? this.store.getCloudSnapshot(username, id) : null;
+      const snapshots = id ? (selected && (!serverId || selected.serverId === serverId) ? [selected] : [])
+        : this.store.listCloudSnapshots(username, serverId, cursor, 201);
       const entitlements = this.store.getEntitlements(username);
       sendJson(res, 200, {
         entitled: entitlements.active && entitlements.cloudSyncTier !== 'none',
-        usedBytes: this.cloudUsedBytes(username),
-        quotaBytes: entitlements.cloudSyncQuotaBytes,
-        snapshots: this.store.listCloudSnapshots(username, serverId),
+        ...this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
+        worlds: this.store.cloudWorlds(username),
+        snapshots: snapshots.slice(0, 200),
+        nextCursor: snapshots.length > 200 ? snapshots[199]!.id : null,
       });
       return;
     }
@@ -962,7 +966,7 @@ export class PremiumService {
         return;
       }
       // Bound disk use on the shared host and serialize quota checks for each account.
-      const remaining = this.cloudHeadroom(username, entitlements.cloudSyncQuotaBytes);
+      const remaining = this.cloudUsage(username, entitlements.cloudSyncQuotaBytes).availableBytes;
       const max = Math.min(this.maxSnapshotBytes, remaining);
       const expected = Number(req.headers['content-length']) || max;
       if (max <= 0 || expected > max) throw new HttpError(413, 'Cloud Sync storage quota or snapshot size limit exceeded.');
@@ -1002,7 +1006,7 @@ export class PremiumService {
           if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Check your backups before retrying.');
           const plan = this.store.getEntitlements(username);
           if (!plan.active || plan.cloudSyncTier === 'none') throw new HttpError(402, 'Cloud Sync is no longer active.');
-          if (sizeBytes > this.cloudHeadroom(username, plan.cloudSyncQuotaBytes)) {
+          if (sizeBytes > this.cloudUsage(username, plan.cloudSyncQuotaBytes).availableBytes) {
             throw new HttpError(413, 'Not enough Cloud Sync space. Remove an older backup or increase storage.');
           }
           return plan.cloudSyncQuotaBytes;
@@ -1021,7 +1025,7 @@ export class PremiumService {
           if (!this.store.hasSnapshotCopy(objectKey)) await this.objectStore.deleteObject(objectKey).catch(() => undefined);
           throw error;
         }
-        sendJson(res, 201, { snapshot: record, usedBytes: this.cloudUsedBytes(username), quotaBytes });
+        sendJson(res, 201, { snapshot: record, ...this.cloudUsage(username, quotaBytes) });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOSPC') {
           throw new HttpError(507, 'Cloud storage is out of space. Keep your local backup and try again later.');
@@ -1069,7 +1073,7 @@ export class PremiumService {
         if (!this.store.finishCloudDeletion(deleted) || this.requireAuth(req) !== username) {
           throw new HttpError(409, 'The account or backup changed. Check Cloud backups before continuing.');
         }
-        sendJson(res, 200, { deleted: true, usedBytes: this.cloudUsedBytes(username) });
+        sendJson(res, 200, { deleted: true, ...this.cloudUsage(username) });
       } finally { this.deletions.delete(deleted.id); }
       return;
     }

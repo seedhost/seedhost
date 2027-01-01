@@ -30,6 +30,25 @@ export interface AiBudgetQuotaView {
   budgetPercentUsed: number;
 }
 
+export interface CloudUsageView {
+  usedBytes: number;
+  quotaBytes: number;
+  // Older services report only total usage and quota.
+  soloBytes?: number;
+  groupBytes?: number;
+  reservedBytes?: number;
+  availableBytes?: number;
+  groupsAvailable?: boolean;
+}
+
+export interface CloudInventory extends CloudUsageView {
+  entitled: boolean;
+  snapshotCount?: number;
+  nextCursor?: string | null;
+  worlds?: Array<{ serverId: string; serverName: string; game: 'minecraft' | 'rust'; sizeBytes: number; snapshotCount: number }>;
+  snapshots: CloudSnapshotView[];
+}
+
 export interface PremiumSubscriptionView {
   username: string;
   status: 'none' | 'active' | 'trialing' | 'past_due' | 'canceled';
@@ -46,11 +65,7 @@ export interface PremiumSubscriptionView {
   devMock: boolean;
   entitlements: PremiumEntitlements;
   aiUsage: AiBudgetQuotaView;
-  cloudSync: {
-    usedBytes: number;
-    quotaBytes: number;
-    snapshotCount: number;
-  };
+  cloudSync: CloudUsageView & { snapshotCount: number };
 }
 
 export interface CloudSnapshotView {
@@ -591,14 +606,12 @@ export class PremiumClient {
 
   // ---- Cloud Sync ----
 
-  async listCloudSnapshots(serverId?: string): Promise<{
-    entitled: boolean;
-    usedBytes: number;
-    quotaBytes: number;
-    snapshots: CloudSnapshotView[];
-  }> {
-    const qs = serverId ? `?serverId=${encodeURIComponent(serverId)}` : '';
-    const list = await this.requestJson<{ entitled: boolean; usedBytes: number; quotaBytes: number; snapshots: CloudSnapshotView[] }>('GET', `/v1/cloud-sync/snapshots${qs}`);
+  async listCloudSnapshots(serverId?: string, cursor?: string, id?: string): Promise<CloudInventory> {
+    const search = new URLSearchParams();
+    if (serverId) search.set('serverId', serverId);
+    if (cursor) search.set('before', cursor);
+    if (id) search.set('id', id);
+    const list = await this.requestJson<CloudInventory>('GET', `/v1/cloud-sync/snapshots${search.size ? '?' + search : ''}`);
     if (!Array.isArray(list?.snapshots) || list.snapshots.some(row => !row || (row.username !== undefined && row.username !== this.sessionCache?.username))) {
       throw new Error('Cloud Sync could not confirm the backup list. Try again.');
     }

@@ -528,16 +528,32 @@ export class PremiumStore {
 
   // ---- Cloud Sync Snapshots ----
 
-  getCloudSyncUsageBytes(username: string): number {
-    const row = this.db.prepare('SELECT COALESCE(SUM(size_bytes), 0) AS total FROM cloud_snapshots WHERE username = ?').get(username.toLowerCase()) as { total: number };
-    return Number(row?.total ?? 0);
+  cloudTotals(username: string): { soloBytes: number; snapshotCount: number } {
+    const row = this.db.prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS total, COUNT(*) AS count
+      FROM cloud_snapshots WHERE username = ?`).get(username.toLowerCase())!;
+    return { soloBytes: Number(row.total), snapshotCount: Number(row.count) };
   }
 
-  listCloudSnapshots(username: string, serverId?: string): CloudSnapshotRecord[] {
-    const clean = username.toLowerCase();
-    const rows = (serverId
-      ? this.db.prepare('SELECT * FROM cloud_snapshots WHERE username = ? AND server_id = ? ORDER BY created_at DESC LIMIT 200').all(clean, serverId)
-      : this.db.prepare('SELECT * FROM cloud_snapshots WHERE username = ? ORDER BY created_at DESC LIMIT 200').all(clean)) as Array<Record<string, unknown>>;
+  getCloudSyncUsageBytes(username: string): number { return this.cloudTotals(username).soloBytes; }
+
+  cloudWorlds(username: string) {
+    // Names can change. Group by identity and show the name from the newest row, even when
+    // several backups have the same timestamp. The 200-row history window does not limit totals.
+    return this.db.prepare(`WITH worlds AS (
+      SELECT server_id, game, COUNT(*) AS snapshotCount, SUM(size_bytes) AS sizeBytes, MAX(rowid) AS latest
+      FROM cloud_snapshots WHERE username = ? GROUP BY server_id, game
+    ) SELECT s.server_id AS serverId, s.server_name AS serverName, s.game, w.snapshotCount, w.sizeBytes
+      FROM worlds w JOIN cloud_snapshots s ON s.rowid = w.latest ORDER BY s.created_at DESC, s.rowid DESC`)
+      .all(username.toLowerCase());
+  }
+
+  listCloudSnapshots(username: string, serverId?: string, cursor?: string, limit = 200): CloudSnapshotRecord[] {
+    const user = username.toLowerCase();
+    const rows = this.db.prepare(`SELECT * FROM cloud_snapshots
+      WHERE username = ? AND (? IS NULL OR server_id = ?)
+        AND (? IS NULL OR (created_at, rowid) < (SELECT created_at, rowid FROM cloud_snapshots WHERE username = ? AND id = ?))
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(user, serverId ?? null, serverId ?? null, cursor ?? null, user, cursor ?? null, limit);
     return rows.map((row) => ({
       id: String(row.id),
       username: String(row.username),

@@ -5,6 +5,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PremiumService } from '../dist/src/premium/server.js';
+import { PremiumClient } from '../dist/src/core/premium-client.js';
+import { validateCall } from '../dist/src/core/ipc-policy.js';
 
 const gib = 1024 ** 3;
 const plan = { agent: 'none', cloudSync: 'sync_15gb' };
@@ -13,7 +15,7 @@ const account = 'c'.repeat(32);
 async function fixture(t) {
   const root = await mkdtemp(join(process.env.TMPDIR || tmpdir(), 'cloud-commit-'));
   const cloud = { bytes: 0, useQuota(check) { this.quota = check; }, ownerBytes() { return this.bytes; } };
-  const service = new PremiumService({ root, cloud, maxSnapshotBytes: 1024 * 1024 });
+  const service = new PremiumService({ root, cloud, maxSnapshotBytes: 1024 * 1024, verifyAccountCredentials: async name => name === 'river' });
   const { baseUrl } = await service.start();
   t.after(async () => { await service.close(); await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   const { store, objectStore } = service;
@@ -170,4 +172,77 @@ test('Small uploads cannot spend a larger in-flight upload’s staging headroom'
   } finally { resume.resolve(); t.mock.restoreAll(); syncBuiltinESMExports(); }
   assert.equal((await large).status, 201);
   assert.equal(small.status, 503);
+});
+
+test('Subscription, inventory and delete receipts agree on solo, group and reserved capacity', async t => {
+  const f = await fixture(t);
+  f.cloud.bytes = 2 * gib;
+  f.cloud.reservedBytes = () => 1024;
+  const saved = await (await f.upload()).json();
+  for (const data of [await f.subscription(), await f.list(), saved]) {
+    assert.equal(data.usedBytes, f.cloud.bytes + bytes.length);
+    assert.equal(data.soloBytes, bytes.length);
+    assert.equal(data.groupBytes, f.cloud.bytes);
+    assert.equal(data.reservedBytes, 1024);
+    assert.equal(data.availableBytes, 13 * gib - bytes.length - 1024);
+    assert.equal(data.snapshotCount, 1);
+  }
+  const removed = await (await f.api('DELETE', '/' + saved.snapshot.id)).json();
+  assert.equal(removed.usedBytes, f.cloud.bytes);
+  assert.equal(removed.availableBytes, 13 * gib - 1024);
+  assert.equal(removed.snapshotCount, 0);
+});
+
+test('A busy account sees all of its usage even past the 200 most recent backups', async t => {
+  const f = await fixture(t);
+  for (let i = 0; i < 205; i++) {
+    f.store.insertCloudSnapshot({ username: 'river', serverId: String(i % 2).repeat(32), serverName: 'World ' + i,
+      snapshotId: i.toString(16).padStart(64, '0'), objectKey: 'backup-' + i, sizeBytes: 10,
+      sha256: '1'.repeat(64), encrypted: true, note: null, game: i % 2 ? 'rust' : 'minecraft' });
+  }
+  const summary = await f.subscription();
+  assert.equal(summary.snapshotCount, 205);
+  assert.equal(summary.usedBytes, 2050);
+  const inventory = await f.list();
+  assert.equal(inventory.snapshots.length, 200);
+  assert.equal(inventory.snapshotCount, 205);
+  assert.deepEqual(inventory.worlds.map(row => [row.game, row.snapshotCount, row.sizeBytes, row.serverName]).sort(), [
+    ['minecraft', 103, 1030, 'World 204'], ['rust', 102, 1020, 'World 203'],
+  ]);
+});
+
+test('Older backups stay reachable across equal timestamps, new uploads and per-world filters', async t => {
+  const f = await fixture(t);
+  const client = new PremiumClient(join(f.root, 'desktop'), { baseUrl: f.baseUrl });
+  await client.signIn('river', 'fixture-only');
+  const serverId = '7'.repeat(32);
+  const insert = (i, username = 'river') => f.store.insertCloudSnapshot({ username, serverId, serverName: `Ridge ${i}`,
+    snapshotId: i.toString(16).padStart(64, '0'), objectKey: 'old-' + i, sizeBytes: 10,
+    sha256: '1'.repeat(64), encrypted: true, note: null, game: 'minecraft' });
+  const now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now);
+  const ids = Array.from({ length: 205 }, (_, i) => insert(i).id);
+  const foreign = insert(205, 'forest');
+  clock.mock.restore();
+  const first = await client.listCloudSnapshots(serverId);
+  assert.deepEqual(first.snapshots.map(row => row.id), ids.slice(5).reverse());
+  assert.equal(first.nextCursor, ids[5]);
+  insert(206);
+  const older = await client.listCloudSnapshots(serverId, first.nextCursor);
+  assert.deepEqual(older.snapshots.map(row => row.id), ids.slice(0, 5).reverse());
+  assert.equal(older.nextCursor, null);
+  assert.equal(older.snapshotCount, 206);
+  assert.equal((await client.listCloudSnapshots(undefined, undefined, ids[0])).snapshots[0].id, ids[0]);
+  assert.deepEqual((await client.listCloudSnapshots(undefined, undefined, foreign.id)).snapshots, []);
+  await assert.rejects(client.listCloudSnapshots(serverId, foreign.id), /list|older|cursor/i);
+  await assert.rejects(client.listCloudSnapshots('3'.repeat(32), first.nextCursor), /list|older|cursor/i);
+});
+
+test('Only an opaque backup id can cross the IPC history boundary', () => {
+  const validate = p => validateCall('cloudSyncList', p, 'file:///index.html', 'file:///index.html',
+    { senderId: 1, expectedSenderId: 1, isMainFrame: true });
+  const cursor = '3'.repeat(32);
+  assert.equal(validate({ cursor }).cursor, cursor);
+  for (const bad of ['', 7, '../other', '4'.repeat(33)]) assert.throws(() => validate({ cursor: bad }));
+  assert.throws(() => validate({ cursor, username: 'different' }));
 });

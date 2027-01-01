@@ -2064,7 +2064,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const generation=premiumClient.accountGeneration;
           const [session,account]=await Promise.all([premiumClient.getSessionInfo(),accounts.status().catch(()=>null)]);
           if(generation!==premiumClient.accountGeneration||!session.signedIn||!account?.signedIn||account.username!==session.username)throw new Error('Check your account and retry Premium.');
-          return premiumClient.listCloudSnapshots(p.serverId as string|undefined);
+          return premiumClient.listCloudSnapshots(p.serverId as string|undefined,p.cursor as string|undefined);
         }
         case 'cloudSyncUpload':{
           // Bind the initiating account before the first world read, including sign-out and back in.
@@ -2111,7 +2111,12 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
               passphrase:p.passphrase as string|undefined,
             });
             await checkAccount();
-            const saved = (await premiumClient.listCloudSnapshots()).snapshots.find(snap => snap.id === p.cloudSnapshotId);
+            const inventory = await premiumClient.listCloudSnapshots();
+            let saved = inventory.snapshots.find(snap => snap.id === p.cloudSnapshotId);
+            if (!saved && inventory.nextCursor) {
+              await checkAccount();
+              saved = (await premiumClient.listCloudSnapshots(undefined, undefined, p.cloudSnapshotId as string)).snapshots.find(snap => snap.id === p.cloudSnapshotId);
+            }
             await checkAccount();
             // The slow list above is the last network wait. Files unpacked and verified before it must still be exactly those.
             await dl.verifyUnchanged();
