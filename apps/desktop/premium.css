@@ -496,18 +496,13 @@ dialog.sheet.cloud-backups-dialog {
 }
 
 .agent-quota-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 150px;
+  display: grid;
+  gap: var(--s-2);
+  width: fit-content;
+  max-width: 100%;
 }
 
-.agent-quota-bar {
-  width: 150px;
-  height: 5px;
-  border-radius: var(--r-full, 999px);
-  overflow: hidden;
-}
+.agent-quota-bar { width: 100%; height: 5px; margin: 0; }
 
 .agent-toolbar-right {
   display: flex;
@@ -559,11 +554,48 @@ dialog.sheet.cloud-backups-dialog {
   color: var(--c-text);
 }
 
-.agent-bubble.is-thinking {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-4, 8px);
-  color: var(--c-text-2);
+/* Each step is emitted by the active turn. The transcript and saved fixes stay independently scrollable. */
+.agent-welcome {
+  margin: auto;
+  max-width: 40rem;
+  padding: var(--s-5);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.agent-welcome h3 { font: var(--t-title); margin: 0 0 var(--s-3); }
+.agent-welcome p { margin: var(--s-2) 0; color: var(--c-text-2); }
+.agent-activity {
+  align-self: flex-start;
+  display: grid;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-5);
+  border-inline-start: 2px solid var(--c-info);
+  font: var(--t-body);
+}
+.agent-step { display: flex; align-items: center; gap: var(--s-4); }
+.agent-step > span:first-child {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: var(--s-7);
+  width: var(--s-7);
+  border-radius: var(--r-full);
+  font: var(--t-small);
+  font-weight: 700;
+  background: var(--c-info-soft);
+  color: var(--c-info);
+}
+.agent-step.is-checked { color: var(--c-text-2); }
+.agent-step.is-checked > span:first-child { color: var(--c-running); background: var(--c-running-soft); }
+.agent-step.is-error > span:first-child { color: var(--c-danger-text); background: var(--c-danger-soft); }
+#agent-feedback {
+  flex: none;
+  overflow: auto;
+  max-height: 6rem;
+  overflow-wrap: anywhere;
+  padding: var(--s-4) var(--s-6);
+  color: var(--c-danger-text);
+  background: var(--c-danger-soft);
 }
 
 .agent-rich {
@@ -654,27 +686,48 @@ dialog.sheet.cloud-backups-dialog {
   flex-wrap: wrap;
 }
 
+.agent-proposal p { margin: 0; }
+.agent-proposal .agent-impact { color: var(--c-text-2); font: var(--t-small); }
+.agent-decision {
+  color: var(--c-info);
+  background: var(--c-info-soft);
+  border-radius: var(--r-sm);
+  padding: var(--s-1) var(--s-4);
+  font: var(--t-small);
+  font-weight: 600;
+}
+.risk-destructive .agent-decision { background: var(--c-danger-soft); color: var(--c-danger-text); }
+.risk-destructive .agent-impact { color: var(--c-danger-text); }
+.is-applied .agent-decision { background: var(--c-running-soft); color: var(--c-running); }
+.agent-changes {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  background: var(--c-inset);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  text-align: left;
+}
+.agent-changes :is(th, td) { padding: var(--s-2) var(--s-4); vertical-align: top; }
+.agent-changes th { font: var(--t-small); font-weight: 600; }
+.agent-changes td { border-top: 1px solid var(--c-border); }
+.agent-changes code { font: var(--t-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-changes :is(th, td):first-child { color: var(--c-text-2); }
+.agent-changes :is(th, td):last-child { background: var(--c-running-soft); color: var(--c-running); }
 .agent-diff {
   margin: 0;
-  padding: var(--s-4, 8px) var(--s-5, 12px);
-  border-radius: var(--r-sm, 8px);
-  background: var(--c-console);
-  color: var(--c-console-text);
+  padding: var(--s-4) var(--s-5);
+  border-radius: var(--r-sm);
+  background: var(--c-inset);
+  color: var(--c-text);
   font: var(--t-mono);
-  overflow-x: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
 }
-
-.agent-diff-line {
-  display: block;
-  white-space: pre;
-}
-
-.agent-diff-line.is-add { color: #67e8ac; }
-.agent-diff-line.is-del { color: #ff8f95; }
-.agent-diff-line.is-cmd { color: #7db4ff; }
+.agent-diff-line { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-diff-line.is-add { color: var(--c-running); }
+.agent-diff-line.is-del { color: var(--c-danger-text); }
+.agent-diff-line.is-cmd { color: var(--c-info); }
 
 .agent-proposal-actions {
   display: flex;
@@ -728,6 +781,36 @@ dialog.sheet.cloud-backups-dialog {
   display: none;
 }
 
+#agent-quota-text { color: var(--c-text); font-weight: 600; }
+#agent-quota-detail { color: var(--c-text-2); font-variant-numeric: tabular-nums; }
+#agent-context-text { overflow-wrap: anywhere; }
+.agent-composer textarea { min-width: 0; }
+.agent-messages > * { flex: none; }
+.agent-bubble:has(.agent-proposal) { width: min(100%, 45rem); }
+.agent-chat-body .agent-rich pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-chat-body .agent-rich code { overflow-wrap: anywhere; }
+.agent-chat-body button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.agent-proposal-actions [data-action=undo] { color: var(--accent-text); border-color: var(--accent-text); }
+@media (max-height: 720px) {
+  .engineer-page { padding-block: var(--s-4); }
+  .agent-drawer-head { padding-block: var(--s-3); }
+  .agent-context-bar, .agent-toolbar, .agent-starters, .agent-composer { padding-block: var(--s-2); }
+  .agent-messages { padding: var(--s-4) var(--s-5); gap: var(--s-3); }
+  .agent-bubble { padding: var(--s-3) var(--s-5); }
+  .agent-proposal { gap: var(--s-3); padding: var(--s-4); }
+  .agent-trace-list { margin-bottom: var(--s-2); }
+}
+/* At high zoom, scroll the panel instead of collapsing the list to zero. */
+@media (max-height: 545px), (max-width: 760px) {
+  .engineer-page:not([hidden]) { overflow-y: auto; }
+  .engineer-page > .agent-drawer-inner { flex: none; height: auto; min-height: 100%; overflow: visible; }
+  .agent-messages { min-height: 12rem; max-height: 60vh; }
+  .agent-drawer-head h2, .agent-bulk-bar { flex-wrap: wrap; }
+  .agent-quota-wrap, .agent-starter-btn, .agent-proposal-actions button { min-width: 0; max-width: 100%; white-space: normal; }
+  .agent-starters { gap: var(--s-2); }
+  .agent-welcome { padding: var(--s-4); }
+}
+
 @media (max-width: 680px) {
   .modular-tier-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -738,6 +821,9 @@ dialog.sheet.cloud-backups-dialog {
 .cloud-group-card { margin-bottom: var(--s-6); }
 .cloud-group-address-row { display: flex; align-items: center; gap: var(--s-4); margin-top: var(--s-4); }
 .cloud-group-address { font-family: var(--font-mono, ui-monospace, monospace); user-select: all; overflow-wrap: anywhere; }
+
+/* These panels have fixed actions on the last row. Never fade the composer or the receipt into the landscape. */
+#premium-panel, #engineer-panel { mask-image: none; }
 
 /* Only lock vertical scrolling after measuring. Zoom and longer notices can still reflow. */
 #premium-panel.is-fitted { overflow-y: hidden; }

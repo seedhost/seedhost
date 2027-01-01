@@ -61,6 +61,7 @@
   <script src="nav.js" defer></script>
   <script src="report-issue.js" defer></script>
   <script src="rust.js" defer></script>
+  <script src="engineer-review.js" defer></script>
   <script src="premium.js" defer></script>
   <script src="stage.js" defer></script>
   <script src="mod-drop.js" defer></script>
@@ -1762,13 +1763,13 @@
 
       <div id="agent-paywall-card" class="agent-messages" hidden>
         <div class="card rust-card">
-          <h3>Unlock your Agentic Server Engineer</h3>
-          <p class="field-help">Powered by <strong>DeepSeek V4.1 Flash</strong>. Reads your logs and crash reports, recommends &amp; installs compatible Modrinth mods, tunes RAM &amp; lag settings, manages players, and fixes Rust/Oxide configs — always with a backup first.</p>
+          <h3>Get help with your server</h3>
+          <p class="field-help">Check crashes, lag and mods with <strong>DeepSeek V4.1 Flash</strong>. Review suggested edits before applying them.</p>
           <ul class="field-help agent-paywall-list">
-            <li><strong>Standard — $2.50/mo</strong> · Everyday troubleshooting, lag fixes &amp; config edits</li>
-            <li><strong>Pro — $5.00/mo</strong> · 2× monthly AI allowance for big modpacks &amp; Rust servers</li>
+            <li><strong>Standard · $2.50/mo</strong> · $1.50 monthly AI allowance</li>
+            <li><strong>Pro · $5.00/mo</strong> · $3.00 monthly AI allowance</li>
           </ul>
-          <button id="agent-paywall-upgrade-btn" type="button" class="button button-primary">Add Agentic Server Engineer in Premium</button>
+          <button id="agent-paywall-upgrade-btn" type="button" class="button button-primary">See Agentic Server Engineer plans</button>
         </div>
       </div>
 
@@ -1776,7 +1777,10 @@
         <div class="agent-toolbar">
           <div class="agent-quota-wrap">
             <span id="agent-quota-text" class="field-help">DeepSeek V4.1 Flash</span>
-            <progress id="agent-quota-bar" class="agent-quota-bar" max="100" value="0" hidden></progress>
+            <div id="agent-quota-bar" class="premium-track agent-quota-bar" role="meter" aria-label="Monthly AI allowance used" aria-valuemin="0" aria-valuemax="100" hidden>
+              <span id="agent-quota-fill"></span><span id="agent-quota-held"></span>
+            </div>
+            <span id="agent-quota-detail"></span>
           </div>
           <div class="agent-toolbar-right">
             <label class="inline-check" data-hint="Safe config, RAM & backup tweaks apply automatically. Mod removal & Rust wipes always ask first."><input id="agent-auto-approve-toggle" type="checkbox"> Auto-apply safe fixes</label>
@@ -1787,15 +1791,11 @@
           <span id="agent-bulk-label" class="field-help"></span>
           <button id="agent-approve-all-safe-btn" type="button" class="button button-small button-primary">Approve all safe fixes</button>
         </div>
-        <div id="agent-messages" class="agent-messages" aria-live="polite"></div>
-        <div id="agent-starters" class="agent-starters" aria-label="Quick prompts">
-          <button type="button" class="button button-small agent-starter-btn" data-prompt="Check my server status, crash reports, and latest logs. Is anything broken or misconfigured?">Diagnose issues</button>
-          <button type="button" class="button button-small agent-starter-btn" data-prompt="My server feels laggy. Inspect my settings, RAM, and logs, then propose safe optimizations.">Fix lag &amp; RAM</button>
-          <button type="button" class="button button-small agent-starter-btn" data-prompt="Check my installed mods or plugins for conflicts and available updates.">Check mods &amp; updates</button>
-          <button type="button" class="button button-small agent-starter-btn" data-prompt="Save a verified local backup snapshot of my server right now.">Save backup</button>
-        </div>
+        <div id="agent-messages" class="agent-messages" role="log" aria-label="Conversation"></div>
+        <div id="agent-feedback" class="field-help" role="alert" hidden></div>
+        <div id="agent-starters" class="agent-starters" aria-label="Quick prompts"></div>
         <form id="agent-composer-form" class="agent-composer">
-          <textarea id="agent-prompt-input" rows="2" maxlength="4000" placeholder="Ask anything — fix crashes, tune lag, install Modrinth mods, whitelist a friend, or tweak Rust…" autocomplete="off"></textarea>
+          <textarea id="agent-prompt-input" rows="2" maxlength="4000" aria-label="Ask your Server Engineer" placeholder="Ask about your server…" autocomplete="off"></textarea>
           <button id="agent-send-btn" type="submit" class="button button-primary">Send</button>
         </form>
       </div>

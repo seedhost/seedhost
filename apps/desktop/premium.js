@@ -38,7 +38,7 @@
   let deletingSnapshot = null; // The cloud backup whose Delete was pressed once.
   const emptyAgentState = () => ({ autoApproveSafeFixes: false, quota: null, messages: [], pendingProposals: [] });
   let agentState = emptyAgentState();
-  let agentPendingPrompt = null; // Optimistic user bubble while waiting for DeepSeek
+  let agentActivity = null, agentScopeEpoch = 0;
   let billingWait = null;
   let busy = false, premiumGeneration = 0, agentRead = 0;
 
@@ -211,10 +211,8 @@
     for (const id of ['premium-signed-in-user', 'premium-signed-in-detail']) if ($(id)) $(id).textContent = '';
     if ($('cloud-sync-auto-toggle')) $('cloud-sync-auto-toggle').checked = false;
     forgetCloudAccount();
-    agentState = emptyAgentState();
-    agentPendingPrompt = null;
+    clearAgentView();
     engineerOwned = false;
-    if ($('agent-prompt-input')) $('agent-prompt-input').value = '';
     renderAgentDrawer();
   }
   function openCloudBackups() {
@@ -387,6 +385,7 @@
     acceptSubscriptionSelection(next.subscription);
     renderPremium();
     if (wasChecking) renderAgentDrawer();
+    else { renderAgentQuota(); renderAgentStarters(); }
     renderCloudSync(cloudUsage);
     if (premiumData.signedIn && cloudBackupsOpen()) await refreshCloudSync();
   }
@@ -1300,13 +1299,20 @@
       );
     }
 
+    const key = `${isRust}:${crashed}`;
+    const disabled = cannotAsk();
+    if (bar.dataset.prompts === key) {
+      for (const button of bar.children) button.disabled = disabled;
+      return;
+    }
+    bar.dataset.prompts = key;
     bar.replaceChildren();
     for (const item of prompts.slice(0, 4)) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `button button-small agent-starter-btn${item.urgent ? ' is-urgent' : ''}`;
       b.textContent = item.label;
-      b.disabled = busy;
+      b.disabled = disabled;
       b.addEventListener('click', () => {
         void submitAgentPrompt(item.prompt);
       });
@@ -1314,15 +1320,109 @@
     }
   }
 
+  function clearAgentView() {
+    ++agentScopeEpoch;
+    ++agentRead;
+    agentState = emptyAgentState();
+    agentActivity = null;
+    if ($('agent-prompt-input')) $('agent-prompt-input').value = '';
+    showAgentFeedback('');
+  }
+
+  function showAgentFeedback(text) {
+    const feedback = $('agent-feedback');
+    if (feedback) {
+      feedback.hidden = !text;
+      feedback.textContent = text;
+    }
+  }
+
+  // Prefer the current subscription, not last month's quota saved on a conversation.
+  function agentUsage() {
+    const usage = premiumData?.subscription?.aiUsage ?? agentState.quota;
+    if (!usage?.budgetMicroUsd) return null;
+    const spent = usage.spendMicroUsd ?? 0, held = usage.reservedMicroUsd ?? 0;
+    const available = Math.max(0, usage.availableMicroUsd ?? usage.budgetMicroUsd - spent - held);
+    return { usage, spent, held, available };
+  }
+
+  function cannotAsk() {
+    return busy || checkingCloudAccount || !premiumData?.signedIn || !agentEntitled() || agentUsage()?.available === 0;
+  }
+
+  // The plan summary rounds to cents. Here the parts must add up exactly, even on small turns.
+  const usagePrice = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+  const preciseUsd = micro => usagePrice.format(micro / 1_000_000);
+  function renderAgentQuota() {
+    const quota = agentUsage(), meter = $('agent-quota-bar');
+    if (meter) meter.hidden = !quota;
+    if (quota) {
+      const { usage, spent, held, available } = quota;
+      const pct = Math.min(100, 100 * spent / usage.budgetMicroUsd);
+      const [year, month] = (usage.periodYm ?? '').split('-').map(Number);
+      const reset = year && month ? new Date(Date.UTC(year, month, 1)).toLocaleDateString(undefined,
+        { timeZone: 'UTC', month: 'short', day: 'numeric' }) : '';
+      const amount = `${preciseUsd(spent)} of ${preciseUsd(usage.budgetMicroUsd)}${held ? ` · ${preciseUsd(held)} pending` : ''} · ${preciseUsd(available)} left`;
+      put('agent-quota-text', `Monthly allowance: ${pct.toFixed(1)}% used (${usage.messagesUsed} ${usage.messagesUsed === 1 ? 'turn' : 'turns'})`);
+      put('agent-quota-detail', amount + (reset ? ` · Resets ${reset} UTC` : ''));
+      meter?.setAttribute('aria-valuenow', String(pct));
+      meter?.setAttribute('aria-valuetext', amount);
+      fillTrack('agent-quota', spent, held, usage.budgetMicroUsd);
+    } else {
+      put('agent-quota-text', premiumData?.signedIn ? 'Monthly allowance unavailable' : 'Reconnect to ask a question');
+      put('agent-quota-detail', '');
+    }
+    const send = $('agent-send-btn');
+    if (send) {
+      send.disabled = cannotAsk();
+      send.dataset.hint = quota?.available === 0 ? 'No allowance left. Check pending usage or wait for the monthly reset.' : '';
+    }
+  }
+
+  function safePendingHere() {
+    return (agentState.pendingProposals || []).filter(p => p.status === 'pending' && p.risk === 'safe'
+      && !p.archived && (!p.serverId || p.serverId === appState?.server?.id));
+  }
+
+  function paintActivity(box) {
+    if (!box || !agentActivity) return;
+    const rows = [];
+    for (const [step, { phase, summary }] of agentActivity.steps) {
+      const done = phase === 'checked' || phase === 'applied';
+      const row = part('div', `agent-step${done ? ' is-checked' : phase === 'unavailable' ? ' is-error' : ''}`);
+      row.dataset.step = String(step);
+      row.append(part('span', '', done ? '✓' : phase === 'unavailable' ? '!' : step), part('span', '', summary));
+      rows.push(row);
+    }
+    box.replaceChildren(...rows, ...(agentActivity.status ? [part('strong', '', agentActivity.status)] : []));
+  }
+
+  function agentProgress(event) {
+    if (!agentActivity?.id || event.requestId !== agentActivity.id || checkingCloudAccount) return;
+    if (event.phase === 'thinking') agentActivity.status = event.summary;
+    else {
+      agentActivity.status = '';
+      agentActivity.steps.set(event.step, event);
+      if (agentActivity.steps.size > 8) agentActivity.steps.delete(agentActivity.steps.keys().next().value);
+    }
+    const list = $('agent-messages');
+    const pinned = list && list.scrollTop + list.clientHeight >= list.scrollHeight - 32;
+    paintActivity($('agent-activity'));
+    if (pinned) list.scrollTop = list.scrollHeight;
+  }
+
   async function refreshAgentState() {
-    if (!premiumData?.signedIn || checkingCloudAccount) return;
+    if (!premiumData?.signedIn || checkingCloudAccount || agentActivity) return;
     const epoch = cloudAccountEpoch, read = ++agentRead;
+    const current = () => epoch === cloudAccountEpoch && read === agentRead && !agentActivity;
     try {
       const next = await api().call('agentHelperState');
-      if (epoch !== cloudAccountEpoch || read !== agentRead || !next) return;
+      if (!current() || !next || (next.serverId !== undefined && next.serverId !== (appState?.server?.id ?? null))) return;
       agentState = next;
       renderAgentDrawer();
-    } catch { /* ignore */ }
+    } catch (err) {
+      if (current()) showAgentFeedback(errorText(err));
+    }
   }
 
   function renderAgentDrawer() {
@@ -1343,50 +1443,29 @@
     }
     if ($('agent-reset-btn')) $('agent-reset-btn').disabled = blocked;
 
-    const quota = agentState.quota || premiumData?.subscription?.aiUsage;
-    const quotaEl = $('agent-quota-text');
-    const quotaBar = $('agent-quota-bar');
-    if (quotaEl && quota && quota.budgetMicroUsd > 0) {
-      const pctNum = Number.isFinite(quota.budgetPercentUsed) ? quota.budgetPercentUsed : 0;
-      quotaEl.textContent = `Monthly allowance: ${pctNum.toFixed(1)}% used (${quota.messagesUsed} turns)`;
-      if (quotaBar) { quotaBar.hidden = false; quotaBar.value = Math.min(100, pctNum); }
-    } else if (quotaEl) {
-      quotaEl.textContent = entitled ? 'DeepSeek V4.1 Flash active' : 'Requires Agentic Server Engineer add-on';
-      if (quotaBar) quotaBar.hidden = true;
-    }
-
-    const sendBtn = $('agent-send-btn');
+    renderAgentQuota();
     const promptInput = $('agent-prompt-input');
-    if (sendBtn) sendBtn.disabled = blocked;
     if (promptInput) promptInput.disabled = blocked;
 
-    // Bulk approve safe fixes bar when 2+ safe pending proposals exist
-    const safePending = (agentState.pendingProposals || []).filter((p) => p.status === 'pending' && p.risk === 'safe');
-    const bulkBar = $('agent-bulk-approve-bar');
-    const bulkLbl = $('agent-bulk-label');
-    const bulkBtn = $('agent-approve-all-safe-btn');
-    if (bulkBar) bulkBar.hidden = safePending.length < 2;
-    if (bulkLbl && safePending.length >= 2) bulkLbl.textContent = `${safePending.length} safe backed-up fixes ready to apply`;
-    if (bulkBtn) bulkBtn.disabled = blocked;
+    const pending = safePendingHere();
+    const bulk = $('agent-bulk-approve-bar');
+    if (bulk) bulk.hidden = pending.length < 2;
+    const restart = appState?.server?.state === 'running' && pending.some(p => p.requiresStoppedServer);
+    put('agent-bulk-label', `${pending.length} safe fixes${restart ? ' · Players will disconnect for restarts.' : ' ready to apply'}`);
+    if ($('agent-approve-all-safe-btn')) $('agent-approve-all-safe-btn').disabled = blocked;
 
     const list = $('agent-messages');
     if (!list) return;
+    const previousScroll = list.scrollTop, pinned = previousScroll + list.clientHeight >= list.scrollHeight - 32;
     list.replaceChildren();
 
-    const srvRunning = appState?.server?.state === 'running';
     const msgs = agentState.messages || [];
-    if (!msgs.length && !agentPendingPrompt) {
-      const welcome = document.createElement('div');
-      welcome.className = 'agent-bubble is-assistant';
-      welcome.append(renderRichMarkdown(
-        'Hi! I’m your **SeedHost Agentic Server Engineer** powered by **DeepSeek V4.1 Flash**.\n\n'
-        + 'Ask me in plain English to:\n'
-        + '- **Fix crashes or errors** by reading your logs & crash reports\n'
-        + '- **Stop lag & tune RAM** with safe backed-up config changes\n'
-        + '- **Find & install Modrinth mods**, check updates, or whitelist/OP friends\n'
-        + '- **Tune Rust & Oxide servers**, configs, and wipe schedules\n\n'
-        + 'Pick a quick button below or type what you need!',
-      ));
+    if (!msgs.length && !agentActivity) {
+      const welcome = part('div', 'agent-welcome');
+      const name = appState?.server?.name;
+      welcome.append(part('h3', '', name ? `What’s happening on ${name}?` : 'How can I help with your server?'),
+        part('p', '', 'Ask about a crash, lag or a setting. Pick a quick prompt to start.'),
+        part('p', 'field-help', 'Questions and relevant diagnostics go to DeepSeek. Never share passwords or keys.'));
       list.append(welcome);
       return;
     }
@@ -1415,115 +1494,94 @@
         bubble.append(renderRichMarkdown(msg.content));
       }
 
-      if (msg.proposals?.length) {
-        for (const prop of msg.proposals) {
-          const card = document.createElement('div');
-          card.className = `agent-proposal risk-${prop.risk}${prop.status === 'applied' ? ' is-applied' : ''}`;
-
-          const head = document.createElement('div');
-          head.className = 'agent-proposal-head';
-          const title = document.createElement('strong');
-          title.textContent = prop.serverName ? `${prop.serverName}: ${prop.title}` : prop.title;
-          const badge = document.createElement('span');
-          badge.className = `badge ${prop.risk === 'destructive' ? 'is-warn' : prop.status === 'applied' ? 'is-ok' : ''}`;
-          const riskLabel = prop.risk === 'destructive' ? 'Confirmation needed' : prop.risk === 'safe' ? 'Safe fix' : 'Server action';
-          badge.textContent = prop.status === 'pending' ? riskLabel : prop.status.toUpperCase();
-          head.append(title, badge);
-
-          const reason = document.createElement('div');
-          reason.className = 'field-help';
-          reason.textContent = prop.reason;
-
-          const diff = document.createElement('pre');
-          diff.className = 'agent-diff';
-          for (const rawLine of String(prop.diffPreview ?? '').split(/\r?\n/)) {
-            const lineEl = document.createElement('span');
-            lineEl.className = `agent-diff-line${rawLine.startsWith('+') ? ' is-add' : rawLine.startsWith('-') ? ' is-del' : rawLine.startsWith('>') ? ' is-cmd' : ''}`;
-            lineEl.textContent = rawLine;
-            diff.append(lineEl);
-          }
-
-          card.append(head, reason, diff);
-
-          if (prop.status === 'pending') {
-            const needsStopRestart = Boolean(prop.requiresStoppedServer && srvRunning);
-            const actions = document.createElement('div');
-            actions.className = 'agent-proposal-actions';
-            const approveBtn = document.createElement('button');
-            approveBtn.type = 'button';
-            approveBtn.className = `button button-small ${prop.risk === 'destructive' ? 'button-stop' : 'button-primary'}`;
-            approveBtn.textContent = prop.risk === 'destructive'
-              ? 'Confirm & Apply (with backup)'
-              : needsStopRestart
-                ? 'Stop, Apply & Restart'
-                : 'Approve & Apply';
-            approveBtn.disabled = blocked;
-            approveBtn.addEventListener('click', () => runPremiumAction(async current => {
-              const out = await api().call('agentHelperApprove', {
-                proposalId: prop.id,
-                ...(needsStopRestart ? { stopAndRestartIfRunning: true } : {}),
-              });
-              if (!current()) return;
-              toast(out?.resultMessage || 'Fix applied!', out?.status === 'applied' ? 'success' : 'error');
-              await refreshAgentState();
-              window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
-            }));
-
-            const rejectBtn = document.createElement('button');
-            rejectBtn.type = 'button';
-            rejectBtn.className = 'button button-small';
-            rejectBtn.textContent = 'Dismiss';
-            rejectBtn.disabled = blocked;
-            rejectBtn.addEventListener('click', () => runPremiumAction(async current => {
-              await api().call('agentHelperReject', { proposalId: prop.id });
-              if (current()) await refreshAgentState();
-            }));
-            actions.append(approveBtn, rejectBtn);
-            card.append(actions);
-          } else if (prop.resultMessage) {
-            const resLine = document.createElement('div');
-            resLine.className = 'field-help';
-            resLine.textContent = `${prop.status === 'applied' ? '✓ ' : ''}${prop.resultMessage}`;
-            card.append(resLine);
-          }
-
-          bubble.append(card);
-        }
+      for (const prop of msg.proposals ?? []) {
+        bubble.append(window.seedEngineerReview.proposalCard(prop, {
+          server: appState?.server, blocked: blocked || !premiumData?.signedIn, submit: decideFix,
+          backups: () => window.seedNav?.select?.('backups'),
+        }));
       }
       list.append(bubble);
     }
 
-    if (agentPendingPrompt) {
-      const optUser = document.createElement('div');
-      optUser.className = 'agent-bubble is-user';
-      optUser.textContent = agentPendingPrompt;
-      const thinking = document.createElement('div');
-      thinking.className = 'agent-bubble is-assistant is-thinking';
-      const spin = document.createElement('span');
-      spin.className = 'loading-spinner';
-      spin.setAttribute('aria-hidden', 'true');
-      const lbl = document.createElement('span');
-      lbl.textContent = 'Inspecting your server with DeepSeek V4.1 Flash…';
-      thinking.append(spin, lbl);
-      list.append(optUser, thinking);
+    if (agentActivity) {
+      const activity = part('div', 'agent-activity');
+      activity.id = 'agent-activity';
+      activity.setAttribute('role', 'status');
+      paintActivity(activity);
+      list.append(part('div', 'agent-bubble is-user', agentActivity.prompt), activity);
     }
-
-    list.scrollTop = list.scrollHeight;
+    list.scrollTop = pinned || agentActivity ? list.scrollHeight : previousScroll;
   }
 
-  async function submitAgentPrompt(promptText) {
+  async function agentAction(fn) {
+    if (!premiumData?.signedIn || !agentEntitled() || busy || checkingCloudAccount) return;
+    const scope = agentScopeEpoch;
+    showAgentFeedback('');
+    await runPremiumAction(async stillSignedIn => {
+      const current = () => scope === agentScopeEpoch && stillSignedIn() && !checkingCloudAccount;
+      try { await fn(current); }
+      catch (error) { if (current()) showAgentFeedback(errorText(error)); }
+    });
+  }
+
+  async function submitAgentPrompt(promptText, fromComposer = false) {
     const prompt = String(promptText ?? '').trim();
-    if (!prompt || busy || checkingCloudAccount) return;
-    agentPendingPrompt = prompt;
-    await runPremiumAction(async current => {
+    if (!prompt || cannotAsk()) return;
+    const id = requestToken(), scope = agentScopeEpoch;
+    agentActivity = { id, prompt, steps: new Map(), status: 'Sending your question…' };
+    const input = $('agent-prompt-input');
+    if (fromComposer && input) input.value = '';
+    await agentAction(async current => {
       try {
-        await api().call('agentHelperSend', { prompt });
+        await api().call('agentHelperSend', { prompt, ...(id ? { requestId: id } : {}) });
+      } catch (error) {
+        if (!current()) return;
+        if (fromComposer && input && !input.value) input.value = prompt;
+        showAgentFeedback(errorText(error));
       } finally {
-        if (current()) agentPendingPrompt = null;
+        if (current()) agentActivity = null;
       }
       if (!current()) return;
       await refreshAgentState();
+      // Refresh even on timeout: the provider may still be reconciling this turn.
       if (current()) await refreshPremium();
+    });
+    if (fromComposer && scope === agentScopeEpoch && window.seedNav?.current?.() === 'engineer' && !busy) input?.focus();
+  }
+
+  function decideFix(action, prop, stop) {
+    if (prop.archived || (prop.serverId && prop.serverId !== appState?.server?.id)) return;
+    const method = { approve: 'agentHelperApprove', reject: 'agentHelperReject', undo: 'agentHelperUndo' }[action];
+    void agentAction(async current => {
+      try {
+        const result = await api().call(method, { proposalId: prop.id, ...(stop ? { stopAndRestartIfRunning: true } : {}) });
+        if (current() && result?.status === 'failed') showAgentFeedback(result.resultMessage || 'The change could not be applied.');
+      } finally {
+        if (current()) await refreshAgentState();
+        if (current() && action !== 'reject') window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
+      }
+    });
+  }
+
+  function approveSafeFixes() {
+    const pending = safePendingHere();
+    if (pending.length < 2) return;
+    const running = appState?.server?.state === 'running';
+    void agentAction(async current => {
+      try {
+        for (const prop of pending) {
+          if (!current()) return;
+          const result = await api().call('agentHelperApprove', {
+            proposalId: prop.id,
+            ...(prop.requiresStoppedServer && running ? { stopAndRestartIfRunning: true } : {}),
+          });
+          if (result?.status !== 'applied') throw new Error(result?.resultMessage || 'Review the remaining changes before trying again.');
+        }
+        if (current()) toast(`Applied ${pending.length} safe fixes.`, 'success');
+      } finally {
+        if (current()) await refreshAgentState();
+        if (current()) window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
+      }
     });
   }
 
@@ -1606,6 +1664,7 @@
     // Signing in, creating an account or signing out anywhere in the app links or unlinks Premium.
     window.addEventListener('seedhost-account-changed', () => {
       forgetCloudAccount();
+      clearAgentView();
       renderPremium();
       renderAgentDrawer();
       void refreshPremium();
@@ -1710,48 +1769,29 @@
       renderModularBuilder();
     });
 
-    $('agent-auto-approve-toggle')?.addEventListener('change', (ev) => void runPremiumAction(async current => {
-      await api().call('agentHelperSetAutoApprove', { enabled: Boolean(ev.target.checked) });
-      if (current()) await refreshAgentState();
-    }));
-
-    $('agent-reset-btn')?.addEventListener('click', () => void runPremiumAction(async current => {
+    $('agent-auto-approve-toggle')?.addEventListener('change', ev => {
+      // A busy render resets the checkbox. Capture the user's choice first.
+      const enabled = Boolean(ev.target.checked);
+      void agentAction(async current => {
+        await api().call('agentHelperSetAutoApprove', { enabled });
+        if (current()) await refreshAgentState();
+      });
+    });
+    $('agent-reset-btn')?.addEventListener('click', () => void agentAction(async current => {
       await api().call('agentHelperReset');
-      if (current()) await refreshAgentState();
+      if (current()) { clearAgentView(); await refreshAgentState(); }
     }));
+    $('agent-approve-all-safe-btn')?.addEventListener('click', approveSafeFixes);
 
-    $('agent-approve-all-safe-btn')?.addEventListener('click', () => void runPremiumAction(async current => {
-      const epoch = cloudAccountEpoch;
-      const pending = (agentState.pendingProposals || []).filter((p) => p.status === 'pending' && p.risk === 'safe');
-      const srvRunning = appState?.server?.state === 'running';
-      let applied = 0;
-      for (const prop of pending) {
-        const res = await api().call('agentHelperApprove', {
-          proposalId: prop.id,
-          ...(prop.requiresStoppedServer && srvRunning ? { stopAndRestartIfRunning: true } : {}),
-        });
-        if (!current() || epoch !== cloudAccountEpoch) return;
-        if (res?.status === 'applied') applied++;
-      }
-      toast(`Applied ${applied} safe fix(es) with automatic backups!`, applied ? 'success' : 'info');
-      await refreshAgentState();
-      window.dispatchEvent(new CustomEvent('seedhost-request-refresh'));
-    }));
-
-    $('agent-prompt-input')?.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' && !ev.shiftKey) {
+    $('agent-prompt-input')?.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
         $('agent-composer-form')?.requestSubmit();
       }
     });
-
-    $('agent-composer-form')?.addEventListener('submit', (ev) => {
+    $('agent-composer-form')?.addEventListener('submit', ev => {
       ev.preventDefault();
-      const input = $('agent-prompt-input');
-      const prompt = input?.value?.trim();
-      if (!prompt || busy || checkingCloudAccount) return;
-      if (input) input.value = '';
-      void submitAgentPrompt(prompt);
+      void submitAgentPrompt($('agent-prompt-input')?.value, true);
     });
   }
 
@@ -1765,10 +1805,17 @@
     const old = appState?.server, next = ev.detail?.server;
     if (old?.id !== next?.id || old?.serverDir !== next?.serverDir) clearCloudDraft();
     if (old?.id !== next?.id || old?.snapshotId !== next?.snapshotId || old?.serverDir !== next?.serverDir) ++agentWorldEpoch;
+    const changed = old?.id !== next?.id;
+    if (changed) clearAgentView();
     appState = ev.detail || null;
     if (premiumData) { renderPremium(); renderCloudSync(cloudUsage); }
-    renderAgentContextBar();
-    renderAgentStarters();
+    if (changed || old?.state !== next?.state || old?.processAlive !== next?.processAlive || Boolean(old?.group) !== Boolean(next?.group)) {
+      renderAgentDrawer();
+      if (changed && window.seedNav?.current?.() === 'engineer') void refreshAgentState();
+    } else {
+      renderAgentContextBar();
+      renderAgentStarters();
+    }
   });
 
   window.addEventListener('seedhost-page-changed', () => {
@@ -1782,6 +1829,7 @@
 
   if (api()?.onEvent) {
     api().onEvent((ev) => {
+      if (ev?.type === 'agent-helper-progress') agentProgress(ev);
       if (ev?.type === 'cloud-sync-progress') onTransfer(ev);
       if (ev?.type === 'cloud-sync-updated') {
         if (ev.cleanup && cloudBackupsOpen() && !checkingCloudAccount && premiumData?.signedIn) {
