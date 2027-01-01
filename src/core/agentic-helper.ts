@@ -530,7 +530,7 @@ async function removalIdentity(server: AgentServer, filename: string): Promise<s
 }
 
 // A restore keeps the library ID but replaces the world the user asked about.
-function matchesTarget(server: AgentServer | null, target: AgentTarget | null): boolean {
+function matchesTarget(server: AgentServer | null, target: Pick<AgentTarget, 'id' | 'serverDir' | 'snapshotId'> | null): boolean {
   return server?.id === target?.id && server?.serverDir === target?.serverDir && server?.snapshotId === target?.snapshotId;
 }
 
@@ -561,7 +561,8 @@ export class AgenticHelper {
   private conversationGeneration = 0;
   private turnGeneration: number | null = null;
   private applyingGeneration: number | null = null;
-  private recovery?: { proposal: AgentActionProposal; point: EngineerUndoPoint };
+  private recovery?: { proposal: AgentActionProposal; point: EngineerUndoPoint }
+    | { proposal: AgentActionProposal; memory: Pick<AgentTarget, 'id' | 'serverDir' | 'snapshotId' | 'profile'> & { saved: string } };
 
   constructor(
     private readonly app: SeedHostApplication,
@@ -1277,6 +1278,7 @@ export class AgenticHelper {
     const wasRunning = server.state === 'running';
     let restarted = false, stopped = false, applied = false;
     let modUpdatesFailed = false;
+    let savedProfile: string | undefined;
 
     try {
       if (proposal.requiresStoppedServer && server.state !== 'offline' && server.state !== 'failed') {
@@ -1309,9 +1311,14 @@ export class AgenticHelper {
           const memoryMiB = Math.round(Number(args.memoryMiB) || 0);
           if (JSON.stringify(current.profile) !== JSON.stringify(target.profile)) throw new Error('Launch settings changed. Send the request again.');
           if (!server.profile?.executable) throw new Error('Server has no configured Java runtime yet.');
-          await this.app.configureSimpleProfile({
-            javaExecutable: server.profile.executable,
-            memoryMiB,
+          await this.app.configureSimpleProfile({ javaExecutable: server.profile.executable, memoryMiB }, {
+            checkTarget: async () => {
+              if (JSON.stringify((await checkTarget()).profile) !== JSON.stringify(target.profile)) {
+                throw new Error('Launch settings changed. Send the request again.');
+              }
+            },
+            checkSession: approval.checkSession,
+            onProfile: profile => { savedProfile = JSON.stringify(profile); },
           });
           proposal.resultMessage = `Updated server RAM to ${(memoryMiB / 1024).toFixed(memoryMiB % 1024 === 0 ? 0 : 1)} GB (${memoryMiB} MiB).`;
           break;
@@ -1445,7 +1452,11 @@ export class AgenticHelper {
       this.checkConversation(generation);
       if (this.recovery) delete this.recovery.proposal.undoLabel;
       this.recovery = undefined;
-      if (!restarted && !server.group && proposal.backupId && this.app.engineerUndoPoint) {
+      if (!restarted && !server.group && savedProfile && savedProfile !== JSON.stringify(target.profile)) {
+        const { id, serverDir, snapshotId, profile } = target;
+        this.recovery = { proposal, memory: { id, serverDir, snapshotId, profile, saved: savedProfile } };
+        proposal.undoLabel = 'Undo memory change';
+      } else if (!restarted && !server.group && proposal.backupId && this.app.engineerUndoPoint) {
         // The change already committed. A failed proof hides Undo; it must not turn success into a failed edit.
         const point = await this.app.engineerUndoPoint(server.id, target.snapshotId, proposal.backupId, edit).catch(() => null);
         this.checkConversation(generation);
@@ -1477,14 +1488,29 @@ export class AgenticHelper {
     }
     this.applyingGeneration = generation;
     try {
-      const { proposal, point } = receipt;
+      const { proposal } = receipt;
       const checkSession = () => this.checkConversation(generation);
-      await this.app.restoreSnapshot(point.backupId, { point, checkSession });
+      if ('memory' in receipt) {
+        const { memory } = receipt;
+        const checkTarget = async () => {
+          const server = (await this.app.getState()).server;
+          checkSession();
+          if (!server || server.group || !matchesTarget(server, memory) || JSON.stringify(server.profile) !== memory.saved) {
+            throw new Error('The world or its launch settings changed. Undo stopped to protect your changes.');
+          }
+        };
+        await checkTarget();
+        await this.app.saveProfile(memory.profile, { checkTarget, checkSession });
+      } else {
+        const { point } = receipt;
+        await this.app.restoreSnapshot(point.backupId, { point, checkSession });
+      }
       checkSession();
       this.recovery = undefined;
       delete proposal.undoLabel;
       proposal.status = 'undone';
-      proposal.resultMessage = 'Restored the pre-edit backup as a new revision. Your previous copy was kept.';
+      proposal.resultMessage = 'memory' in receipt ? 'Restored the previous memory setting.'
+        : 'Restored the pre-edit backup as a new revision. Your previous copy was kept.';
       return proposal;
     } finally { if (this.applyingGeneration === generation) this.applyingGeneration = null; }
   }

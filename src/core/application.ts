@@ -2640,9 +2640,9 @@ export class SeedHostApplication {
 
   // Preferences and library choices must not be visible to running jobs or to getState until
   // the write succeeds. In particular, a failed Delete must not be saved by a later unrelated edit.
-  private async saveLibraryChoice(changes: Partial<SavedState>, publish?: () => void): Promise<void> {
+  private async saveLibraryChoice(changes: Partial<SavedState>, publish?: () => void, checkSession?: () => void): Promise<void> {
     const next = { ...this.saved, ...changes };
-    try { await this.persist(next); }
+    try { await this.persist(next, false, checkSession); }
     catch (error) {
       // POSIX directory sync can fail after the primary rename. Only roll back this exact candidate.
       const disk = await readFile(path.join(this.root, 'state.json'), 'utf8').catch(() => null);
@@ -2659,21 +2659,22 @@ export class SeedHostApplication {
     else Object.assign(this.saved, changes);
   }
 
-  private async saveServerChoice(server: SavedServer, changes: Partial<Pick<SavedServer, 'name' | 'profile'>>): Promise<void> {
+  private async saveServerChoice(server: SavedServer, changes: Partial<Pick<SavedServer, 'name' | 'profile'>>,
+    checkSession?: () => void): Promise<void> {
     if (!this.saved.servers.includes(server)) throw new Error('The selected world changed. Try again.');
     // Keep the live object identity: a running process and its shutdown work still refer to it.
     const next = { ...server, ...changes };
     const servers = this.saved.servers.map(entry => entry === server ? next : entry);
-    await this.saveLibraryChoice({ servers }, () => Object.assign(server, changes));
+    await this.saveLibraryChoice({ servers }, () => Object.assign(server, changes), checkSession);
   }
 
   /** Atomically replace state.json. Use the same bytes for the last-good copy even during a slow write. */
-  private async persist(value: SavedState = this.saved, restoring = false): Promise<void> {
+  private async persist(value: SavedState = this.saved, restoring = false, checkSession?: () => void): Promise<void> {
     if (value.servers.length > MAX_LIBRARY_SERVERS || value.pendingGroups.length > MAX_PENDING_GROUPS) {
       throw new Error('Refusing to save a library beyond its supported size; nothing was written.');
     }
     const bytes = JSON.stringify(value);
-    await durableWriteFile(path.join(this.root, 'state.json'), bytes);
+    await durableWriteFile(path.join(this.root, 'state.json'), bytes, checkSession ? { beforeRename: async () => checkSession() } : {});
     // Verify staged changes before discarding a previous good copy or cleaning up deleted worlds.
     if (value !== this.saved && await readFile(path.join(this.root, 'state.json'), 'utf8') !== bytes) {
       throw new Error('The library save could not be verified. Check your storage and try again.');
@@ -6031,21 +6032,23 @@ export class SeedHostApplication {
     });
   }
 
-  async saveProfile(profile: LaunchProfileInput): Promise<void> {
+  async saveProfile(profile: LaunchProfileInput, approval?: EditApproval): Promise<void> {
     this.assertStopped();
     await this.operation('saveProfile', async () => {
       if (!this.activeServer()) throw new Error('No server imported');
-      await this.saveServerChoice(this.requireActive(), { profile: validateLaunchProfile(profile) });
+      if (approval) await approval.checkTarget();
+      await this.saveServerChoice(this.requireActive(), { profile: validateLaunchProfile(profile) }, approval?.checkSession);
     });
   }
 
-  async configureSimpleProfile(input: SimpleProfileInput): Promise<void> {
+  async configureSimpleProfile(input: SimpleProfileInput, approval?: EditApproval & { onProfile: (profile: LaunchProfile) => void }): Promise<void> {
     this.assertStopped();
     input = validateSimpleProfileInput(input);
     assertMemoryFitsThisPC(input.memoryMiB);
     await this.operation('configureSimpleProfile', async () => {
       const server = this.activeServer();
       if (!server) throw new Error('No server imported');
+      if (approval) await approval.checkTarget();
       const selected = await javaRevision(input.javaExecutable);
       const selectedJava = await probeJava(input.javaExecutable);
       if (selectedJava.is32Bit) throw new Error('Choose a 64-bit Java runtime.');
@@ -6092,7 +6095,9 @@ export class SeedHostApplication {
       if (input.customJavaArgs) args = withCustomJavaArgs(args, input.customJavaArgs);
       const profile = validateLaunchProfile({ ...server.profile, executable: input.javaExecutable, args: ['-Xms512M', `-Xmx${input.memoryMiB}M`, ...args] });
       if (await javaRevision(input.javaExecutable) !== selected) throw new Error('Java changed. Check your selection and try again.');
-      await this.saveServerChoice(server, { profile });
+      if (approval) await approval.checkTarget();
+      await this.saveServerChoice(server, { profile }, approval?.checkSession);
+      approval?.onProfile(profile);
     });
   }
 
