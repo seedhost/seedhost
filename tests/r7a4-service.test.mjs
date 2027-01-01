@@ -612,3 +612,203 @@ test('S01: the first park supersedes an empty group; lost custody is never treat
   assert.deepEqual(read.manifest, snap);
   assert.deepEqual(read.bytes, marker('first park'));
 });
+
+// A single group may live on a larger volume. The archive still uses logical
+// service-relative paths, never a link that would reach into the source disk.
+async function linkedGroup(t, {cached = false} = {}) {
+  const f = await serviceFixture(t);
+  const dir = path.join(f.service, f.relative);
+  if (!cached) await f.first.cloud.evictAll();
+  await f.first.stop();
+  const external = path.join(f.root, 'second-volume');
+  await fs.rename(dir, external);
+  await fs.symlink(external, dir, 'junction');
+  const key = `groups/${f.fingerprint}/objects/${f.a.files[0].hash}`;
+  const backups = new DataBackups({root: f.service, paths: ['premium.sqlite', 'cloud'], vault: f.vault, key: f.key, store: f.store});
+  return {...f, dir, external, backups, worldKey: key};
+}
+
+for (const cached of [false, true]) test(`S01: back up a configured linked home (${cached ? 'cache only' : 'remote only'}) and recover without either volume`, {timeout: 45_000}, async t => {
+  const f = await linkedGroup(t, {cached});
+  const cache = path.join(f.external, 'store', 'objects', f.a.files[0].hash);
+  assert.deepEqual(await f.store.getObject(f.worldKey), marker('A'));
+  if (cached) {
+    assert.deepEqual(await fs.readFile(cache), marker('A'));
+    await f.store.deleteObject(f.worldKey);
+  } else await assert.rejects(fs.stat(cache), {code: 'ENOENT'});
+  let point;
+  try { point = await f.backups.backupNow(); } finally { await f.backups.close(); }
+  assert.ok(point.uploaded);
+  await fs.rename(f.service, path.join(f.root, 'offline'));
+  await fs.rename(f.external, path.join(f.root, 'lost-volume'));
+  await fs.rename(path.join(f.root, 'provider', 'groups'), path.join(f.root, 'lost-bucket'));
+  assert.equal((await f.restore(f.service)).key, point.key);
+  assert.equal((await fs.lstat(f.dir)).isDirectory(), true);
+  const next = await f.start();
+  assert.equal((await next.inspect()).serving, true, f.log.join(' '));
+  const read = await f.fetchCopy(next);
+  assert.deepEqual(read.manifest, f.a);
+  assert.deepEqual(read.bytes, marker('A'));
+});
+
+test('S01: the link exception is only for an unchanged catalogued group; a nested, swapped, unknown or broken link stops backup', {timeout: 45_000}, async t => {
+  const f = await linkedGroup(t);
+  const index = 'backups/server-data/latest.json';
+  const away = path.join(f.root, 'other');
+  await fs.mkdir(away);
+  const other = await loadIdentity(away, f.vault);
+  assert.notEqual(other.fingerprint, f.fingerprint);
+  const redirect = async target => { await fs.unlink(f.dir); await fs.symlink(target, f.dir, 'junction'); };
+  const read = fs.readdir;
+  let switched = false, switchOnRead = false, visitedOther = false;
+  fs.readdir = async function (dir, ...args) {
+    const actual = await fs.realpath(dir);
+    if (actual === await fs.realpath(away)) visitedOther = true;
+    const files = await read(dir, ...args);
+    if (switchOnRead && !switched && actual === await fs.realpath(f.external)) {
+      switched = true;
+      await redirect(away);
+    }
+    return files;
+  };
+  syncBuiltinESMExports();
+  try {
+    const point = await f.backups.backupNow();
+    const unchanged = async () => assert.equal(JSON.parse(await f.store.getObject(index)).key, point.key);
+    const nested = path.join(f.external, 'other');
+    await fs.symlink(away, nested, 'junction');
+    await assert.rejects(f.backups.backupNow(), /link|folder/i);
+    await unchanged(); await fs.unlink(nested);
+    const unknown = path.join(path.dirname(f.dir), 'unknown');
+    await fs.symlink(away, unknown, 'junction');
+    await assert.rejects(f.backups.backupNow(), /link|group/i);
+    await unchanged(); await fs.unlink(unknown);
+    await redirect(path.join(f.root, 'absent'));
+    await assert.rejects(f.backups.backupNow(), /missing|link|folder|ENOENT/i);
+    await unchanged(); await redirect(away);
+    await assert.rejects(f.backups.backupNow(), /identity|group/i);
+    await unchanged(); await redirect(f.external);
+    switchOnRead = true;
+    await assert.rejects(f.backups.backupNow(), /identity|group|link|folder/i);
+    assert.equal(switched, true);
+    assert.equal(visitedOther, false, 'never enumerate the unrelated target');
+    await unchanged(); await redirect(f.external);
+    assert.equal((await f.backups.backupNow()).uploaded, false);
+    await unchanged();
+  } finally { fs.readdir = read; syncBuiltinESMExports(); await f.backups.close(); }
+});
+
+test('S01: linked groups directory admits only configured identities and no stray folders', {timeout: 45_000}, async t => {
+  const f = await serviceFixture(t);
+  await f.first.stop();
+  const parent = path.join(f.service, 'cloud', 'groups'), target = path.join(f.root, 'group-disk');
+  await fs.rename(parent, target);
+  await fs.symlink(target, parent, 'junction');
+  const worker = new DataBackups({root: f.service, paths: ['premium.sqlite', 'cloud'], vault: f.vault, key: f.key, store: f.store});
+  try {
+    const point = await worker.backupNow();
+    assert.ok(point.uploaded);
+    const unknown = path.join(target, 'private');
+    await fs.mkdir(unknown);
+    await fs.writeFile(path.join(unknown, 'unrelated'), 'never collect');
+    await assert.rejects(worker.backupNow(), /link|folder|group/i);
+    assert.equal(JSON.parse(await f.store.getObject('backups/server-data/latest.json')).key, point.key);
+  } finally { await worker.close(); }
+  await fs.rename(f.service, path.join(f.root, 'offline'));
+  await fs.rename(target, path.join(f.root, 'lost-group-disk'));
+  await f.restore(f.service);
+  const restart = await f.start();
+  assert.deepEqual((await f.fetchCopy(restart)).bytes, marker('A'));
+  await assert.rejects(fs.stat(path.join(parent, 'private')), {code: 'ENOENT'});
+});
+
+test('S01: replacing a nested directory after listing it cannot redirect a read into another home', {timeout: 45_000}, async t => {
+  const f = await linkedGroup(t, {cached: true});
+  const snapshots = path.join(f.external, 'store', 'snapshots');
+  const other = path.join(f.root, 'other-home');
+  await fs.cp(snapshots, other, {recursive: true});
+  const victim = path.join(other, `${f.a.id}.json`);
+  const actual = await fs.realpath(victim);
+  const list = fs.readdir, read = fs.readFile;
+  let switched = false, redirected = false;
+  fs.readdir = async (dir, ...args) => {
+    const entries = await list(dir, ...args);
+    if (!switched && path.relative(snapshots, await fs.realpath(dir)) === '') {
+      switched = true;
+      await fs.rename(snapshots, path.join(f.root, 'saved-manifests'));
+      await fs.symlink(other, snapshots, 'junction');
+    }
+    return entries;
+  };
+  fs.readFile = async (file, ...args) => {
+    if (switched && typeof file === 'string' && file.endsWith(`${f.a.id}.json`)
+      && await fs.realpath(file).catch(() => null) === actual) redirected = true;
+    return read(file, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    const outcome = await f.backups.backupNow().catch(error => error);
+    assert.equal(switched, true);
+    assert.equal(redirected, false, 'did not follow a newly introduced link');
+    assert.ok(outcome instanceof Error && /changed|link|folder/i.test(outcome.message));
+    assert.equal(await f.store.getObject('backups/server-data/latest.json'), null);
+  } finally { fs.readFile = read; fs.readdir = list; syncBuiltinESMExports(); await f.backups.close(); }
+});
+
+async function releaseToOwner(f) {
+  const current = await f.start(f.service);
+  const {home, catalog} = await returnAndStop(f, current);
+  return {home, catalog};
+}
+
+test('S04: a released linked group is cleared, its link removed, and it can move back', {timeout: 45_000}, async t => {
+  const f = await linkedGroup(t, {cached: true});
+  await f.backups.close();
+  const neighbour = path.join(f.root, 'neighbour.txt');
+  await fs.writeFile(neighbour, 'unrelated');
+  const {home, catalog} = await releaseToOwner(f);
+  const next = await f.start(f.service, 0);
+  assert.deepEqual((await get(catalog)).groups, [], f.log.join(' '));
+  await assert.rejects(fs.lstat(f.dir), {code: 'ENOENT'});
+  assert.deepEqual(await fs.readdir(f.external), []);
+  assert.equal(await fs.readFile(neighbour, 'utf8'), 'unrelated');
+  await reclaim(f, next, home, 'owned');
+});
+
+for (const replaced of [false, true]) test(`S04: interrupted local removal ${replaced ? 'never extends to a replacement folder' : 'is finished after a restart'}`, {timeout: 45_000}, async t => {
+  const f = await serviceFixture(t);
+  const dir = path.join(f.service, f.relative);
+  await f.first.stop();
+  const {catalog} = await releaseToOwner(f);
+  const remove = fs.rm, removeDir = fs.rmdir;
+  let interrupted = false;
+  const same = target => path.relative(dir, String(target)) === '';
+  fs.rm = async (target, ...args) => {
+    if (!interrupted && same(target)) { interrupted = true; await fs.unlink(path.join(dir, 'identity.json')); throw new Error('disk interrupted'); }
+    return remove(target, ...args);
+  };
+  fs.rmdir = async (target, ...args) => {
+    if (!interrupted && same(target)) { interrupted = true; throw new Error('disk interrupted'); }
+    return removeDir(target, ...args);
+  };
+  syncBuiltinESMExports();
+  let second;
+  try { second = await f.start(f.service, 0); }
+  finally { fs.rm = remove; fs.rmdir = removeDir; syncBuiltinESMExports(); }
+  assert.equal(interrupted, true);
+  assert.equal((await get(catalog)).groups.length, 1);
+  await second.stop();
+  if (replaced) {
+    await fs.rename(dir, path.join(f.root, 'original'));
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, 'private.txt'), 'someone else');
+  }
+  await f.start(f.service, 0);
+  if (replaced) {
+    assert.equal(await fs.readFile(path.join(dir, 'private.txt'), 'utf8'), 'someone else');
+    assert.equal((await get(catalog)).groups.length, 1);
+  } else {
+    assert.deepEqual((await get(catalog)).groups, [], f.log.join(' '));
+    await assert.rejects(fs.lstat(dir), {code: 'ENOENT'});
+  }
+});

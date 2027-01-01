@@ -128,3 +128,42 @@ test('after the server disk is lost, restoring the backup brings every cloud gro
   assert.equal(await readFile(path.join(dir, 'world.bin'), 'utf8'), 'the owner built a castle');
   await f.friend.stopServer();
 });
+
+test('a compacted database image, not its free pages, counts against the backup ceiling', async t => {
+  let r2 = await bucket(t);
+  const source = async churn => {
+    const root = await mkdtemp(path.join(process.env.TMPDIR, 'backup-pages-'));
+    t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    const db = new DatabaseSync(path.join(root, 'premium.sqlite'));
+    try {
+      db.exec('CREATE TABLE kept(v TEXT); CREATE TABLE churn(v BLOB)');
+      db.prepare('INSERT INTO kept VALUES (?)').run('same rows');
+      if (churn) {
+        for (let i = 0; i < 64; i++) db.prepare('INSERT INTO churn VALUES (?)').run(randomBytes(64 * 1024));
+        db.exec('DELETE FROM churn');
+      }
+    } finally { db.close(); }
+    return root;
+  };
+  const backup = async (root, maxBytes) => {
+    const worker = new DataBackups({ root, store: r2.store, key: KEY, paths: ['premium.sqlite'], vault, maxBytes });
+    try { return await worker.backupNow(); } finally { await worker.close(); }
+  };
+  const ceiling = 1024 * 1024;
+  let point;
+  for (const churn of [false, true]) {
+    r2 = await bucket(t); // Identical compact images would otherwise be deduplicated.
+    point = await backup(await source(churn), ceiling);
+    const target = await mkdtemp(path.join(process.env.TMPDIR, 'backup-pages-restore-'));
+    t.after(() => rm(target, { recursive: true, force: true, maxRetries: 5 }));
+    await restoreDataBackup({ root: target, store: r2.store, key: KEY });
+    const db = new DatabaseSync(path.join(target, 'premium.sqlite'), { readOnly: true });
+    try { assert.equal(db.prepare('SELECT v FROM kept').get().v, 'same rows'); } finally { db.close(); }
+  }
+  const large = await source(false);
+  const db = new DatabaseSync(path.join(large, 'premium.sqlite'));
+  try { db.prepare('INSERT INTO churn VALUES (?)').run(randomBytes(2 * ceiling)); } finally { db.close(); }
+  await assert.rejects(backup(large, ceiling), /exceed|larger|limit|too/i);
+  assert.equal(JSON.parse(await r2.store.getObject('backups/server-data/latest.json')).key, point.key);
+  assert.deepEqual((await readdir(large)).filter(f => f.endsWith('.tmp')), []);
+});

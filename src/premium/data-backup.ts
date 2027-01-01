@@ -3,11 +3,12 @@
 // sealed key, members, ownership ledger, snapshot manifests) plus the exact world bytes those records depend on.
 // Backups go to the same object store under backups/server-data/ (docs/cloud-groups.md).
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, realpath, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { cacheIntact, overCapacity, RecoveryWorlds, type BackupFile } from './recovery-worlds.js';
+import { RecoveryFolders } from './recovery-folders.js';
 import { BackupJournal, backupWriter, LATEST, PREFIX, type Archive, type Latest } from './backup-journal.js';
 import type { CloudObjectStore } from './storage.js';
 import { UPLOAD_ORIGIN } from './upload-cleanup.js';
@@ -79,11 +80,13 @@ async function isSqlite(file: string): Promise<boolean> {
 }
 
 /** A consistent copy of a live SQLite database, including rows still in its WAL. */
-async function sqliteSnapshot(file: string, capture: (db: DatabaseSync) => void): Promise<Buffer> {
+async function sqliteSnapshot(file: string, room: number, capture: (db: DatabaseSync) => void): Promise<Buffer> {
   const copy = `${file}.backup-${randomBytes(6).toString('hex')}.tmp`;
   try {
     const db = new DatabaseSync(file, { readOnly: true });
     try { db.exec(`VACUUM INTO '${copy.replaceAll("'", "''")}'`); } finally { db.close(); }
+    // Free pages are gone now; bound the image before holding it in memory.
+    if ((await lstat(copy)).size > room) throw new Error(overCapacity);
     const data = await readFile(copy);
     // Archive verification alone would happily certify a truncated VACUUM image.
     const check = new DatabaseSync(copy, { readOnly: true });
@@ -103,11 +106,16 @@ const groupTemporary = /(?:^|\/)groups\/[^/]+\/(?:\.upload-[a-f0-9-]{36}|store\/
 
 async function collect(root: string, paths: string[], store: CloudObjectStore, limit: number, vault?: IdentityVault, verifyOnly = false) {
   const worlds = new RecoveryWorlds(vault);
+  const folders = new RecoveryFolders(root, verifyOnly ? undefined : vault);
   const files: BackupFile[] = [];
   const uploaded = new Map<string, Set<string>>();
   let total = 0;
-  const add = async (rel: string, immutable: boolean) => {
-    const abs = path.join(root, ...rel.split('/'));
+  // A nested folder replaced by a link after it was listed must not redirect a
+  // later read. Compare each path with where it resolves, before and after.
+  const direct = async (abs: string) => {
+    if (path.relative(abs, await realpath(abs)) !== '') throw new Error('A server backup folder changed or became a link during backup. Check the storage location before retrying.');
+  };
+  const add = async (rel: string, abs: string, immutable: boolean) => {
     // A world object is already a snapshot. VACUUM would change its content hash.
     let data: Buffer;
     if (!immutable && await isSqlite(abs)) {
@@ -118,7 +126,7 @@ async function collect(root: string, paths: string[], store: CloudObjectStore, l
           worlds.capture(rel, db);
         } finally { db.close(); }
         data = SQLITE_MAGIC;
-      } else data = await sqliteSnapshot(abs, db => worlds.capture(rel, db));
+      } else data = await sqliteSnapshot(abs, limit - total, db => worlds.capture(rel, db));
     } else data = await readFile(abs);
     total += data.length;
     if (total > limit) throw new Error(overCapacity);
@@ -127,14 +135,18 @@ async function collect(root: string, paths: string[], store: CloudObjectStore, l
     // can claim files were uploaded that this very backup still records as pending.
     if (/(?:^|\/)groups\/[^/]+\/cloud-storage\.json$/.test(rel)) {
       const state = JSON.parse(data.toString('utf8')) as { uploaded?: Record<string, number> };
-      uploaded.set(path.dirname(abs), new Set(Object.keys(state.uploaded ?? {})));
+      uploaded.set(path.posix.dirname(rel), new Set(Object.keys(state.uploaded ?? {})));
     }
   };
-  const walk = async (rel: string): Promise<void> => {
+  const walk = async (rel: string, abs: string, onLinkedDisk = false): Promise<void> => {
     if (groupTemporary.test(rel)) return;
-    const abs = path.join(root, ...rel.split('/'));
     let info; try { info = await lstat(abs); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-    if (info.isSymbolicLink()) throw new Error('A server backup folder contains a link. Check the storage location before retrying.');
+    if (info.isSymbolicLink() || onLinkedDisk && path.posix.dirname(rel) === 'cloud/groups') {
+      abs = await folders.bind(rel, abs, files);
+      onLinkedDisk = true;
+      info = await lstat(abs);
+      if (!info.isDirectory()) throw new Error('The linked cloud group folder changed during backup.');
+    }
     if (info.isFile()) {
       const name = path.basename(rel);
       if (/(\.tmp|-wal|-shm|-journal)$/.test(name) || /\.backup-[a-f0-9]+\.tmp$/.test(name)) return;
@@ -142,24 +154,34 @@ async function collect(root: string, paths: string[], store: CloudObjectStore, l
       // Uploaded files will be verified and included by reference below.
       const immutable = parts.at(-2) === 'objects' && parts.at(-3) === 'store' && /^[a-f0-9]{64}$/.test(name);
       if (immutable && !verifyOnly) {
-        const groupRoot = path.join(root, ...parts.slice(0, -3));
-        if (uploaded.get(groupRoot)?.has(name)) { worlds.cached.add(rel); return; }
+        const groupRoot = parts.slice(0, -3).join('/');
+        if (uploaded.get(groupRoot)?.has(name)) { worlds.cached.set(rel, abs); return; }
       }
-      if (total + info.size > limit) throw new Error(overCapacity);
-      await add(rel, immutable);
+      // A live database is compacted before it counts; everything else is taken as is.
+      if ((immutable || verifyOnly || !await isSqlite(abs)) && total + info.size > limit) throw new Error(overCapacity);
+      await direct(abs);
+      await add(rel, abs, immutable);
+      await direct(abs);
       return;
     }
     if (!info.isDirectory()) return;
-    for (const entry of (await readdir(abs)).sort()) await walk(`${rel}/${entry}`);
+    await direct(abs);
+    const entries = (await readdir(abs)).sort();
+    for (const entry of entries) await walk(`${rel}/${entry}`, path.join(abs, entry), onLinkedDisk);
   };
-  for (const p of paths) await walk(safeRelative(p));
+  const base = await realpath(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return root;
+    throw error;
+  });
+  for (const p of paths) await walk(safeRelative(p), path.join(base, ...p.split('/')));
   // The Premium service always opens its database before scheduling backups.
   // Other configured roots (e.g. cloud when groups are disabled) may be absent.
   if (paths.includes('premium.sqlite') && !files.some(f => f.path === 'premium.sqlite' && f.data.subarray(0, SQLITE_MAGIC.length).equals(SQLITE_MAGIC))) {
     throw new Error('The Premium database is missing or invalid. No new backup was published.');
   }
   const result = await worlds.include(root, files, store, limit - total, verifyOnly);
-  return { files, result };
+  await folders.recheck();
+  return { files, result, folders };
 }
 
 /** Check a restored copy without publishing or deleting anything. Run while stopped. */
@@ -291,7 +313,7 @@ export class DataBackups {
     const { store, key, root, paths } = this.options;
     const limit = this.options.maxBytes ?? MAX_BYTES;
     if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('Invalid backup size limit');
-    const { files, result } = await collect(root, paths, store, Math.min(MAX_BYTES, limit), this.options.vault);
+    const { files, result, folders } = await collect(root, paths, store, Math.min(MAX_BYTES, limit), this.options.vault);
     const contentSha256 = recordsDigest(files);
     const keep = this.options.keep ?? 48;
     if (!Number.isSafeInteger(keep) || keep < 1) throw Error('Invalid backup retention limit');
@@ -318,6 +340,7 @@ export class DataBackups {
       if (!previous) firstRevision = await store.archiveRevision?.(name);
       await verifyUpload(store, name, blob);
     }
+    await folders.recheck();
     this.verified = item;
     await journal.publish(firstRevision);
     const cleanupPendingBytes = await journal.reconcile(async () => {

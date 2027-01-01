@@ -14,6 +14,7 @@ import { finishHomeMove, readPendingHome, receiveGroupHome, relayKeepOnlineReque
 import type { PeerIdentity } from '../core/peer-transport.js';
 import { joinRelayInvite, relayLeaveGroup } from '../core/relay-client.js';
 import { validAddressLabel } from './address-router.js';
+import { bindFolder, removeGroupFolder } from './group-root.js';
 import { cloudGroupRecords, type CloudGroupRecord } from './group-records.js';
 import { GroupStorage, tierBytes, tierState } from './group-storage.js';
 import type { CloudObjectStore } from '../premium/storage.js';
@@ -321,29 +322,32 @@ export class CloudHome {
     if (this.served.has(record.group) || this.closed) return;
     // Establish the empty tier before clearing the move marker. A crash between
     // these two checkpoints must not turn a new tier into an unexplained loss.
-    const arriving = await readPendingHome(record.root);
+    // A group folder may be a link to a larger disk. Snapshot safety rejects
+    // links on the path, so serve the verified folder at its real location.
+    const dir = await realpath(record.root);
+    const arriving = await readPendingHome(dir);
     let storage: GroupStorage | undefined;
     if (this.options.objectStore) {
-      if (await readIdentityFingerprint(record.root) !== record.group) throw new Error('The stored group identity does not match');
+      if (await readIdentityFingerprint(dir) !== record.group) throw new Error('The stored group identity does not match');
       storage = new GroupStorage({
-        objectStore: this.options.objectStore, prefix: `groups/${record.group}/`, dir: record.root,
+        objectStore: this.options.objectStore, prefix: `groups/${record.group}/`, dir: dir,
         quota: () => this.groupQuota(record), log: line => this.log(`${record.label}: ${line}`),
         ...(this.options.uploadRetryMs ? { retryMs: this.options.uploadRetryMs } : {}),
       });
-      await storage.open(path.join(record.root, 'store'), { waitForCustody: true, resume: !arriving });
+      await storage.open(path.join(dir, 'store'), { waitForCustody: true, resume: !arriving });
     }
     if (arriving) {
-      const age = Date.now() - (await stat(path.join(record.root, 'home-pending.json')).then(s => s.mtimeMs).catch(() => Date.now()));
-      const result = await finishHomeMove(this.options.identity, record.root, { markerAgeMs: age });
+      const age = Date.now() - (await stat(path.join(dir, 'home-pending.json')).then(s => s.mtimeMs).catch(() => Date.now()));
+      const result = await finishHomeMove(this.options.identity, dir, { markerAgeMs: age });
       if (result === 'cancelled') { await this.forget(record.group); throw new Error('The group cancelled the move'); }
       if (result === 'waiting') throw new Error('Waiting for the old PC to confirm the move');
     }
-    try { await access(path.join(record.root, 'always-on.json')); }
-    catch { await writeFile(path.join(record.root, 'always-on.json'), JSON.stringify({ version: 1, enabled: false, groupEnabled: true }), { mode: 0o600 }); }
+    try { await access(path.join(dir, 'always-on.json')); }
+    catch { await writeFile(path.join(dir, 'always-on.json'), JSON.stringify({ version: 1, enabled: false, groupEnabled: true }), { mode: 0o600 }); }
     const vault = this.options.vault;
-    const identity = await loadIdentity(record.root, vault);
+    const identity = await loadIdentity(dir, vault);
     if (identity.fingerprint !== record.group) throw new Error('The stored group identity does not match');
-    const host = new AlwaysOnHost(record.root, identity, {
+    const host = new AlwaysOnHost(dir, identity, {
       host: '127.0.0.1', port: 0, discoveryPort: 0, vault, ...(storage ? { storageTier: storage } : {}),
       loadGroupIdentity: (root: string) => loadIdentity(root, vault),
       localDevice: () => this.fingerprint,
@@ -415,12 +419,17 @@ export class CloudHome {
       throw new Error('The cloud copy may still be in use. Check the group before retrying cleanup.');
     }
     if (!await this.rootIsHere(record.root)) throw new Error('The group folder moved. Check the storage location before retrying cleanup.');
-    const folder = await lstat(record.root).catch((error: NodeJS.ErrnoException) => {
+    const entry = await lstat(record.root).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
       return null;
     });
-    if (folder && (!folder.isDirectory() || await readIdentityFingerprint(record.root) !== record.group)) {
-      throw new Error('The group folder or identity changed. Verify its storage before removing it.');
+    // A link whose disk is unavailable fails here: never forget files that may still exist.
+    const folder = entry ? await bindFolder(record.root) : null;
+    if (folder && await readIdentityFingerprint(record.root) !== record.group) {
+      // Only an interrupted removal of this exact folder may lack its identity.
+      const interrupted = record.objectsCleared && record.removing === folder.id
+        && await readIdentityFingerprint(record.root) === null;
+      if (!interrupted) throw new Error('The group folder or identity changed. Verify its storage before removing it.');
     }
     if (!record.objectsCleared) {
       if (!folder) throw new Error('The released group folder is missing. Check the backing store.');
@@ -437,7 +446,12 @@ export class CloudHome {
       try { await this.saveRecords(); }
       catch (error) { delete record.objectsCleared; throw error; }
     }
-    if (folder) await rm(record.root, { recursive: true, force: true, maxRetries: 5 });
+    if (folder) {
+      // Recorded outside the folder, so a retry can finish even after identity.json is gone.
+      record.removing = folder.id;
+      await this.saveRecords();
+      await removeGroupFolder(folder);
+    }
     this.records = this.records.filter(r => r !== record);
     try { await this.saveRecords(); }
     catch (error) { this.records.push(record); throw error; }

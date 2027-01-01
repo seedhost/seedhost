@@ -63,7 +63,7 @@ export class RecoveryWorlds {
   private readonly empty = new Map<string, { group: string; tiered: boolean }>();
   private readonly heads = new Map<string, string>();
   private readonly required = new Map<string, Reference>();
-  readonly cached = new Set<string>();
+  readonly cached = new Map<string, string>();
 
   // Read the actual VACUUM image, not the changing live database. A completed
   // ownership transaction can precede both the tier queue and its first upload.
@@ -183,7 +183,6 @@ export class RecoveryWorlds {
       }
     }
     const disk = new LocalDiskObjectStore(path.join(root, 'objects'));
-    const cache = new LocalDiskObjectStore(root);
     const missing: string[] = [];
     for (const [rel, ref] of this.required) {
       const copy = captured.get(rel);
@@ -194,7 +193,8 @@ export class RecoveryWorlds {
       if (!copy) {
         if (ref.solo && !verifyOnly) data = await payload(disk, ref);
         // A restored copy may be the only surviving copy despite an old upload flag.
-        if (this.cached.has(rel)) data = await payload(cache, { ...ref, key: rel });
+        const cached = this.cached.get(rel);
+        if (cached) data = await payload(new LocalDiskObjectStore(path.dirname(cached)), { ...ref, key: path.basename(cached) });
         data ??= await payload(store, ref);
       }
       if (!data) {

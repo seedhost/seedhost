@@ -1,6 +1,6 @@
 import { validAddressLabel } from './address-router.js';
 
-export interface CloudGroupRecord { group: string; label: string; owner: string; root: string; since: number; releasedAt?: number; objectsCleared?: true }
+export interface CloudGroupRecord { group: string; label: string; owner: string; root: string; since: number; releasedAt?: number; objectsCleared?: true; removing?: string }
 
 // A bad entry must stop both startup and backup. Filtering it out loses the
 // only inventory, and coercing a damaged release marker could trigger a purge.
@@ -14,6 +14,7 @@ export function cloudGroupRecords(data: unknown): CloudGroupRecord[] {
       || !Number.isSafeInteger(g.since) || g.since < 0
       || g.releasedAt !== undefined && (!Number.isSafeInteger(g.releasedAt) || g.releasedAt <= 0)
       || g.objectsCleared !== undefined && (g.objectsCleared !== true || !g.releasedAt)
+      || g.removing !== undefined && (typeof g.removing !== 'string' || !g.removing || !g.objectsCleared)
       || !g.releasedAt && labels.has(g.label)) {
       throw new Error('Damaged cloud group record. Check the group list before retrying.');
     }
