@@ -19,7 +19,7 @@ const index = 'backups/server-data/latest.json';
 const json = async file => JSON.parse(await readFile(file, 'utf8'));
 const missing = async file => assert.rejects(readFile(file), { code: 'ENOENT' });
 async function records(t) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'group-records-'));
+  const dir = await mkdtemp(path.join(process.env.TMPDIR || tmpdir(), 'group-records-'));
   const store = new LocalDiskObjectStore(dir), key = randomBytes(32).toString('hex');
   const f = await fixture(t, { objectStore: store, quotaFor: () => 1024 ** 3 });
   const { cloud, router } = await f.openCloud();
@@ -146,7 +146,7 @@ test('Cloud startup cannot treat a missing registry with existing groups as a fr
 });
 
 test('The service restore command requires the matching vault and its real Premium database before publishing', async t => {
-  const root = await mkdtemp(path.join(tmpdir(), 'cloud-record-cli-'));
+  const root = await mkdtemp(path.join(process.env.TMPDIR || tmpdir(), 'cloud-record-cli-'));
   const bucket = path.join(root, 'bucket'), target = path.join(root, 'target'), source = path.join(root, 'source');
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
   const store = new LocalDiskObjectStore(bucket), key = randomBytes(32).toString('hex');
@@ -176,7 +176,7 @@ test('The service restore command requires the matching vault and its real Premi
 });
 
 test('A missing service device cannot be silently recreated for existing groups', async t => {
-  const root = await mkdtemp(path.join(tmpdir(), 'existing-cloud-device-'));
+  const root = await mkdtemp(path.join(process.env.TMPDIR || tmpdir(), 'existing-cloud-device-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
   const device = path.join(root, 'device');
   await assert.rejects(loadIdentity(device, vault, { requireExisting: true }), /restore|recovery/i);
