@@ -673,9 +673,12 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const account=await premiumClient.getSessionInfo();
           if(account.autoSyncUnverified)throw new Error('Could not confirm which Cloud account is signed in, so this stop was not backed up.');
           if(!account.signedIn||!account.autoSyncOnStop)return;
-          await uploadServerSnapshotToCloud({client:premiumClient,account,serverId:stopped.id,serverName:stopped.name,
-            game:stopped.game==='rust'?'rust':'minecraft',storeDir:stopped.storeDir,snapshotId:stopped.snapshotId,note:'Auto-sync on server stop'});
-          pushToRenderer({type:'cloud-sync-updated'});
+          const transfer = premiumClient.cloudTransfers?.begin('automatic');
+          try {
+            await uploadServerSnapshotToCloud({client:premiumClient,account,transfer,serverId:stopped.id,serverName:stopped.name,
+              game:stopped.game==='rust'?'rust':'minecraft',storeDir:stopped.storeDir,snapshotId:stopped.snapshotId,note:'Auto-sync on server stop'});
+            pushToRenderer({type:'cloud-sync-updated'});
+          } finally { transfer?.finish(); }
         },beforeServerStart:async server=>{
         if(!publicAddress)throw new Error('Public route ownership guard is not ready; server launch refused');
         // Check the final port, after approved recovery and again before spawn. An earlier check in
@@ -733,7 +736,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
       // account directory, so group connections fall back to an end-to-end encrypted splice through it.
       setPeerRouteFallback(accountConfig?directoryRouteFallback(accountConfig):undefined);
       const vault={encrypt:(v:string)=>safeStorage.encryptString(v),decrypt:(v:Buffer)=>safeStorage.decryptString(v)};
-      premiumClient=new PremiumClient(root,{vault,directoryUser:()=>accounts.localUsername()});
+      premiumClient=new PremiumClient(root,{vault,onCloudProgress:pushToRenderer,directoryUser:()=>accounts.localUsername()});
       // Premium follows the SeedHost account: no second sign-in. A one-time ticket from the account directory proves
       // the account to Premium, so the password never leaves the account sign-in. Concurrent callers share one attempt.
       let premiumLinking:Promise<string|null>|undefined;
@@ -2064,76 +2067,88 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
           const generation=premiumClient.accountGeneration;
           const [session,account]=await Promise.all([premiumClient.getSessionInfo(),accounts.status().catch(()=>null)]);
           if(generation!==premiumClient.accountGeneration||!session.signedIn||!account?.signedIn||account.username!==session.username)throw new Error('Check your account and retry Premium.');
-          return premiumClient.listCloudSnapshots(p.serverId as string|undefined,p.cursor as string|undefined);
+          const inventory = await premiumClient.listCloudSnapshots(p.serverId as string|undefined,p.cursor as string|undefined);
+          const progress = premiumClient.cloudTransfers?.progress;
+          return progress ? { ...inventory, progress } : inventory;
         }
         case 'cloudSyncUpload':{
-          // Bind the initiating account before the first world read, including sign-out and back in.
-          const generation = premiumClient.accountGeneration;
-          const check = () => {
-            if (generation !== premiumClient.accountGeneration) throw new Error('Cloud account changed. Try again.');
-          };
-          const account=await premiumClient.getSessionInfo();
-          check();
-          if(!account.signedIn)throw new Error('Sign in to Cloud Sync before uploading.');
-          if(p.username!==undefined&&p.username!==account.username)throw new Error('Cloud account changed. Try again.');
-          const state=await backend.getState();
-          check();
-          const target=state.server?.id===p.serverId?state.server:null;
-          if(!target)throw new Error('Select the server you want to sync to Cloud Storage first');
-          if(target.state==='running'||target.state==='starting'||target.state==='stopping')throw new Error('Stop the server before uploading a verified Cloud Sync backup');
-          return backend.uploadCurrentSnapshot(target.id, saved => {
+          const transfer = p.transferId ? premiumClient.cloudTransfers.begin('upload', p.transferId as string) : undefined;
+          try {
+            // Bind the initiating account before the first world read, including sign-out and back in.
+            const generation = premiumClient.accountGeneration;
+            const check = () => {
+              transfer?.signal.throwIfAborted();
+              if (generation !== premiumClient.accountGeneration) throw new Error('Cloud account changed. Try again.');
+            };
+            const account=await premiumClient.getSessionInfo();
             check();
-            return uploadServerSnapshotToCloud({
-              client: premiumClient, account,
-              serverId: saved.id, serverName: saved.name, game: saved.game === 'rust' ? 'rust' : 'minecraft',
-              storeDir: saved.storeDir, snapshotId: saved.snapshotId,
-              note: (p.note as string | undefined) ?? null, passphrase: p.passphrase as string | undefined,
+            if(!account.signedIn)throw new Error('Sign in to Cloud Sync before uploading.');
+            if(p.username!==undefined&&p.username!==account.username)throw new Error('Cloud account changed. Try again.');
+            const state=await backend.getState();
+            check();
+            const target=state.server?.id===p.serverId?state.server:null;
+            if(!target)throw new Error('Select the server you want to sync to Cloud Storage first');
+            if(target.state==='running'||target.state==='starting'||target.state==='stopping')throw new Error('Stop the server before uploading a verified Cloud Sync backup');
+            return await backend.uploadCurrentSnapshot(target.id, saved => {
+              check();
+              return uploadServerSnapshotToCloud({
+                client: premiumClient, account, transfer,
+                serverId: saved.id, serverName: saved.name, game: saved.game === 'rust' ? 'rust' : 'minecraft',
+                storeDir: saved.storeDir, snapshotId: saved.snapshotId,
+                note: (p.note as string | undefined) ?? null, passphrase: p.passphrase as string | undefined,
+              });
             });
-          });
+          } finally { transfer?.finish(); }
         }
         case 'cloudSyncRestore':{
-          const generation=premiumClient.accountGeneration;
-          const account = await premiumClient.getSessionInfo();
-          const checkAccount = async () => {
-            const now = await premiumClient.getSessionInfo();
-            if (!account.signedIn || !now.signedIn || generation !== premiumClient.accountGeneration ||
-                account.username !== now.username || account.baseUrl !== now.baseUrl) {
-              throw new Error('Cloud account changed. Try again.');
-            }
-          };
-          const staging=await mkdtemp(path.join(os.tmpdir(),'seedhost-cloud-restore-'));
-          try{
-            await checkAccount();
-            const dl=await downloadCloudSnapshotToFolder({
-              client:premiumClient,
-              cloudSnapshotId:p.cloudSnapshotId as string,
-              destinationDir:staging,
-              passphrase:p.passphrase as string|undefined,
-            });
-            await checkAccount();
-            const inventory = await premiumClient.listCloudSnapshots();
-            let saved = inventory.snapshots.find(snap => snap.id === p.cloudSnapshotId);
-            if (!saved && inventory.nextCursor) {
+          const transfer = p.transferId ? premiumClient.cloudTransfers.begin('restore', p.transferId as string) : undefined;
+          try {
+            const generation=premiumClient.accountGeneration;
+            const account = await premiumClient.getSessionInfo();
+            const checkAccount = async () => {
+              transfer?.signal.throwIfAborted();
+              const now = await premiumClient.getSessionInfo();
+              if (!account.signedIn || !now.signedIn || generation !== premiumClient.accountGeneration ||
+                  account.username !== now.username || account.baseUrl !== now.baseUrl) {
+                throw new Error('Cloud account changed. Try again.');
+              }
+            };
+            const staging=await mkdtemp(path.join(os.tmpdir(),'seedhost-cloud-restore-'));
+            try{
               await checkAccount();
-              saved = (await premiumClient.listCloudSnapshots(undefined, undefined, p.cloudSnapshotId as string)).snapshots.find(snap => snap.id === p.cloudSnapshotId);
+              const dl=await downloadCloudSnapshotToFolder({
+                client:premiumClient, transfer,
+                cloudSnapshotId:p.cloudSnapshotId as string,
+                destinationDir:staging,
+                passphrase:p.passphrase as string|undefined,
+              });
+              await checkAccount();
+              const inventory = await premiumClient.listCloudSnapshots(undefined, undefined, undefined, transfer?.signal);
+              let saved = inventory.snapshots.find(snap => snap.id === p.cloudSnapshotId);
+              if (!saved && inventory.nextCursor) {
+                await checkAccount();
+                saved = (await premiumClient.listCloudSnapshots(undefined, undefined, p.cloudSnapshotId as string, transfer?.signal)).snapshots.find(snap => snap.id === p.cloudSnapshotId);
+              }
+              await checkAccount();
+              // The slow list above is the last network wait. Files unpacked and verified before it must still be exactly those.
+              await dl.verifyUnchanged();
+              if (!saved || saved.sha256 !== dl.sha256 || saved.game !== dl.game) {
+                throw new Error('The selected cloud backup could not be verified. Reopen Cloud backups and try again.');
+              }
+              transfer?.startRestore();
+              if(dl.game==='minecraft'){
+                const {serverId,needsSetup}=await backend.restoreCloudBackup(staging,saved.serverName,checkAccount,dl.verifyUnchanged);
+                return {restored:true,game:'minecraft',serverId,fileCount:dl.fileCount,detail:needsSetup?`The world is back in your library, but it needs setting up before it can start: ${needsSetup}`:'The world is back in your library, ready to start.'};
+              }
+              const {serverId,fileCount}=await backend.restoreRustCloudBackup(staging,checkAccount,dl.verifyUnchanged);
+              return {restored:true,game:'rust',serverId,fileCount,detail:'Restored Rust saves & config from Cloud Sync. Press Download Rust files on its Overview before you start it.'};
+            }finally{
+              await rm(staging,{recursive:true,force:true}).catch(()=>undefined);
             }
-            await checkAccount();
-            // The slow list above is the last network wait. Files unpacked and verified before it must still be exactly those.
-            await dl.verifyUnchanged();
-            if (!saved || saved.sha256 !== dl.sha256 || saved.game !== dl.game) {
-              throw new Error('The selected cloud backup could not be verified. Reopen Cloud backups and try again.');
-            }
-            if(dl.game==='minecraft'){
-              const {serverId,needsSetup}=await backend.restoreCloudBackup(staging,saved.serverName,checkAccount,dl.verifyUnchanged);
-              return {restored:true,game:'minecraft',serverId,fileCount:dl.fileCount,detail:needsSetup?`The world is back in your library, but it needs setting up before it can start: ${needsSetup}`:'The world is back in your library, ready to start.'};
-            }
-            const {serverId,fileCount}=await backend.restoreRustCloudBackup(staging,checkAccount,dl.verifyUnchanged);
-            return {restored:true,game:'rust',serverId,fileCount,detail:'Restored Rust saves & config from Cloud Sync. Press Download Rust files on its Overview before you start it.'};
-          }finally{
-            await rm(staging,{recursive:true,force:true}).catch(()=>undefined);
-          }
+          } finally { transfer?.finish(); }
         }
         case 'cloudSyncDelete':return premiumClient.deleteCloudSnapshot(p.cloudSnapshotId as string);
+        case 'cloudSyncCancel':return premiumClient.cloudTransfers.cancel(p.transferId as string);
         case 'agentHelperState':return agentHelper.getState();
         case 'agentHelperSend':return agentHelper.sendUserMessage(p.prompt as string);
         case 'agentHelperApprove':return agentHelper.approveProposal(p.proposalId as string,{stopAndRestartIfRunning:Boolean(p.stopAndRestartIfRunning)});

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { durableWriteJson } from './atomic-fs.js';
-import { reportTransfer, type CloudTransfer } from './cloud-transfer.js';
+import { CloudTransfers, reportTransfer, type CloudProgressEvent, type CloudTransfer } from './cloud-transfer.js';
 import { plainMessage } from './plain-errors.js';
 import type { IdentityVault } from './identity-store.js';
 import {
@@ -181,6 +181,12 @@ export class PremiumClient {
   private sessionWrites = Promise.resolve();
   private accountEpoch = 0;
   private signedOut = false;
+  readonly cloudTransfers: CloudTransfers;
+
+  private advanceAccount(): void {
+    this.accountEpoch++;
+    this.cloudTransfers.disconnect();
+  }
 
   get accountGeneration(): number { return this.accountEpoch; }
 
@@ -197,8 +203,10 @@ export class PremiumClient {
 
   constructor(
     private readonly root: string,
-    private readonly options: { baseUrl?: string; vault?: IdentityVault; directoryUser?: () => Promise<string | null> } = {},
+    private readonly options: { baseUrl?: string; vault?: IdentityVault; directoryUser?: () => Promise<string | null>;
+      onCloudProgress?: (progress: CloudProgressEvent) => void } = {},
   ) {
+    this.cloudTransfers = new CloudTransfers(options.onCloudProgress);
     this.sessionFile = path.join(root, 'premium-session.json');
     if (options.baseUrl) this.baseUrlOverride = validatePremiumBaseUrl(options.baseUrl);
   }
@@ -219,7 +227,7 @@ export class PremiumClient {
 
   setBaseUrl(url: string): string {
     const next = validatePremiumBaseUrl(url);
-    if (next !== this.baseUrlOverride) this.accountEpoch++;
+    if (next !== this.baseUrlOverride) this.advanceAccount();
     this.baseUrlOverride = next;
     return next;
   }
@@ -412,7 +420,7 @@ export class PremiumClient {
     return token;
   }
 
-  private async requestJson<T>(method: string, route: string, body?: unknown, auth = true): Promise<T> {
+  private async requestJson<T>(method: string, route: string, body?: unknown, auth = true, signal?: AbortSignal): Promise<T> {
     const epoch = this.accountEpoch;
     const baseUrl = await this.resolveBaseUrl();
     const headers: Record<string, string> = { accept: 'application/json' };
@@ -423,8 +431,7 @@ export class PremiumClient {
     const owner = this.sessionCache?.username;
     if (body !== undefined) headers['content-type'] = 'application/json';
     const res = await fetch(`${baseUrl}${route}`, {
-      method,
-      headers,
+      method, headers, signal, redirect: 'error',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, any>;
@@ -501,7 +508,7 @@ export class PremiumClient {
       this.checkAccount(epoch);
       this.signedOut = false;
       this.baseUrlOverride = baseUrl;
-      if (prev?.baseUrl !== baseUrl || (prev.username !== account && !previous.includes(prev.username))) this.accountEpoch++;
+      if (prev?.baseUrl !== baseUrl || (prev.username !== account && !previous.includes(prev.username))) this.advanceAccount();
     });
     return data.subscription as PremiumSubscriptionView;
   }
@@ -509,7 +516,7 @@ export class PremiumClient {
   /** Fence stale redemptions before a directory login is announced. A previous key and its backup preference
    * remain available only to the server-confirmed owner (including a verified rename) on successful relinking. */
   async beginDirectoryLogin(username: string): Promise<void> {
-    this.accountEpoch++;
+    this.advanceAccount();
     await this.commitSession(async () => {
       const saved = await this.readSession();
       if (!saved || saved.username === username || !saved.expiresAt) return;
@@ -522,7 +529,7 @@ export class PremiumClient {
   async signOut(): Promise<void> {
     // Fence the previous login synchronously, even if preserving its only key is slow or fails.
     this.signedOut = true;
-    this.accountEpoch++;
+    this.advanceAccount();
     await this.commitSession(async () => {
       await this.keepSyncKey(await this.readSession());
       await rm(this.sessionFile, { force: true });
@@ -633,12 +640,13 @@ export class PremiumClient {
 
   // ---- Cloud Sync ----
 
-  async listCloudSnapshots(serverId?: string, cursor?: string, id?: string): Promise<CloudInventory> {
+  async listCloudSnapshots(serverId?: string, cursor?: string, id?: string, signal?: AbortSignal): Promise<CloudInventory> {
     const search = new URLSearchParams();
     if (serverId) search.set('serverId', serverId);
     if (cursor) search.set('before', cursor);
     if (id) search.set('id', id);
-    const list = await this.requestJson<CloudInventory>('GET', `/v1/cloud-sync/snapshots${search.size ? '?' + search : ''}`);
+    const list = await this.requestJson<CloudInventory>('GET', `/v1/cloud-sync/snapshots${search.size ? '?' + search : ''}`, undefined, true, signal);
+    signal?.throwIfAborted();
     if (!Array.isArray(list?.snapshots) || list.snapshots.some(row => !row || (row.username !== undefined && row.username !== this.sessionCache?.username))) {
       throw new Error('Cloud Sync could not confirm the backup list. Try again.');
     }

@@ -28,7 +28,7 @@ const METHODS=new Set(['updateAllMods','renameSnapshot','addPackToLauncher','imp
   // Rust dedicated server methods
   'createRustServer','updateRustServer','getRustInfo','updateRustConfig','setRustModFramework','wipeRustServer','listRustPlugins','pickInstallRustPlugin','installRustPluginSource','setRustPluginEnabled','removeRustPlugin','readRustPluginConfig','writeRustPluginConfig','reloadRustPlugin','rustPlayerList','rustAdminAction','rustPublicAddressStatus','rustPublicAddressEnable','rustPublicAddressDisable',
   // SeedHost Premium, Cloud Sync, and DeepSeek Agentic Server Engineer methods
-  'premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncDelete','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperSetAutoApprove']);
+  'premiumQuote','premiumCheckout','premiumVerifyCheckout','premiumSetAutoSync','cloudGroupStatus','cloudKeepGroup','cloudSyncList','cloudSyncUpload','cloudSyncRestore','cloudSyncCancel','cloudSyncDelete','agentHelperSend','agentHelperApprove','agentHelperReject','agentHelperSetAutoApprove']);
 function boundedString(v:unknown,max:number):v is string{return typeof v==='string'&&v.length<=max&&!v.includes('\0');}
 function fingerprint(v:unknown):v is string{return typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);}
 function locationToken(v:unknown):v is string|null{return v===null||(typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v));}
@@ -556,18 +556,23 @@ export function validateCall(method:unknown,payload:unknown,senderUrl:string,exp
       if(Object.keys(p).some(k=>k!=='serverId'&&k!=='cursor')||(p.serverId!=null&&!isServerId(p.serverId))||('cursor' in p&&!isServerId(p.cursor)))throw new Error('Invalid Cloud Sync filter');
       return {serverId:typeof p.serverId==='string'?p.serverId:undefined,...(p.cursor?{cursor:p.cursor}:{})};
     case 'cloudSyncUpload':{
-      const allowed=new Set(['serverId','username','note','passphrase']);
+      const allowed=new Set(['serverId','username','note','passphrase','transferId']);
+      if ('transferId' in p && !isServerId(p.transferId)) throw new Error('Invalid Cloud Sync transfer id');
       if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.serverId))throw new Error('Invalid Cloud Sync upload request');
       if('note' in p&&p.note!==undefined&&p.note!==null&&!boundedString(p.note,200))throw new Error('Invalid backup note');
       if('passphrase' in p&&p.passphrase!==undefined&&p.passphrase!==null&&!boundedString(p.passphrase,256))throw new Error('Invalid sync passphrase');
-      return {serverId:p.serverId,...('username' in p?{username:accountUsername(p.username)}:{}),...(typeof p.note==='string'?{note:p.note}:{}),...(typeof p.passphrase==='string'&&p.passphrase?{passphrase:p.passphrase}:{})};
+      return {serverId:p.serverId,...('username' in p?{username:accountUsername(p.username)}:{}),...(typeof p.note==='string'?{note:p.note}:{}),...(typeof p.passphrase==='string'&&p.passphrase?{passphrase:p.passphrase}:{}),...(p.transferId?{transferId:p.transferId}:{})};
     }
     case 'cloudSyncRestore':{
-      const allowed=new Set(['cloudSnapshotId','passphrase']);
+      const allowed=new Set(['cloudSnapshotId','passphrase','transferId']);
+      if ('transferId' in p && !isServerId(p.transferId)) throw new Error('Invalid Cloud Sync transfer id');
       if(Object.keys(p).some(k=>!allowed.has(k))||!isServerId(p.cloudSnapshotId))throw new Error('Invalid Cloud Sync restore request');
       if('passphrase' in p&&p.passphrase!==undefined&&p.passphrase!==null&&!boundedString(p.passphrase,256))throw new Error('Invalid sync passphrase');
-      return {cloudSnapshotId:p.cloudSnapshotId,...(typeof p.passphrase==='string'&&p.passphrase?{passphrase:p.passphrase}:{})};
+      return {cloudSnapshotId:p.cloudSnapshotId,...(typeof p.passphrase==='string'&&p.passphrase?{passphrase:p.passphrase}:{}),...(p.transferId?{transferId:p.transferId}:{})};
     }
+    case 'cloudSyncCancel':
+      if(Object.keys(p).join(',')!=='transferId'||!isServerId(p.transferId))throw new Error('Invalid Cloud Sync transfer id');
+      return {transferId:p.transferId};
     case 'cloudSyncDelete':
       if(Object.keys(p).join(',')!=='cloudSnapshotId'||!isServerId(p.cloudSnapshotId))throw new Error('Invalid Cloud Sync snapshot id');
       return {cloudSnapshotId:p.cloudSnapshotId};
