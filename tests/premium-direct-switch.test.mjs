@@ -18,7 +18,7 @@ async function setup(t, initial='pine_a') {
   const root = await mkdtemp(path.join(process.env.TMPDIR,'link-switch-'));
   t.after(()=>rm(root,{recursive:true,force:true,maxRetries:5}));
   const baseUrl = 'http://127.0.0.1:0';
-  const open = () => new PremiumClient(root,{baseUrl});
+  const open = directoryUser => new PremiumClient(root, { baseUrl, directoryUser });
   const premium = open();
   let user=initial;
   const reads=[], gates=new Map();
@@ -51,6 +51,7 @@ async function setup(t, initial='pine_a') {
     if(route==='/v1/cloud/groups') return Response.json({ entitled:true, quotaBytes:20,usedBytes:10,groups:[{group:pin,label:owner+'-private'}] });
     if(route==='/v1/cloud-sync/snapshots') return Response.json({ snapshots:[{id:owner+'-private'}] });
     if(route==='/v1/subscription')return Response.json({username:owner});
+    if(route==='/v1/agent/chat')return Response.json({content:owner+'-reply',toolCalls:[]});
     if(route==='/v1/subscription/portal')return Response.json({portalUrl:'https://example.invalid/'+owner});
     assert.fail('unexpected fixture route '+route);
   });
@@ -61,7 +62,7 @@ return { link:linkPremium, async call(method,p={}) {switch(method){${cases}}}};`
   const cloud=()=>call('cloudGroupStatus',{fingerprint:pin});
   const list=()=>call('cloudSyncList');
   const reopen=async()=> (await open().getSessionInfo()).username;
-  return {call,link:handlers.link,accounts,premium,reads,delay,switchTo,cloud,list,reopen};
+  return {call,link:handlers.link,accounts,premium,reads,delay,switchTo,cloud,list,reopen,open};
 }
 const timeout = { timeout:8000 };
 
@@ -203,5 +204,40 @@ for(const change of ['none','logout','other user','A-B-A']) {
     const result=await link;
     assert.equal(result?.portalUrl,change==='none'?'https://example.invalid/pine_a':undefined);
     assert.equal(f.reads.filter(item=>item.route==='/v1/subscription/portal').length,1);
+  });
+}
+
+for (const route of ['/v1/cloud/groups', '/v1/agent/chat']) {
+  for (const change of ['none', 'sign out', 'switch back']) {
+    test(`An in-flight ${route} write belongs to one login: ${change}`, timeout, async t => {
+      const f = await setup(t); await f.link();
+      const hold = f.delay(route);
+      const result = route.endsWith('groups') ? f.premium.startCloudGroup('fixture', 'ridge')
+        : f.premium.chatAgent({ messages: [{ role: 'user', content: 'Inspect' }] });
+      await hold.started;
+      try {
+        if (change === 'sign out') await f.call('accountLogout');
+        if (change === 'switch back') { await f.switchTo('lake_b'); await f.switchTo('pine_a'); }
+      } finally { hold.release(); }
+      if (change === 'none') assert.match(JSON.stringify(await result), /pine_a/);
+      else await assert.rejects(result, /account changed/i);
+      assert.equal(f.reads.filter(item => item.route === route).length, 1, 'a write must not be replayed');
+    });
+  }
+}
+
+for (const route of ['/v1/cloud/groups', '/v1/subscription/portal', '/v1/agent/chat']) {
+  test(`Premium checks directory identity again when ${route} finishes`, timeout, async t => {
+    const f = await setup(t); await f.link();
+    let name = 'pine_a';
+    const client = f.open(async () => name);
+    const hold = f.delay(route);
+    const request = route.endsWith('groups') ? client.cloudGroups() : route.endsWith('portal')
+      ? client.billingPortal() : client.chatAgent({ messages: [{ role: 'user', content: 'Inspect' }] });
+    await hold.started;
+    // The account file can change before the Premium link receives its sign-out event.
+    name = 'lake_b';
+    hold.release();
+    await assert.rejects(request, /account changed/i);
   });
 }

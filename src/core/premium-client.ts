@@ -259,10 +259,10 @@ export class PremiumClient {
   }
 
   // The local directory identity can change before the desktop notifies Premium.
-  // Recheck both it and the generation after an in-flight cloud request completes.
-  private async confirmCloudOwner(epoch: number, owner: string | undefined): Promise<void> {
+  // A write may already have landed. Never show its result or link to a different login.
+  private async confirmOwner(epoch: number, owner: string | undefined, what = 'Cloud backups'): Promise<void> {
     if (!owner || !await this.sameDirectoryUser(owner) || epoch !== this.accountEpoch || this.sessionCache?.username !== owner) {
-      throw new Error('Account changed. Check Cloud backups on the original account before continuing.');
+      throw new Error(`Account changed. Check ${what} on the original account before continuing.`);
     }
   }
 
@@ -295,7 +295,7 @@ export class PremiumClient {
       this.checkAccount(epoch);
       const next = { ...stored, autoSyncOnStop: Boolean(enabled) };
       try {
-        await this.writeSession(next, () => this.confirmCloudOwner(epoch, stored.username));
+        await this.writeSession(next, () => this.confirmOwner(epoch, stored.username));
         if (await readFile(this.sessionFile, 'utf8') !== JSON.stringify(next)) {
           throw new Error('Cloud Sync could not confirm the saved setting. Check it before continuing.');
         }
@@ -394,11 +394,10 @@ export class PremiumClient {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, any>;
-    if (auth && route.startsWith('/v1/cloud-sync/')) await this.confirmCloudOwner(epoch, owner);
-    if (auth && method === 'GET') this.checkAccount(epoch);
-    if (auth && route.startsWith('/v1/subscription/') && epoch !== this.accountEpoch) {
-      // A billing action might already have been accepted. Do not open its link or tell the next user to repeat it.
-      throw new Error('Your account changed. Check your plan before continuing.');
+    if (auth) {
+      const what = route.startsWith('/v1/subscription') ? 'your plan' : route.startsWith('/v1/cloud/') ? 'your groups'
+        : route.startsWith('/v1/agent/') ? 'Server Engineer' : 'Cloud backups';
+      await this.confirmOwner(epoch, owner, what);
     }
     if (!res.ok) {
       throw new PremiumApiError(String(data?.error ?? `Premium request failed (HTTP ${res.status})`), res.status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
@@ -492,7 +491,7 @@ export class PremiumClient {
     const epoch = this.accountEpoch;
     const subscription = await this.requestJson<PremiumSubscriptionView>('GET', '/v1/subscription');
     const owner = this.sessionCache?.username;
-    if (!owner || subscription?.username !== owner || !await this.sameDirectoryUser(owner)) {
+    if (!owner || subscription?.username !== owner) {
       throw new Error('Could not confirm Premium for this account. Retry Premium.');
     }
     this.checkAccount(epoch);
@@ -623,9 +622,9 @@ export class PremiumClient {
       'x-seedhost-snapshot-id': meta.snapshotId,
       'x-seedhost-encrypted': meta.encrypted ? '1' : '0',
       ...(meta.note ? { 'x-seedhost-note': encodeURIComponent(meta.note) } : {}),
-    }, payload, () => this.confirmCloudOwner(epoch, owner));
+    }, payload, () => this.confirmOwner(epoch, owner));
     // Once sent, a backup may already be saved. Never replay it or claim it for a new account.
-    await this.confirmCloudOwner(epoch, owner);
+    await this.confirmOwner(epoch, owner);
     if (status < 200 || status > 299) {
       throw new PremiumApiError(String(data?.error ?? `Cloud Sync upload failed (HTTP ${status})`), status, typeof data?.requiredAddon === 'string' ? data.requiredAddon : undefined);
     }
@@ -657,7 +656,7 @@ export class PremiumClient {
     await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), async function* (source: AsyncIterable<Buffer>) {
       for await (const chunk of source) { hash.update(chunk); yield chunk; }
     }, createWriteStream(target, { flags: 'wx', mode: 0o600 }));
-    await this.confirmCloudOwner(epoch, owner);
+    await this.confirmOwner(epoch, owner);
     const sha256 = String(res.headers.get('x-seedhost-sha256') ?? '');
     const actual = hash.digest('hex');
     if (sha256 && actual !== sha256) {
