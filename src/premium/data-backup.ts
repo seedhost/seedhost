@@ -10,6 +10,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { cacheIntact, overCapacity, RecoveryWorlds, type BackupFile } from './recovery-worlds.js';
 import { BackupJournal, backupWriter, LATEST, PREFIX, type Archive, type Latest } from './backup-journal.js';
 import type { CloudObjectStore } from './storage.js';
+import { UPLOAD_ORIGIN } from './upload-cleanup.js';
 import type { IdentityVault } from '../core/identity-store.js';
 
 export const RECOVERY_HOLD = 'review-restored-groups.txt';
@@ -345,6 +346,9 @@ async function requireVacant(root: string, top: string, published = false): Prom
   // A database recovered beside a previous database's WAL/journal is not a clean restore.
   // A journal appearing after publication may belong to a live DB: don't move it away.
   const names = published ? [] : [top];
+  // A point-in-time database must never inherit the former writer's permission
+  // to remove objects that might have been admitted after capture.
+  if (top === 'premium.sqlite') names.push(UPLOAD_ORIGIN);
   if (top.endsWith('.sqlite')) names.push(`${top}-wal`, `${top}-shm`, `${top}-journal`);
   for (const name of names) if (!await absent(path.join(root, name))) {
     throw new Error(`This folder already has server data (${name}); restore into an empty folder`);
@@ -382,6 +386,9 @@ export async function restoreDataBackup(input: { root: string; store: CloudObjec
   const blob = await input.store.getObject(name);
   if (!blob) throw new Error(`The backup ${name} is missing`);
   const archived = unseal(input.key, blob);
+  if (archived.some(file => file.path.split('/')[0]!.toLowerCase() === UPLOAD_ORIGIN)) {
+    throw new Error('A recovery archive cannot replace the Cloud Sync cleanup identity.');
+  }
   if (latest && (latest.bytes !== blob.length || latest.contentSha256 !== recordsDigest(archived))) {
     throw new Error('The restored server records do not match the latest backup index');
   }

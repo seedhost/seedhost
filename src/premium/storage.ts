@@ -7,10 +7,10 @@ import { durableWriteFile, renameRetryingWindowsLock, syncDirectory } from '../c
 
 export interface CloudObjectStore {
   putFile(key: string, file: string, digest: string): Promise<void>;
-  openStream(key: string): Promise<Readable | null>;
+  openStream(key: string, signal?: AbortSignal): Promise<Readable | null>;
   putObject(key: string, data: Buffer, contentType?: string): Promise<void>;
   getObject(key: string): Promise<Buffer | null>;
-  deleteObject(key: string): Promise<void>;
+  deleteObject(key: string, signal?: AbortSignal): Promise<void>;
   listBackupArchives?(): Promise<string[]>;
   /** Identity of an immutable, locally written archive, or undefined for a full reread. */
   archiveRevision?(key: string): Promise<string | undefined>;
@@ -212,9 +212,9 @@ export class S3CompatObjectStore implements CloudObjectStore {
     if (!res.ok) throw new Error(`S3/R2 PUT failed (HTTP ${res.status})`);
   }
 
-  async openStream(key: string): Promise<Readable | null> {
+  async openStream(key: string, signal?: AbortSignal): Promise<Readable | null> {
     const { url, headers } = this.signHeaders('GET', key, Buffer.alloc(0));
-    const res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(30 * 60 * 1000) });
+    const res = await fetch(url, { headers, redirect: 'error', signal: signal ?? AbortSignal.timeout(30 * 60 * 1000) });
     if (!res.ok || !res.body) {
       await res.body?.cancel();
       if (res.status === 404) return null;
@@ -237,9 +237,10 @@ export class S3CompatObjectStore implements CloudObjectStore {
     return Buffer.from(await res.arrayBuffer());
   }
 
-  async deleteObject(key: string): Promise<void> {
+  async deleteObject(key: string, signal?: AbortSignal): Promise<void> {
     const { url, headers } = this.signHeaders('DELETE', key, Buffer.alloc(0));
-    const res = await fetch(url, { method: 'DELETE', headers });
+    const res = await fetch(url, { method: 'DELETE', headers, redirect: 'error', signal });
+    await res.body?.cancel();
     if (!res.ok && res.status !== 404) throw new Error(`S3/R2 DELETE failed (HTTP ${res.status})`);
   }
 }

@@ -34,6 +34,15 @@ export interface AiUsageRecord {
   updatedAt: number;
 }
 
+export interface CloudUpload {
+  objectKey: string;
+  serverId: string;
+  snapshotId: string;
+  sizeBytes: number;
+  sha256: string;
+  origin: string;
+}
+
 export interface CloudSnapshotRecord {
   id: string;
   username: string;
@@ -114,6 +123,24 @@ export class PremiumStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_cloud_snapshots_user ON cloud_snapshots(username, created_at DESC);
+      CREATE TABLE IF NOT EXISTS cloud_uploads (
+        object_key TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        server_id TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        retry_after INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cloud_uploads_user ON cloud_uploads(username);
+      -- A committed snapshot replaces its reservation in the same SQLite statement,
+      -- even if the process never sees the insert receipt.
+      CREATE TRIGGER IF NOT EXISTS admit_cloud_upload AFTER INSERT ON cloud_snapshots
+      BEGIN
+        DELETE FROM cloud_uploads WHERE object_key = NEW.object_key AND username = NEW.username
+          AND sha256 = NEW.sha256 AND size_bytes = NEW.size_bytes;
+      END;
       CREATE TABLE IF NOT EXISTS checkout_attempts (
         username TEXT PRIMARY KEY,
         attempt_id TEXT NOT NULL UNIQUE,
@@ -188,7 +215,7 @@ export class PremiumStore {
     // First visit since accounts have IDs: collect what earlier names of this account hold.
     for (const name of identity.previous) {
       if (name === identity.username || this.accountIdOf(name)) continue;
-      const held = ['premium_users', 'cloud_snapshots', 'ai_usage', 'checkout_attempts']
+      const held = ['premium_users', 'cloud_snapshots', 'cloud_uploads', 'ai_usage', 'checkout_attempts']
         .some(table => this.db.prepare(`SELECT 1 FROM ${table} WHERE username = ? LIMIT 1`).get(name));
       if (held) moves.push({ from: name, to: identity.username });
     }
@@ -213,6 +240,7 @@ export class PremiumStore {
           reserved_micro_usd = reserved_micro_usd + excluded.reserved_micro_usd`).run(to, from);
       this.db.prepare('DELETE FROM ai_usage WHERE username = ?').run(from);
       this.db.prepare('UPDATE cloud_snapshots SET username = ? WHERE username = ?').run(to, from);
+      this.db.prepare('UPDATE cloud_uploads SET username = ? WHERE username = ?').run(to, from);
       this.db.prepare('UPDATE sessions SET username = ? WHERE username = ?').run(to, from);
       this.db.prepare('UPDATE OR IGNORE checkout_attempts SET username = ? WHERE username = ?').run(to, from);
       if (account) this.linkAccount(account, to);
@@ -464,8 +492,36 @@ export class PremiumStore {
   // ---- Cloud Sync Snapshots ----
 
   getCloudSyncUsageBytes(username: string): number {
-    const row = this.db.prepare('SELECT COALESCE(SUM(size_bytes), 0) AS total FROM cloud_snapshots WHERE username = ?').get(username.toLowerCase()) as { total: number };
-    return Number(row?.total ?? 0);
+    const name = username.toLowerCase();
+    const row = this.db.prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS total FROM (
+      SELECT size_bytes FROM cloud_snapshots WHERE username = ? UNION ALL
+      SELECT size_bytes FROM cloud_uploads WHERE username = ?
+    )`).get(name, name) as { total: number };
+    return Number(row.total);
+  }
+
+  reserveCloudUpload(username: string, upload: CloudUpload, retryAfter: number): void {
+    this.db.prepare(`INSERT INTO cloud_uploads
+      (object_key, username, server_id, snapshot_id, size_bytes, sha256, origin, retry_after)
+      VALUES (?,?,?,?,?,?,?,?)`).run(upload.objectKey, username, upload.serverId, upload.snapshotId,
+        upload.sizeBytes, upload.sha256, upload.origin, retryAfter);
+  }
+
+  pendingCloudUploads(after: string, now: number): CloudUpload[] {
+    return this.db.prepare(`SELECT object_key AS objectKey, server_id AS serverId, snapshot_id AS snapshotId,
+      size_bytes AS sizeBytes, sha256, origin FROM cloud_uploads
+      WHERE retry_after <= ? AND object_key > ? ORDER BY object_key LIMIT 32`).all(now, after) as unknown as CloudUpload[];
+  }
+
+  scheduleUploadCleanup(upload: CloudUpload, retryAfter: number): boolean {
+    return this.db.prepare(`UPDATE cloud_uploads SET retry_after = ?
+      WHERE object_key = ? AND origin = ? AND sha256 = ? AND size_bytes = ?`)
+      .run(retryAfter, upload.objectKey, upload.origin, upload.sha256, upload.sizeBytes).changes === 1;
+  }
+
+  finishUploadCleanup(upload: CloudUpload): void {
+    this.db.prepare('DELETE FROM cloud_uploads WHERE object_key = ? AND origin = ? AND sha256 = ? AND size_bytes = ?')
+      .run(upload.objectKey, upload.origin, upload.sha256, upload.sizeBytes);
   }
 
   listCloudSnapshots(username: string, serverId?: string): CloudSnapshotRecord[] {
