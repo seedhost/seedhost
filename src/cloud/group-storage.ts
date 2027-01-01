@@ -31,7 +31,7 @@ const digest = /^[a-f0-9]{64}$/;
 const removalKey = /^(?:objects\/[a-f0-9]{64}|snapshots\/[a-f0-9]{64}\.json)$/;
 const clearingSpace = `SeedHost Cloud is still clearing a previous copy. This world stays on the host's PC. Try again in a few minutes.`;
 
-function tierState(text: string, prefix: string): TierState {
+export function tierState(text: string, prefix: string): TierState {
   const state = JSON.parse(text) as TierState;
   const sizes = (map: Record<string, number>, pattern: RegExp) => map && typeof map === 'object' && !Array.isArray(map)
     && Object.entries(map).every(([key, size]) => pattern.test(key) && Number.isSafeInteger(size) && size >= 0);

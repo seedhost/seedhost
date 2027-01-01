@@ -1,0 +1,167 @@
+// A service archive must stand on its own. Live group rotation, hand-back and
+// solo snapshot removal can all retire keys before even the next backup runs.
+import { createHash, X509Certificate } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import { tierState } from '../cloud/group-storage.js';
+import { parseManifest } from '../core/snapshots.js';
+import { LocalDiskObjectStore, type CloudObjectStore } from './storage.js';
+
+export interface BackupFile { path: string; data: Buffer; cacheKey?: string }
+interface Reference { key: string; size: number; hash: string; solo?: boolean }
+interface CatalogEntry { group: string; root: string; releasedAt?: number }
+const hex = /^[a-f0-9]{64}$/;
+const groupPath = /^(cloud\/groups\/[A-Za-z0-9_-]+)\/(ownership\.sqlite|cloud-storage\.json)$/;
+const soloPath = /^users\/[A-Za-z0-9_.-]+\/worlds\/([a-f0-9]{32})\/([a-f0-9]{64})-[a-f0-9-]{36}\.shsync$/;
+const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+
+export const overCapacity = 'The server backup is too large. Any previous recovery point was kept. Check backup storage and make a separate synchronized copy before retrying.';
+
+// Bound even a provider that delivers more bytes than the catalog specifies.
+async function payload(store: CloudObjectStore, ref: Reference): Promise<Buffer | undefined> {
+  const stream = await store.openStream(ref.key);
+  if (!stream) return;
+  const data = Buffer.allocUnsafe(ref.size);
+  let at = 0;
+  for await (const part of stream) {
+    if (at + part.length > ref.size) return;
+    data.set(part, at);
+    at += part.length;
+  }
+  if (at === ref.size && sha(data) === ref.hash) return data;
+}
+
+/** Supply only a verified remote cache hit. An outage during restore must
+ * never prevent a complete archive from restoring to independent storage. */
+export async function cacheIntact(store: CloudObjectStore, file: BackupFile): Promise<boolean> {
+  if (!file.cacheKey) return false;
+  try {
+    const hash = sha(file.data);
+    if (!file.path.endsWith(`/store/objects/${hash}`) || !file.cacheKey.endsWith(`/objects/${hash}`)) return false;
+    return !!await payload(store, { key: file.cacheKey, size: file.data.length, hash });
+  } catch { return false; }
+}
+
+export class RecoveryWorlds {
+  private readonly heads = new Map<string, string>();
+  private readonly required = new Map<string, Reference>();
+  readonly cached = new Set<string>();
+
+  // Read the actual VACUUM image, not the changing live database. A completed
+  // ownership transaction can precede both the tier queue and its first upload.
+  capture(rel: string, db: DatabaseSync): void {
+    if (rel === 'premium.sqlite') {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_snapshots'").get()) return;
+      const rows = db.prepare('SELECT object_key, server_id, snapshot_id, size_bytes, sha256 FROM cloud_snapshots ORDER BY object_key');
+      for (const row of rows.iterate()) {
+        const key = String(row.object_key), match = soloPath.exec(key);
+        if (!match || key.includes('..') || match[1] !== row.server_id || match[2] !== row.snapshot_id) {
+          throw new Error('A world backup record does not match its storage key');
+        }
+        this.require(`objects/${key}`, { key, size: Number(row.size_bytes), hash: String(row.sha256), solo: true });
+      }
+    } else if (groupPath.test(rel) && rel.endsWith('/ownership.sqlite')) {
+      const row = db.prepare('SELECT data FROM ownership WHERE id=1').get();
+      if (row) this.heads.set(path.posix.dirname(rel), JSON.parse(String(row.data)).snapshotId);
+    }
+  }
+
+  private require(rel: string, ref: Reference): void {
+    const other = this.required.get(rel);
+    if (!Number.isSafeInteger(ref.size) || ref.size < 0 || !hex.test(ref.hash)
+        || other && (other.hash !== ref.hash || other.key !== ref.key || other.size !== ref.size)) {
+      throw new Error(`Inconsistent world file record: ${rel}`);
+    }
+    this.required.set(rel, ref);
+  }
+
+  private catalog(files: Map<string, Buffer>, groups: Set<string>): Map<string, CatalogEntry> {
+    const records = new Map<string, CatalogEntry>();
+    const data = files.get('cloud/cloud-groups.json');
+    if (!data) {
+      if ([...groups].some(dir => files.has(`${dir}/identity.json`))) throw new Error('Missing cloud group catalog');
+      return records;
+    }
+    let parsed;
+    try { parsed = JSON.parse(data.toString('utf8')); }
+    catch { if (!groups.size) return records; }
+    if (parsed?.version === undefined && !this.heads.size && !parsed?.groups?.some?.((g: CatalogEntry) => g?.group)) return records;
+    if (parsed?.version !== 1 || !Array.isArray(parsed.groups)) throw new Error('Damaged cloud world catalog');
+    for (const record of parsed.groups as CatalogEntry[]) {
+      // Never follow an absolute path copied from another machine.
+      const name = path.posix.basename(String(record?.root).replaceAll('\\', '/'));
+      const dir = `cloud/groups/${name}`;
+      if (!/^[A-Za-z0-9_-]+$/.test(name) || !hex.test(record?.group) || records.has(dir)
+          || !record.releasedAt && !this.heads.has(dir)) {
+        throw new Error('A cloud world is missing its group folder or ownership record');
+      }
+      if (!record.releasedAt) {
+        const config = files.get(`${dir}/relay.json`), raw = files.get(`${dir}/identity.json`);
+        const identity = raw && JSON.parse(raw.toString('utf8'));
+        const relay = config && JSON.parse(config.toString('utf8'));
+        if (!identity?.encryptedKey || identity.version !== 1
+            || identity.fingerprint !== record.group || sha(new X509Certificate(identity.certPem).raw) !== record.group
+            || relay?.version !== 1 || !Array.isArray(relay.trusted) || !Array.isArray(relay.history)) {
+          throw new Error('Missing or damaged cloud group identity or membership');
+        }
+      }
+      records.set(dir, record);
+    }
+    return records;
+  }
+
+  async include(root: string, files: BackupFile[], store: CloudObjectStore, remaining: number, verifyOnly = false) {
+    const captured = new Map(files.map(f => [f.path, f.data]));
+    const groups = new Set(this.heads.keys());
+    for (const rel of captured.keys()) if (groupPath.test(rel)) groups.add(path.posix.dirname(rel));
+    const records = this.catalog(captured, groups);
+    for (const dir of groups) {
+      const record = records.get(dir);
+      if (record?.releasedAt) continue; // Returned to the owner. Never resurrect a retired group.
+      const prefix = `groups/${record?.group ?? path.posix.basename(dir)}/`;
+      const state = captured.get(`${dir}/cloud-storage.json`);
+      const tier = state && tierState(state.toString('utf8'), prefix);
+      const ids = new Set([...(tier?.revisions.map(r => r.id) ?? []), ...(tier?.pending ?? [])]);
+      if (this.heads.has(dir)) ids.add(this.heads.get(dir)!);
+      for (const id of ids) {
+        if (typeof id !== 'string' || !hex.test(id)) throw new Error('Invalid world snapshot ID');
+        const rel = `${dir}/store/snapshots/${id}.json`;
+        const manifest = captured.get(rel) ?? captured.get(`${dir}/cloud-manifests/${id}.json`)
+          ?? await store.getObject(`${prefix}snapshots/${id}.json`);
+        if (!manifest) throw new Error(`Missing world manifest: ${id}`);
+        const snapshot = parseManifest(JSON.parse(manifest.toString('utf8')), id);
+        if (!captured.has(rel)) {
+          if (verifyOnly) throw new Error(`Missing local world manifest: ${id}`);
+          if ((remaining -= manifest.length) < 0) throw new Error(overCapacity);
+          files.push({ path: rel, data: manifest });
+        }
+        for (const { hash, size } of snapshot.files) {
+          this.require(`${dir}/store/objects/${hash}`, { key: `${prefix}objects/${hash}`, size, hash });
+        }
+      }
+    }
+    const disk = new LocalDiskObjectStore(path.join(root, 'objects'));
+    const cache = new LocalDiskObjectStore(root);
+    const missing: string[] = [];
+    for (const [rel, ref] of this.required) {
+      const copy = captured.get(rel);
+      if (copy && copy.length === ref.size && sha(copy) === ref.hash) continue;
+      if (!copy && (remaining -= ref.size) < 0) throw new Error(overCapacity);
+      // Never certify a corrupt copy that restore would put ahead of a good one.
+      let data: Buffer | undefined;
+      if (!copy) {
+        if (ref.solo && !verifyOnly) data = await payload(disk, ref);
+        // A restored copy may be the only surviving copy despite an old upload flag.
+        if (this.cached.has(rel)) data = await payload(cache, { ...ref, key: rel });
+        data ??= await payload(store, ref);
+      }
+      if (!data) {
+        if (!verifyOnly) throw new Error(`Missing or damaged world file: ${rel}. Check storage and retry. No backup was replaced.`);
+        missing.push(rel);
+      } else if (!verifyOnly) {
+        files.push({ path: rel, data, ...(!ref.solo && { cacheKey: ref.key }) });
+      }
+    }
+    return { checked: this.required.size, missing, hasGroups: records.size > 0 };
+  }
+}
