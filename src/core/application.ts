@@ -1420,6 +1420,15 @@ export class SeedHostApplication {
   private async retainCompletedBackup(server: SavedServer): Promise<void> {
     try {
       const { keep, pinned } = await this.retentionInputs(server);
+      // A fresh stopped backup unambiguously succeeds older running saves,
+      // even after a clock change. Do this migration once, never on startup.
+      const live = this.liveBackups.servers[server.id];
+      if (live?.backups.some(row => row.baseId === undefined)) {
+        const backups = live.backups.map(row => row.baseId === undefined ? { ...row, baseId: null } : row);
+        await this.commitBackupSettings(undefined, { ...this.liveBackups, servers: {
+          ...this.liveBackups.servers, [server.id]: { ...live, backups },
+        } });
+      }
       const prefs = this.serverHostingPrefs(server.id);
       const result = await pruneBackupHistory(server.storeDir, server.snapshotId, keep, prefs.backupRetentionCount, pinned, prefs.releasedSnapshots);
       if (prefs.releasedSnapshots.length) {
@@ -3895,17 +3904,44 @@ export class SeedHostApplication {
   }
 
   async mirrorLatestBackup(id: string): Promise<MirrorResult> {
-    const server = this.selectedServer(id);
-    const prefs = this.serverHostingPrefs(id);
-    if (!prefs.backupMirrorDir) throw new Error('Choose a backup mirror folder first');
+    this.selectedServer(id);
     return this.operation('mirrorLatestBackup', async () => {
-      const latest = (await this.listSnapshots()).reduce((best, row) => !best || (row.savedAt ?? 0) > (best.savedAt ?? 0) ? row : best);
+      this.assertBackupSettings();
+      const server = this.selectedServer(id);
+      const prefs = this.serverHostingPrefs(id);
+      if (!prefs.backupMirrorDir) throw new Error('Choose a backup mirror folder first');
+      const ownership = await this.ledger().statusOrNull().catch(() => undefined);
+      if (!ownership || ownership.snapshotId !== server.snapshotId) {
+        throw new Error('Cannot confirm the latest backup. Check the world’s ownership and backup records before mirroring. External copies were kept.');
+      }
+      // The browsing list deliberately skips unreadable saves. Never use it as
+      // a fallback for an action that can prune the last good external ZIP.
+      // Only a running save made on top of the current head can supersede it.
+      const live = this.liveBackups.servers[id]?.backups[0];
+      let snapshotId = server.snapshotId;
+      let competingRevision: string | undefined;
+      if (live && live.id !== snapshotId) {
+        if (live.baseId !== undefined) {
+          if (live.baseId === snapshotId) snapshotId = live.id;
+        } else {
+          // Older histories have only dates. Compare the two heads, not the
+          // timestamps of pins or unrelated revisions copied between drives.
+          await assertSafeStore(server.storeDir);
+          const head = await lstat(path.join(server.storeDir, 'snapshots', `${snapshotId}.json`)).catch(() => null);
+          if (!head?.isFile() || !Number.isFinite(head.mtimeMs) || live.at === Math.round(head.mtimeMs)) {
+            throw new Error('Cannot confirm the latest backup. Check the drive and make a new local backup before mirroring.');
+          }
+          if (live.at > Math.round(head.mtimeMs)) snapshotId = live.id;
+          competingRevision = snapshotId === live.id ? server.snapshotId : live.id;
+        }
+      }
       const res = await mirrorSnapshotToFolder({
         serverId: server.id,
         storeDir: server.storeDir,
-        snapshotId: latest.id,
+        snapshotId,
+        competingRevision,
         serverName: server.name,
-        mirrorDir: prefs.backupMirrorDir!,
+        mirrorDir: prefs.backupMirrorDir,
         forbiddenRoots: this.mirrorForbiddenRoots(),
         retentionCount: prefs.backupRetentionCount,
       });
@@ -7106,7 +7142,7 @@ export class SeedHostApplication {
     const previous = await loadManifest(server.storeDir, server.snapshotId).catch(() => null);
     const manifest = await whileSavingIsPaused(process, signal, () => createSnapshot(server.serverDir, server.storeDir, null, { exclude: excludeWhileRunning, live: { previous, signal } }));
     const entry = this.liveBackups.servers[server.id] ?? { enabled: true, backups: [] };
-    const all = [{ id: manifest.id, at: Date.now() }, ...entry.backups.filter((old) => old.id !== manifest.id)];
+    const all = [{ id: manifest.id, at: Date.now(), baseId: server.snapshotId }, ...entry.backups.filter((old) => old.id !== manifest.id)];
     const pinned = new Set(this.serverHostingPrefs(server.id).pinnedSnapshots);
     const keep = liveBackupsToKeep(all.filter((old) => !pinned.has(old.id)), this.serverHostingPrefs(server.id).backupRetentionCount);
     const next = { ...entry, backups: all.filter(old => pinned.has(old.id) || keep.includes(old)) };
