@@ -349,3 +349,55 @@ test('S02: restart after the final journal write fails settles the published sta
   await worker(s).backupNow();assert.equal(journalWrites,1);assert.deepEqual(await stored(s.store,index),published);
   await assertClean(s);
 });
+
+for (const fault of ['missing', 'truncated']) {
+  test(`S01: a ${fault} replacement at index commit is not success even before history fills`, async t => {
+    const s = await sandbox(t);
+    await write(s, 'A');
+    const a = await s.worker.backupNow();
+    const put = s.store.putObject.bind(s.store);
+    let damaged;
+    s.store.putObject = async (k,...args) => {
+      await put(k,...args);
+      if (k === index && !damaged) {
+        damaged = JSON.parse(await stored(s.store,index)).key;
+        if (fault === 'missing') await s.store.deleteObject(damaged);
+        else await put(damaged, Buffer.from('incomplete'));
+      }
+    };
+    await write(s,'B');
+    await assert.rejects(s.worker.backupNow(), /archive|storage|backup/i);
+    assert.ok(damaged); assert.notEqual(damaged,a.key);
+    assert.equal(await mark(s,undefined,'default'),'A');
+    assert.equal(await mark(s,a.key,'earlier'),'A');
+    assert.ok((await worker(s).backupNow()).uploaded);
+    assert.equal(await mark(s,undefined,'verified'),'B');
+    assert.equal(await mark(s,a.key,'before-retry'),'A');
+    assert.ok(!JSON.parse(await stored(s.store,index)).history.includes(damaged));
+  });
+}
+
+test('S01/S02: lost index acknowledgement and missing new payload do not evict a valid history entry on restart', async t => {
+  const s = await sandbox(t); await write(s,'A');
+  const a = await s.worker.backupNow();
+  const put = s.store.putObject.bind(s.store);
+  let incomplete;
+  s.store.putObject = async (key,...args) => {
+    await put(key,...args);
+    if (key === index && !incomplete) {
+      incomplete = JSON.parse(await stored(s.store,index)).key;
+      await s.store.deleteObject(incomplete);
+      throw new Error('no acknowledgement');
+    }
+  };
+  await write(s,'B');
+  await assert.rejects(s.worker.backupNow(), /no acknowledgement/);
+  await s.worker.close();
+  const before = await stored(s.store,index);
+  await worker(s).inventory();
+  assert.deepEqual(await stored(s.store,index),before,'inspection must never republish');
+  assert.ok((await worker(s).backupNow()).uploaded);
+  assert.equal(await mark(s,undefined,'now'),'B');
+  assert.equal(await mark(s,a.key,'previous'),'A');
+  assert.ok(!JSON.parse(await stored(s.store,index)).history.includes(incomplete));
+});

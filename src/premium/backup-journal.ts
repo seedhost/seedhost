@@ -42,7 +42,7 @@ export interface Latest {
 }
 export interface Archive { name: string; bytes: number; hash: string; content: string }
 interface Tracked extends Archive { created: number; retireAfter?: number }
-interface State { version: 1; history: string[]; items: Tracked[]; pending?: Latest }
+interface State { version: 1; history: string[]; items: Tracked[]; pending?: Latest; before?: Latest }
 interface Codec {
   encode: (state: State) => Buffer;
   decode: (raw: Buffer) => State;
@@ -73,7 +73,7 @@ export class BackupJournal {
 
   constructor(private store: CloudObjectStore, private codec: Codec, private log?: (message: string) => void) {}
 
-  async open(): Promise<Latest | null> {
+  async open(writer = false): Promise<Latest | null> {
     this.pointer = await this.store.getObject(LATEST);
     this.receipt = await this.store.getObject(JOURNAL);
     let latest: Latest | null;
@@ -104,7 +104,12 @@ export class BackupJournal {
       catch { throw Error(invalid); }
       const pending = this.state.pending;
       if (pending && this.pointer?.equals(Buffer.from(JSON.stringify(pending)))) {
-        // The index committed but its acknowledgement or the final journal write was lost.
+        // A committed index with a lost response is not evidence of a complete
+        // archive. Only a writer holding the reservation may repair the pointer.
+        if (writer && !await this.intact(pending)) {
+          const restored = await this.restoreBefore();
+          if (restored) return restored;
+        }
         this.settle(pending);
         this.recovered = true;
       } else if (!same(history, this.state.history)) throw Error(invalid);
@@ -126,7 +131,29 @@ export class BackupJournal {
     await this.guard();
   }
 
+  private async intact(point: Latest): Promise<boolean> {
+    const item = this.state.items.find(i => i.name === point.key);
+    return !!item && item.bytes === point.bytes && item.content === point.contentSha256
+      && (await this.inspect(point.key))?.hash === item.hash;
+  }
+
+  // Repair only this journal's in-flight index, never an unrelated or newer
+  // pointer. Leave the reservation pending: a crash on either side of this PUT
+  // is recoverable, and the usual grace and byte checks still apply.
+  private async restoreBefore(): Promise<Latest | undefined> {
+    const prior = this.state.before;
+    if (!prior || prior.key !== this.state.history.at(-1) || !same(prior.history, this.state.history)
+        || !await this.intact(prior)) return;
+    const index = Buffer.from(JSON.stringify(prior));
+    await this.guard();
+    await this.store.putObject(LATEST, index, 'application/json');
+    this.pointer = index;
+    await this.guard();
+    return prior;
+  }
+
   private settle(published: Latest) {
+    delete this.state.before;
     this.state.history = published.history;
     delete this.state.pending;
     for (const i of this.state.items) {
@@ -151,6 +178,7 @@ export class BackupJournal {
     if (!item) return;
     if (item.content === content && (await this.inspect(item.name))?.hash === item.hash) return item;
     item.retireAfter = item.created + GRACE;
+    delete this.state.before;
     delete this.state.pending;
     await this.save();
   }
@@ -165,6 +193,7 @@ export class BackupJournal {
     if (await this.inspect(name)) throw Error('The new backup name is already in use. Retry to choose a new name.');
     const history = [...this.state.history, name].slice(-keep);
     this.state.items.push({ ...item, created: createdAt });
+    if (this.pointer) this.state.before = JSON.parse(this.pointer.toString('utf8'));
     this.state.pending = { version: 1, journal: 1, key: name, bytes, contentSha256: content, createdAt, history, cloudCatalog, cloudDevice };
     await this.save(); // Before sending any archive bytes.
   }
@@ -176,6 +205,11 @@ export class BackupJournal {
     await this.store.putObject(LATEST, index, 'application/json');
     if (!(await this.store.getObject(LATEST))?.equals(index)) throw Error('The server backup index could not be verified');
     this.pointer = index;
+    if (!await this.intact(next)) {
+      const prior = await this.restoreBefore();
+      throw Error(prior ? 'The new server backup was lost or damaged. Restored the previous index. Check storage and retry.'
+        : 'The new server backup was lost or damaged. Verify the archive storage before attempting recovery.');
+    }
     this.settle(next);
     await this.save(); // Persist cleanup intent before retiring any old copy.
   }

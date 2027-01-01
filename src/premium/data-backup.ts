@@ -295,7 +295,7 @@ export class DataBackups {
     const keep = this.options.keep ?? 48;
     if (!Number.isSafeInteger(keep) || keep < 1) throw Error('Invalid backup retention limit');
     const journal = this.journal();
-    const previous = await journal.open();
+    const previous = await journal.open(true);
     // Cloud may be disabled or only the Premium database may be configured.
     // Do not let a detached volume look like a deliberate empty group list.
     const cloudCatalog = result.hasGroups;
