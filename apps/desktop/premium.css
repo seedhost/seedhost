@@ -290,40 +290,117 @@
   margin: 0;
 }
 
-/* ---- Cloud Backups Meter & List ---- */
-.premium-meter {
-  width: 100%;
-  height: 10px;
-  border-radius: var(--r-full, 999px);
-  background: var(--c-inset);
-  overflow: hidden;
+/* Cloud backups: one account budget, with creation and recovery on separate sides. */
+dialog.sheet.cloud-backups-dialog {
+  width: min(888px, 100vw - var(--s-9));
+  padding: 0 var(--s-8) var(--s-8);
+  color: var(--c-text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  scroll-padding-block-start: 140px;
 }
-
-.premium-meter-bar {
-  width: 100%;
-  height: 10px;
-  display: block;
+.cloud-backups-dialog .sheet-head { padding-block: var(--s-6) var(--s-5); gap: var(--s-4); }
+.cloud-backups-dialog :is(input:not([type="checkbox"]), select) { width: 100%; min-width: 0; }
+.cloud-backups-dialog .field-help { margin: 0; color: var(--c-text-2); font: var(--t-small); }
+.cloud-backups-dialog h3 { margin: 0; font: var(--t-heading); }
+.cloud-backups-dialog summary { color: var(--c-text-2); font: var(--t-label); cursor: pointer; padding: var(--s-2) 0; }
+.cloud-backups-dialog .summary-chevron { flex: none; color: var(--c-text-2); }
+#cloud-transfer:not([hidden]) + #cloud-sync-feedback[data-kind="info"] { display: none; }
+.cloud-backups-dialog summary:hover { color: var(--accent-text); }
+.cloud-operation { grid-column: 1 / -1; display: grid; gap: var(--s-2); }
+.cloud-operation:not(:has(#cloud-transfer:not([hidden]), #cloud-sync-feedback:not(:empty), #cloud-sync-retry:not([hidden]))),
+#cloud-sync-feedback:empty { display: none; }
+#cloud-sync-feedback { max-height: 72px; overflow-y: auto; }
+#cloud-sync-feedback[data-kind="error"], #cloud-capacity-help { color: var(--c-danger-text); }
+#cloud-sync-retry { justify-self: start; }
+#cloud-transfer, #cloud-lapse {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-5);
+  padding: var(--s-5);
+  border-radius: var(--r-md);
+  font: var(--t-label);
+  background: var(--c-surface-2);
 }
-
-.cloud-sync-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-4, 8px);
-}
-
-.cloud-row {
+#cloud-lapse { background: var(--c-attention-soft); }
+#cloud-transfer-units { color: var(--c-text-2); font: var(--t-small); }
+#cloud-transfer-bar, .premium-meter-bar { width: 100%; display: block; height: 8px; accent-color: var(--accent-text); }
+#cloud-transfer-bar { margin-top: var(--s-2); }
+.cloud-line, .cloud-legend, .cloud-row-actions, .cloud-world {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--s-5, 12px);
-  flex-wrap: wrap;
-  padding: var(--s-5, 12px) var(--s-6, 16px);
-  border-radius: var(--r-md, 10px);
-  background: var(--c-surface-2);
-  border: 1px solid var(--c-border);
+  gap: var(--s-4);
+}
+.cloud-backups-body, .cloud-totals, .cloud-history, .cloud-compose, #cloud-explorer, #cloud-key-fields, #cloud-restore-preview {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-5);
+}
+.cloud-backups-body { gap: var(--s-6); }
+.cloud-totals { gap: var(--s-4); border-bottom: 1px solid var(--c-border); padding-bottom: var(--s-5); }
+#cloud-storage-split .premium-track { height: 8px; margin: 0 0 var(--s-4); background: var(--c-inset); }
+.cloud-legend { flex-wrap: wrap; justify-content: flex-start; column-gap: var(--s-7); font: var(--t-small); color: var(--c-text-2); }
+.cloud-legend > span { display: inline-flex; align-items: center; gap: var(--s-3); }
+.cloud-legend > span::before { content: ''; width: 8px; height: 8px; background: var(--accent-text); border-radius: var(--s-1); }
+.cloud-legend > span:nth-child(2)::before { background: var(--c-info); }
+#cloud-reserved::before, #cloud-reserved-bar { background: var(--c-text-3); }
+.cloud-legend strong { color: var(--c-text); font: var(--t-label); }
+#cloud-worlds { margin-top: var(--s-4); display: grid; gap: var(--s-2); max-height: 176px; overflow: auto; }
+.cloud-world { width: 100%; border: 1px solid var(--c-border); background: var(--c-surface-2); color: var(--c-text);
+  font: var(--t-label); cursor: pointer; border-radius: var(--r-sm); padding: var(--s-3) var(--s-5); }
+.cloud-world:hover { background: var(--c-surface-3); }
+.cloud-world-name { text-align: left; }
+.cloud-world-name span { display: block; }
+.cloud-world strong { flex: none; font: var(--t-label); }
+.cloud-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--s-8); }
+.cloud-compose { border-right: 1px solid var(--c-border); padding-right: var(--s-8); }
+.cloud-backups-dialog .cloud-field { display: grid; margin: 0; gap: var(--s-2); font: var(--t-label); }
+.cloud-field :is(input, select) { font: var(--t-body); }
+#cloud-key-help { margin-top: calc(var(--s-2) * -1); }
+#cloud-sync-upload-btn { white-space: normal; height: auto; min-height: var(--h-lg); justify-content: center; padding: var(--s-4); }
+.cloud-automatic { display: grid; gap: var(--s-2); padding-top: var(--s-5); border-top: 1px solid var(--c-border); }
+.cloud-automatic .inline-check { display: flex; gap: var(--s-4); font: var(--t-label); align-items: center; }
+#cloud-retention { margin-top: var(--s-4); }
+#cloud-retention > :not(summary) { margin-top: var(--s-4); }
+#cloud-retention-save { flex: none; }
+.cloud-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(116px, 30%) auto; gap: var(--s-4); }
+.cloud-filters:not(:has(#cloud-filter-clear:not([hidden]))) { grid-template-columns: minmax(0, 1fr) minmax(116px, 30%); }
+.cloud-sync-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-4); grid-template-columns: minmax(0, 1fr); }
+.cloud-row, #cloud-restore-preview { padding: var(--s-5) var(--s-6); border-radius: var(--r-lg); background: var(--c-surface-2); }
+.cloud-copy { display: grid; gap: var(--s-2) var(--s-4); grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+.cloud-copy strong, #cloud-restore-name { font: var(--t-label); }
+.cloud-key-tag { font: var(--t-small); color: var(--c-text-2); }
+.cloud-copy > div { grid-column: 1 / -1; }
+.cloud-note, #cloud-restore-note { font: var(--t-body); margin: 0; white-space: pre-wrap; }
+.cloud-row-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: var(--s-4); }
+.cloud-row-actions [data-action="delete"] { margin-left: auto; }
+#cloud-restore-preview { gap: var(--s-5); }
+#cloud-restore-note:not(:empty) { margin-top: var(--s-4); }
+#cloud-restore-help { padding-left: var(--s-4); border-left: 2px solid var(--accent-text); color: var(--c-text); }
+#cloud-sync-more { justify-self: start; }
+@media (min-width: 781px) and (max-height: 740px) {
+  dialog.sheet.cloud-backups-dialog { padding-bottom: var(--s-5); }
+  .cloud-backups-dialog .sheet-head { padding-block: var(--s-5) var(--s-4); }
+  .cloud-backups-body, .cloud-compose, #cloud-key-fields, .cloud-totals, .cloud-history, #cloud-explorer { gap: var(--s-4); }
+  .cloud-totals { padding-bottom: var(--s-4); }
+  .cloud-automatic { padding-top: var(--s-4); }
+  #cloud-retention { margin-top: 0; }
+  #cloud-retention > :not(summary) { margin-top: var(--s-2); }
+}
+@media (max-width: 780px) {
+  dialog.sheet.cloud-backups-dialog { width: 100vw; }
+  .cloud-columns { grid-template-columns: minmax(0, 1fr); gap: var(--s-6); }
+  .cloud-compose { padding: 0 0 var(--s-5); border: none; border-bottom: 1px solid var(--c-border); }
+  .cloud-line, .cloud-row-actions { flex-wrap: wrap; }
+  .cloud-copy { grid-template-columns: minmax(0, 1fr); }
+  #cloud-transfer, #cloud-lapse { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-height: 500px) {
+  .cloud-backups-dialog .sheet-head { position: static; }
 }
 
 /* ---- DeepSeek V4.1 Flash Agentic Server Engineer Drawer ---- */
@@ -697,11 +774,6 @@
 @media (max-width: 460px) {
   .premium-presets { grid-template-columns: minmax(0, 1fr); }
 }
-
-/* ---- Cloud backups sheet ---- */
-dialog.sheet.cloud-backups-dialog { width: min(560px, 100vw - 48px); padding: 0 var(--s-8) var(--s-8); color: var(--c-text); }
-.cloud-backups-body { display: grid; gap: var(--s-5, 12px); }
-.cloud-backups-body > .field-help { margin: 0; }
 
 /* Zoomed in, the plan goes under the add-ons and the page scrolls. */
 @media (max-width: 860px) {

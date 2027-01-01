@@ -1642,25 +1642,107 @@
   </dialog>
 
   <dialog id="cloud-backups-dialog" class="sheet cloud-backups-dialog" aria-labelledby="cloud-backups-title">
-    <div class="sheet-head"><div><h2 id="cloud-backups-title">Cloud backups</h2><p class="field-help">Encrypted on this PC before they are uploaded.</p></div><button id="cloud-backups-close" type="button" class="icon-button" aria-label="Close Cloud backups" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
-    <div class="cloud-backups-body">
-    <label class="inline-check"><input id="cloud-sync-auto-toggle" type="checkbox"> Back up each time a server stops</label>
-    <p id="cloud-sync-quota-label" class="field-help"></p>
-    <div class="premium-meter"><progress id="cloud-sync-meter-bar" class="premium-meter-bar" max="100" value="0"></progress></div>
-    <div class="rust-form-grid">
-      <div class="rust-field"><label for="cloud-sync-note">Backup label (optional)</label><input id="cloud-sync-note" type="text" maxlength="200" placeholder="e.g. Before Ender Dragon or Monthly Wipe"></div>
-    </div>
-    <details class="rust-sub-details">
-      <summary>Cross-PC passphrase (needed to restore on another PC, or after reinstalling Windows)</summary>
-      <div class="rust-details-body">
-        <div class="rust-field"><label for="cloud-sync-passphrase">Encryption passphrase</label><input id="cloud-sync-passphrase" type="password" maxlength="256" placeholder="Leave blank to use this PC’s automatic vault key"></div>
+    <header class="sheet-head">
+      <div>
+        <h2 id="cloud-backups-title">Cloud backups</h2>
+        <p id="cloud-sync-quota-label" class="field-help">Checking storage…</p>
       </div>
-    </details>
-    <div class="playit-actions">
-      <button id="cloud-sync-upload-btn" type="button" class="button button-primary button-small">Back up active server now</button>
-    </div>
-    <p id="cloud-sync-feedback" class="field-help" role="status"></p>
-    <ul id="cloud-sync-list" class="cloud-sync-list" aria-label="Cloud Sync snapshots"></ul>
+      <button id="cloud-backups-close" type="button" class="icon-button" aria-label="Close Cloud backups" data-hint="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      <div class="cloud-operation">
+        <section id="cloud-transfer" aria-label="Current transfer" hidden>
+          <div>
+            <div class="cloud-line"><strong id="cloud-transfer-phase" role="status"></strong><span id="cloud-transfer-units"></span></div>
+            <progress id="cloud-transfer-bar" max="100" aria-labelledby="cloud-transfer-phase"></progress>
+          </div>
+          <button id="cloud-transfer-cancel" type="button" class="button button-small">Cancel</button>
+        </section>
+        <p id="cloud-sync-feedback" class="field-help" role="status"></p>
+        <button type="button" id="cloud-sync-retry" class="text-button" hidden>Reload backups</button>
+      </div>
+    </header>
+    <div class="cloud-backups-body">
+      <section class="cloud-totals" aria-label="Shared storage">
+        <progress id="cloud-sync-meter-bar" class="premium-meter-bar" aria-label="Storage used" max="100" value="0"></progress>
+        <div id="cloud-storage-split" hidden>
+          <div class="premium-track" aria-hidden="true"><span id="cloud-solo-bar"></span><span id="cloud-group-bar"></span><span id="cloud-reserved-bar"></span></div>
+          <div class="cloud-legend">
+            <span>Solo backups <strong id="cloud-solo-size"></strong></span>
+            <span>Cloud Groups <strong id="cloud-group-size"></strong></span>
+            <span id="cloud-reserved">Pending <strong id="cloud-reserved-size"></strong></span>
+          </div>
+        </div>
+        <details id="cloud-breakdown" hidden>
+          <summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="summary-title">Storage by world</span></summary>
+          <div id="cloud-worlds"></div>
+        </details>
+        <p id="cloud-capacity-help" class="field-help" hidden></p>
+        <div id="cloud-lapse" hidden>
+          <div><strong>Cloud Sync is inactive</strong><p id="cloud-lapse-detail" class="field-help"></p></div>
+          <button type="button" id="cloud-view-plan" class="button button-small">View plan</button>
+        </div>
+      </section>
+      <div class="cloud-columns">
+        <section class="cloud-compose" aria-labelledby="cloud-upload-title">
+          <h3 id="cloud-upload-title">New backup</h3>
+          <label class="cloud-field">Backup label (optional)
+            <input id="cloud-sync-note" type="text" maxlength="200" placeholder="Before adding a mod" autocomplete="off" data-hint="Visible in the backup list. Leave private details out of the label.">
+          </label>
+          <label class="cloud-field">Where can you restore?
+            <select id="cloud-key-mode" aria-describedby="cloud-key-help">
+              <option value="device">This PC only</option>
+              <option value="passphrase">Any PC · Use a passphrase</option>
+            </select>
+          </label>
+          <p id="cloud-key-help" class="field-help"></p>
+          <div id="cloud-key-fields" hidden>
+            <label class="cloud-field">New passphrase
+              <input id="cloud-sync-passphrase" type="password" maxlength="256" autocomplete="new-password" spellcheck="false" placeholder="At least 12 characters">
+            </label>
+            <label class="cloud-field">Confirm passphrase
+              <input id="cloud-sync-confirm" type="password" maxlength="256" autocomplete="new-password" spellcheck="false">
+            </label>
+          </div>
+          <button id="cloud-sync-upload-btn" type="button" class="button button-primary" disabled>Back up active server now</button>
+          <div class="cloud-automatic">
+            <label class="inline-check"><input id="cloud-sync-auto-toggle" type="checkbox"> Back up after a clean stop</label>
+            <p class="field-help">All worlds on this PC. Uses this PC’s key.</p>
+            <details id="cloud-retention" hidden>
+              <summary><svg class="icon summary-chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span id="cloud-retention-title" class="summary-title">Automatic cleanup</span></summary>
+              <label class="cloud-field" for="cloud-retention-count" id="cloud-policy-world"></label>
+              <div class="cloud-line">
+                <select id="cloud-retention-count"><option value="">Keep all</option></select>
+                <button id="cloud-retention-save" type="button" class="button button-small" disabled>Save rule</button>
+              </div>
+              <p class="field-help">After a new copy is verified, remove older automatic backups from this PC only. Manual backups stay.</p>
+            </details>
+          </div>
+        </section>
+        <section class="cloud-history" aria-labelledby="cloud-history-title">
+          <div class="cloud-line"><h3 id="cloud-history-title">Saved backups</h3><span id="cloud-history-count" class="field-help"></span></div>
+          <div id="cloud-explorer">
+            <div class="cloud-filters">
+              <input id="cloud-sync-search" type="search" aria-label="Search loaded backups by world or label" placeholder="World or label" autocomplete="off">
+              <select id="cloud-sync-game" aria-label="Filter backups by game">
+                <option value="all">All games</option><option value="minecraft">Minecraft</option><option value="rust">Rust</option>
+              </select>
+              <button id="cloud-filter-clear" type="button" class="text-button" hidden>Clear</button>
+            </div>
+            <p id="cloud-filter-world" class="field-help" hidden></p>
+            <ul id="cloud-sync-list" class="cloud-sync-list" aria-label="Cloud Sync snapshots"></ul>
+            <button id="cloud-sync-more" type="button" class="button button-small" hidden>Load older backups</button>
+          </div>
+          <section id="cloud-restore-preview" aria-labelledby="cloud-restore-title" hidden>
+            <div class="cloud-line"><h3 id="cloud-restore-title">Restore a new copy</h3><button id="cloud-restore-back" type="button" class="text-button">Back to list</button></div>
+            <div><strong id="cloud-restore-name"></strong><p id="cloud-restore-meta" class="field-help"></p><p id="cloud-restore-note"></p></div>
+            <p id="cloud-restore-impact" class="field-help"></p>
+            <p id="cloud-restore-help" class="field-help"></p>
+            <label id="cloud-restore-field" class="cloud-field">Original passphrase
+              <input id="cloud-restore-key" type="password" autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="cloud-restore-help">
+            </label>
+            <button id="cloud-restore-now" type="button" class="button button-primary" disabled>Restore to Library</button>
+          </section>
+        </section>
+      </div>
     </div>
   </dialog>
 
