@@ -9,6 +9,8 @@ const HIDDEN = '[private]';
 const field = /(?:pass(?:word|phrase|wd)|secret|token|api[\s_-]*key|auth(?:orization)?|bearer|private[\s_-]*key|webhook|cookie|credential|level[\s_-]*seed|access[\s_-]*key|connection[\s_-]*string)/i;
 const assignment = /((?:pass(?:word|phrase|wd)|secret|token|api[\s_-]*key|authorization|private[\s_-]*key|webhook|cookie|credential|level[\s_-]*seed|access[\s_-]*key|connection[\s_-]*string)[\w .-]{0,30}["']?\s*[:=]|\b(?:rcon\.password|bearer|password is|passphrase is|\/?login|\/?register)\s+).*/i;
 
+export function privateField(name: string): boolean { return field.test(name); }
+
 export function redactEngineerText(text: string): string {
   const safe = text
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gi, HIDDEN)

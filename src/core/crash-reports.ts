@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { hasNoLinks } from './atomic-fs.js';
 import { validateRelativePath } from './paths.js';
 
 export type CrashCategory =
@@ -141,11 +142,11 @@ export function diagnoseCrashText(text: string): CrashDiagnosis {
 
 async function readBoundedText(file: string): Promise<{ text: string; sizeBytes: number; mtimeMs: number }> {
   const st = await lstat(file);
-  if (!st.isFile() || st.isSymbolicLink()) throw new Error('Crash report must be an ordinary file');
+  if (!st.isFile() || st.nlink !== 1 || !await hasNoLinks(file)) throw new Error('Crash report must be an ordinary file');
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const info = await handle.stat();
-    if (!info.isFile()) throw new Error('Crash report must be an ordinary file');
+    if (!info.isFile() || info.nlink !== 1 || info.dev !== st.dev || info.ino !== st.ino) throw new Error('Crash report must be an ordinary file');
     const toRead = Math.min(info.size, MAX_REPORT_BYTES);
     const buf = Buffer.alloc(toRead);
     let offset = 0;
@@ -173,7 +174,7 @@ export async function listCrashReports(serverDir: string, window?: { since: numb
   for (const name of names) {
     try {
       const st = await lstat(path.join(dir, name));
-      if (st.isFile() && !st.isSymbolicLink() && eligible(st.mtimeMs)) entries.push({ name, mtimeMs: st.mtimeMs, size: st.size });
+      if (st.isFile() && st.nlink === 1 && eligible(st.mtimeMs)) entries.push({ name, mtimeMs: st.mtimeMs, size: st.size });
     } catch { /* skip unreadable */ }
   }
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));

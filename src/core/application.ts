@@ -3542,9 +3542,9 @@ export class SeedHostApplication {
     return { serverId: id, ...result };
   }
 
-  async readServerFile(id: string, relative: string) {
+  async readServerFile(id: string, relative: string, options?: { diagnostic?: true }) {
     const server = this.selectedServer(id);
-    const result = await readManagedText(this.root, server.serverDir, relative, false);
+    const result = await readManagedText(this.root, server.serverDir, relative, false, options);
     if (this.selectedServer(id) !== server) throw new Error('The selected server changed. Refresh before continuing.');
     return { serverId: id, ...result };
   }

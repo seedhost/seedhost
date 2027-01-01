@@ -119,7 +119,7 @@ async function pruneOldBackups(directory: string, keepFile: string): Promise<voi
   }
 }
 
-export async function readManagedText(profileRoot: string, serverDir: string, relative: string, recover = true) {
+export async function readManagedText(profileRoot: string, serverDir: string, relative: string, recover = true, options?: { diagnostic?: true }) {
   if (recover) await recoverManagedServerFiles(profileRoot, serverDir);
   else {
     await resolveServerPath(profileRoot, serverDir, '', true);
@@ -130,6 +130,7 @@ export async function readManagedText(profileRoot: string, serverDir: string, re
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const stat = await handle.stat();
+    if (options?.diagnostic && (before.nlink !== 1 || stat.nlink !== 1)) throw new Error('Linked file cannot be used for diagnostics');
     if (!stat.isFile() || stat.size > MAX_SERVER_TEXT_BYTES || stat.dev !== before.dev || stat.ino !== before.ino) throw new Error('Server file changed or is too large (256 KiB maximum)');
     const data = Buffer.alloc(MAX_SERVER_TEXT_BYTES + 1);
     const { bytesRead } = await handle.read(data, 0, data.length, 0);
@@ -140,6 +141,7 @@ export async function readManagedText(profileRoot: string, serverDir: string, re
     if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw new Error('Binary files cannot be opened in the text editor');
     await resolveServerPath(profileRoot, serverDir, relative);
     const after = await lstat(file);
+    if (options?.diagnostic && after.nlink !== 1) throw new Error('Linked file cannot be used for diagnostics');
     if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || bytesRead !== stat.size) throw new Error('Server file changed while reading; refresh it');
     return { path: relative, text, hash: textHash(data.subarray(0, bytesRead)), bytes: bytesRead };
   } finally { await handle.close(); }

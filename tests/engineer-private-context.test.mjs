@@ -1,42 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { AgenticHelper } from '../dist/src/core/agentic-helper.js';
-import { readManagedText } from '../dist/src/core/server-files.js';
-
-const inspect = (name, args = {}) => ({ type: 'function', function: { name, arguments: JSON.stringify(args) } });
-const config = filename => inspect('read_config_file', { filename });
-async function fixture(t, calls) {
-  const root = await mkdtemp(path.join(tmpdir(), 'engineer-context-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const id = 'e'.repeat(32);
-  const serverDir = path.join(root, 'managed', 'servers', id);
-  await mkdir(serverDir, { recursive: true });
-  const server = { id, name: 'River', serverDir, snapshotId: 'a'.repeat(64), game: 'minecraft', state: 'offline',
-    profile: { executable: 'fixture', args: [] } };
-  const requests = [], logs = [];
-  const app = { getState: async () => ({ server, logs, system: { totalMemoryMiB: 8192 } }),
-    readServerFile: async (world, file) => { assert.equal(world, id); return readManagedText(root, serverDir, file, false); } };
-  const premium = { accountGeneration: 1, async chatAgent(request) {
-    requests.push(structuredClone(request));
-    const first = requests.length === 1;
-    return { model: 'fixture', quota: null, content: first ? null : 'Checked.',
-      toolCalls: first ? calls.map((c, i) => ({ ...c, id: `step-${i}` })) : [] };
-  } };
-  const helper = new AgenticHelper(app, premium);
-  const ask = async (prompt = 'Inspect settings') => {
-    const { reply } = await helper.sendUserMessage(prompt);
-    return { reply, tools: requests.at(-1).messages.filter(m => m.role === 'tool').map(m => m.content) };
-  };
-  const put = async (file, text) => {
-    const target = path.join(serverDir, file);
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, text);
-  };
-  return { root, server, serverDir, app, helper, requests, logs, premium, ask, put };
-}
+import { config, fixture, inspect } from './engineer-context-fixture.mjs';
 
 test('Engineer redacts sensitive fields before the first request and every tool follow-up, preserving actionable context', async t => {
   const f = await fixture(t, [config('server.properties'), config('config/paper-global.yml'), inspect('read_latest_logs')]);
