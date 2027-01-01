@@ -9,7 +9,7 @@ import type { SeedHostApplication } from './application.js';
 import type { AiBudgetQuotaView, PremiumClient } from './premium-client.js';
 import type { AgentChatMessage, AgentToolCall, AgentToolSpec } from '../premium/deepseek.js';
 import { listCrashReports, readCrashReport } from './crash-reports.js';
-import { readRustConfig, readRustServerCfgRaw, redactRustConfigForUi, sanitizeRustLogLine } from './rust-config.js';
+import { MAX_RUST_SEED, readRustConfig, readRustServerCfgRaw, redactRustConfigForUi, sanitizeRustLogLine } from './rust-config.js';
 import { listRustPlugins, normalizeRustPluginName, pluginConfigHash, readRustPluginConfig, rustPluginVersions } from './rust-plugins.js';
 import { adviseMemory } from './memory-advice.js';
 import { effectiveServerPropertyPatch, patchServerProperties, readServerProperties, validateServerProperties, SERVER_PROPERTY_KEYS, type ServerPropertyPatch } from './server-properties.js';
@@ -69,7 +69,6 @@ const SAFE_AUTO_APPROVE_TOOLS = new Set([
   'edit_server_properties_batch',
   'set_minecraft_memory',
   'edit_rust_config',
-  'edit_rust_plugin_config',
   'create_backup_snapshot',
 ]);
 
@@ -987,6 +986,15 @@ export class AgenticHelper {
     if (!server || !matchesTarget(server, target)) throw new Error('No matching active server selected');
 
     if (!AGENT_TOOL_SPECS.some(spec => spec.function.name === tool)) throw new Error('This action is not supported.');
+    if ((tool.includes('_rust_') && server.game !== 'rust') ||
+        (server.game === 'rust' && (tool.includes('minecraft') || tool.startsWith('edit_server_') ||
+          tool === 'update_all_mods' || tool === 'install_modrinth_mod'))) {
+      throw new Error('This action does not match the selected game.');
+    }
+    if (tool.endsWith('_rust_plugin') || tool === 'edit_rust_plugin_config') {
+      if (typeof args.pluginName !== 'string') throw new Error('Choose an Oxide plugin.');
+      args = { ...args, pluginName: normalizeRustPluginName(args.pluginName) };
+    }
     const reason = String(args.reason ?? 'Recommended by SeedHost Agentic Server Engineer').slice(0, 300);
     let risk: AgentActionRisk = DESTRUCTIVE_TOOLS.has(tool)
       ? 'destructive'
@@ -1050,8 +1058,9 @@ export class AgenticHelper {
         ban: 'Ban player',
         pardon: 'Unban player',
       };
-      title = `${actionLabels[action] ?? action}: ${playerName}`;
-      summary = `${actionLabels[action] ?? action} for ${playerName}`;
+      if (!Object.hasOwn(actionLabels, action)) throw new Error('Choose a supported player action.');
+      title = `${actionLabels[action]}: ${playerName}`;
+      summary = `${actionLabels[action]} for ${playerName}`;
       diffPreview = `> ${action} ${playerName}`;
     } else if (tool === 'create_backup_snapshot') {
       title = 'Save verified world backup';
@@ -1068,12 +1077,15 @@ export class AgenticHelper {
       diffPreview = Object.entries(patch).map(([k, v]) => `+ ${k}: ${JSON.stringify(v)}`).join('\n');
     } else if (tool === 'edit_rust_plugin_config') {
       const pluginName = String(args.pluginName ?? '');
+      if (typeof args.jsonContent !== 'string') throw new Error('Provide a JSON configuration.');
+      try { JSON.parse(args.jsonContent); } catch { throw new Error('Invalid Oxide configuration. Review the JSON settings.'); }
       title = `Edit Oxide config: ${pluginName}.json`;
       summary = `Update JSON config for Rust plugin ${pluginName}`;
-      diffPreview = String(args.jsonContent ?? '').slice(0, 600);
+      diffPreview = args.jsonContent;
     } else if (tool === 'toggle_rust_plugin') {
       const pluginName = String(args.pluginName ?? '');
-      const enabled = Boolean(args.enabled);
+      if (typeof args.enabled !== 'boolean') throw new Error('Choose whether to enable or disable the plugin.');
+      const enabled = args.enabled;
       title = `${enabled ? 'Enable' : 'Disable'} Oxide plugin: ${pluginName}`;
       summary = `${enabled ? 'Enable' : 'Disable'} ${pluginName}.cs`;
       diffPreview = `${enabled ? '+' : '-'} oxide/plugins/${pluginName}.cs`;
@@ -1089,6 +1101,7 @@ export class AgenticHelper {
       diffPreview = `- oxide/plugins/${pluginName}.cs`;
     } else if (tool === 'run_console_command') {
       const command = String(args.command ?? '').trim();
+      if (typeof args.command !== 'string' || !command || /[\r\n\0]/.test(args.command)) throw new Error('Choose one console command.');
       title = 'Run console command';
       summary = `Send "${command}" to the live server console`;
       diffPreview = `> ${command}`;
@@ -1097,10 +1110,15 @@ export class AgenticHelper {
       summary = 'Save, stop, and restart the active server';
       diffPreview = 'stop -> snapshot -> start';
     } else if (tool === 'wipe_rust_map') {
-      const mode = args.mode === 'full' ? 'full' : 'map';
+      if (args.mode !== 'full' && args.mode !== 'map') throw new Error('Choose a map or full wipe explicitly.');
+      if (args.seed !== undefined && (typeof args.seed !== 'number' || !Number.isInteger(args.seed) || args.seed < 0 || args.seed > MAX_RUST_SEED)) {
+        throw new Error('Choose a valid Rust seed or leave it blank for a random one.');
+      }
+      const mode = args.mode;
       title = mode === 'full' ? 'Rust Full Wipe (Map + Blueprints)' : 'Rust Map Wipe (Keep Blueprints)';
       summary = `Take automatic pre-wipe backup, then perform ${mode} wipe`;
       diffPreview = mode === 'full' ? '- *.map, *.sav, player.blueprints.*.db' : '- *.map, *.sav (blueprints preserved)';
+      diffPreview += `\n+ New seed: ${args.seed ?? 'random'}`;
     }
 
     const proposal: AgentActionProposal = {
@@ -1222,13 +1240,12 @@ export class AgenticHelper {
       if (server.group) return; // editGroupWorld publishes the updated snapshot.
       try { await backup(); }
       catch (error) {
-        postEditBackupFailed = true;
         throw new Error(`Settings changed, but the new backup failed: ${(error as Error).message}`, { cause: error });
       }
     };
     const restartTarget = async () => { await checkTarget(); await this.app.startServer(true); };
     const wasRunning = server.state === 'running';
-    let restarted = false, stopped = false, applied = false, postEditBackupFailed = false;
+    let restarted = false, stopped = false, applied = false;
     let modUpdatesFailed = false;
 
     try {
@@ -1398,7 +1415,8 @@ export class AgenticHelper {
       if (stopped && applied) proposal.resultMessage = `The change was made, but the server didn’t start again: ${proposal.resultMessage}`;
       else if (stopped) {
         // It was stopped only for this change, so it doesn't stay off because the change failed.
-        const success = postEditBackupFailed ? ' The server is running again.' : ' Nothing was changed, and the server is running again.';
+        // A failed publish can follow a committed local edit. Never promise rollback without proof.
+        const success = ' The server is running again.';
         proposal.resultMessage += await restartTarget().then(() => success, (again) => ` The server is stopped: ${String((again as Error).message)}`);
       }
     }

@@ -144,3 +144,56 @@ test('Approval in progress cannot be dismissed, raced by another fix or interlea
   assert.deepEqual(f.actions, ['save', 'write', 'save']);
   assert.equal((await f.helper.approveProposal(second.id)).status, 'applied');
 });
+
+for (const [name, operation, game = 'rust'] of [
+  ['missing wipe mode', call('wipe_rust_map', {})],
+  ['invalid map mode', call('wipe_rust_map', { mode: 'partial' })],
+  ['invalid wipe seed', call('wipe_rust_map', { mode: 'map', seed: 'old seed' })],
+  ['unrecognized enable value', call('toggle_rust_plugin', { pluginName: 'Lights', enabled: 'false' })],
+  ['empty Oxide source', call('edit_rust_plugin_config', { pluginName: 'Lights', jsonContent: '' })],
+  ['bad Oxide name', call('remove_rust_plugin', { pluginName: '..' })],
+  ['unrecognized player action', call('manage_minecraft_player', { action: 'other', playerName: 'Fern' }), 'minecraft'],
+  ['multi-line command', call('run_console_command', { command: 'list\nhelp' }), 'minecraft'],
+  ['wrong game', call('wipe_rust_map', { mode: 'full' }), 'minecraft'],
+]) {
+  test(`No approval for ${name}, not even a fallback action`, async () => {
+    const f = setup([operation], { game });
+    const reply = await f.ask();
+    assert.equal(reply.proposals?.length ?? 0, 0, name);
+    assert.equal(reply.toolTrace[0].ok, false);
+    assert.deepEqual(f.actions, []);
+  });
+}
+
+test('Editing an arbitrary Oxide JSON file needs review even with safe fixes enabled', async () => {
+  const f = setup([call('edit_rust_plugin_config', { pluginName: 'Lights.cs', jsonContent: '{"enabled":true}' })], { game: 'rust' });
+  f.helper.setAutoApproveSafeFixes(true);
+  const [proposal] = (await f.ask()).proposals;
+  assert.equal(proposal.status, 'pending');
+  assert.equal(proposal.risk, 'moderate');
+  assert.equal(proposal.title, 'Edit Oxide config: Lights.json');
+});
+
+test('A stopped edit that fails after starting to write does not promise no change', async () => {
+  const f = setup([edit('view-distance', '7')], { state: 'running' });
+  const write = f.app.writeServerFile;
+  f.app.writeServerFile = async (...args) => { await write(...args); throw new Error('Could not finish publishing'); };
+  const [proposal] = (await f.ask()).proposals;
+  const receipt = await f.helper.approveProposal(proposal.id, { stopAndRestartIfRunning: true });
+  assert.match(f.current(), /view-distance=7/);
+  assert.equal(receipt.status, 'failed');
+  assert.match(receipt.resultMessage, /publishing.*running again/i);
+  assert.doesNotMatch(receipt.resultMessage, /nothing was changed/i);
+  assert.deepEqual(f.actions, ['stop', 'save', 'write', 'start']);
+});
+
+test('Restart failure after a committed change never retries the write or a failed start', async () => {
+  const f = setup([edit('view-distance', '7')], { state: 'running' });
+  f.app.startServer = async () => { f.actions.push('start'); throw new Error('Java unavailable'); };
+  const [proposal] = (await f.ask()).proposals;
+  const receipt = await f.helper.approveProposal(proposal.id, { stopAndRestartIfRunning: true });
+  assert.equal(receipt.status, 'failed');
+  assert.match(receipt.resultMessage, /change was made.*Java unavailable/i);
+  await f.helper.approveProposal(proposal.id);
+  assert.deepEqual(f.actions, ['stop', 'save', 'write', 'save', 'start']);
+});
