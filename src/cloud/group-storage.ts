@@ -248,13 +248,16 @@ export class GroupStorage implements RelayStorageTier {
       const removals: Record<string, number> = {};
       // A PUT can land before its response, including before the progress checkpoint.
       const ids = new Set([...this.state.pending, ...this.state.revisions.map(r => r.id)]);
+      // Superseded entries at the front of a queue that never started its head have no stored files.
+      let skipped = 0;
       for (const id of ids) {
         let manifest: SnapshotManifest;
         try { manifest = await this.pendingManifest(this.storeDir ?? path.join(this.options.dir, 'store'), id); }
         catch (error) {
           // The same narrow exception the uploader makes: a superseded head that never started a PUT.
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.notStarted !== true || this.state.pending.length < 2
-            || id !== this.state.pending[0] || this.state.revisions.some(r => r.id === id)) throw error;
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.state.notStarted !== true || skipped >= this.state.pending.length - 1
+            || id !== this.state.pending[skipped] || this.state.revisions.some(r => r.id === id)) throw error;
+          skipped++;
           continue;
         }
         for (const file of manifest.files) removals[`objects/${file.hash}`] = file.size;

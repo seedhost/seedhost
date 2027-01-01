@@ -3919,7 +3919,7 @@ export class SeedHostApplication {
       // Only a running save made on top of the current head can supersede it.
       const live = this.liveBackups.servers[id]?.backups[0];
       let snapshotId = server.snapshotId;
-      let competingRevision: string | undefined;
+      let competingRevision: string | undefined, keepExisting = false;
       if (live && live.id !== snapshotId) {
         if (live.baseId !== undefined) {
           if (live.baseId === snapshotId) snapshotId = live.id;
@@ -3933,6 +3933,7 @@ export class SeedHostApplication {
           }
           if (live.at > Math.round(head.mtimeMs)) snapshotId = live.id;
           competingRevision = snapshotId === live.id ? server.snapshotId : live.id;
+          keepExisting = true;
         }
       }
       const res = await mirrorSnapshotToFolder({
@@ -3940,6 +3941,7 @@ export class SeedHostApplication {
         storeDir: server.storeDir,
         snapshotId,
         competingRevision,
+        keepExisting,
         serverName: server.name,
         mirrorDir: prefs.backupMirrorDir,
         forbiddenRoots: this.mirrorForbiddenRoots(),

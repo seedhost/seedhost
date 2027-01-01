@@ -216,6 +216,9 @@ for (const mode of ['retouched base', 'newer stopped copy', 'damaged history', '
     }
     const copy = await (await reopen()).mirrorLatestBackup(server.id);
     await verifyCopy(root, copy.archivePath, mode === 'newer stopped copy' ? 'map stopped' : 'map live');
+    // Dates alone cannot prove which save is newer, so an old history never removes an external copy.
+    if (mode === 'legacy history') assert.equal(copy.prunedArchives, 0);
+    if (mode === 'legacy history') assert.equal((await fs.readdir(path.dirname(copy.archivePath))).length, 2);
   });
 }
 
