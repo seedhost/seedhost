@@ -359,7 +359,7 @@ export class PremiumService {
     const entitlements = this.store.getEntitlements(username);
     const period = currentPeriodYm();
     const usage = this.store.getAiUsage(username, period);
-    const syncUsedBytes = this.store.getCloudSyncUsageBytes(username);
+    const syncUsedBytes = this.cloudUsedBytes(username);
     const quote = quoteModularSelection(user.selection);
     return {
       username: user.username,

@@ -376,3 +376,96 @@ for (const kind of ['group','device','other valid key','vault disabled']) {
     const r=await f.start();const copy=await f.fetchCopy(r);assert.deepEqual(copy.bytes,marker('A'));await r.stop();
   });
 }
+
+test('S04: an offline or released group still reserves its actual storage through failed purge and restart', {timeout:45_000}, async t=>{
+  const f=await serviceFixture(t);
+  const durable=`groups/${f.fingerprint}/objects/${f.a.files[0].hash}`;
+  const held=await f.store.getObject(durable);
+  assert.deepEqual(held,marker('A'));
+  const reserved=cloud=>{
+    assert.equal(cloud.ownerBytes('local'),held.length);
+    assert.equal(cloud.ownerBytes('other'),0);
+    assert.equal(cloud.ownerBytes('local',f.fingerprint),0);
+  };
+  reserved(f.first.cloud);
+  const peer={fingerprint:f.fingerprint,...f.first.cloud.endpointOf(f.fingerprint)};
+  await relayKeepOnlineRequest(f.owner,peer,'address');
+  await relayKeepOnlineApprove(f.owner,peer,f.owner.fingerprint,true);
+  const home=await receiveGroupHome(f.owner,peer,path.join(f.root,'back-home'),f.vault);
+  assert.equal(await finishHomeMove(f.owner,home.root),'serving');
+  const file=path.join(f.service,'cloud','cloud-groups.json');
+  const end=Date.now()+5000;
+  while(!(await get(file)).groups[0]?.releasedAt){assert.ok(Date.now()<end,'waiting for release');await wait(20);}
+  reserved(f.first.cloud); await f.first.stop();
+  const expiry=await f.start();
+  assert.equal(expiry.cloud.endpointOf(f.fingerprint),null);
+  reserved(expiry.cloud);await expiry.stop();
+  const remove=f.store.deleteObject.bind(f.store);
+  let failed=0;
+  f.store.deleteObject=async key=>{
+    if (key===durable) {failed++;throw new Error('Fixture provider unavailable');}
+    return remove(key);
+  };
+  for(let attempt=1;attempt<=2;attempt++){
+    const offline=await f.start(f.service,0);
+    assert.equal(failed,attempt);
+    assert.deepEqual(await f.store.getObject(durable),held);
+    assert.equal((await get(file)).groups.length,1);
+    reserved(offline.cloud);await offline.stop();
+  }
+  f.store.deleteObject=remove;
+  const done=await f.start(f.service,0);
+  assert.equal(done.cloud.ownerBytes('local'),0);
+  assert.equal(await f.store.getObject(durable),null);
+  assert.equal((await get(file)).groups.length,0);
+  await done.stop();
+});
+
+test('S04: a group that cannot open still reserves its stored world across service restarts', {timeout:35000}, async t=>{
+  const f=await serviceFixture(t);
+  await f.first.stop();
+  const file=path.join(f.service,f.relative,'identity.json');
+  const original=await fs.readFile(file);
+  const expected=marker('A');
+  const durable=`groups/${f.fingerprint}/objects/${f.a.files[0].hash}`;
+  await fs.writeFile(file,'{}');
+  const refused=await f.start();
+  assert.equal(refused.cloud.endpointOf(f.fingerprint),null);
+  assert.deepEqual(await f.store.getObject(durable),expected);
+  assert.equal(refused.cloud.ownerBytes('local'),expected.length);
+  assert.equal((await refused.inspect()).cloudBytes,expected.length);
+  assert.equal((await refused.cloud.ownerGroups('local'))[0].cloudBytes,expected.length);
+  await refused.stop();
+  await fs.writeFile(file,original);
+  const restarted=await f.start();
+  assert.equal(restarted.cloud.ownerBytes('local'),expected.length);
+  assert.deepEqual((await f.fetchCopy(restarted)).bytes,expected);
+  await restarted.stop();
+});
+
+test('S04: group and account storage views agree, even after a world moves back to its owner', {timeout:35_000}, async t=>{
+  const f=await serviceFixture(t);
+  const {token}=f.first.api.store.createSession('local');
+  const seen=async()=>{
+    const call=async route=>{
+      const response=await fetch(f.first.api.baseUrl+route,{headers:{authorization:'Bearer '+token}});
+      assert.equal(response.status,200);
+      return response.json();
+    };
+    const status=await call('/v1/cloud/groups');
+    assert.equal(status.usedBytes,marker('A').length);
+    assert.equal((await call('/v1/subscription')).cloudSync.usedBytes,status.usedBytes);
+  };
+  await seen();
+  const peer={fingerprint:f.fingerprint,...f.first.cloud.endpointOf(f.fingerprint)};
+  await relayKeepOnlineRequest(f.owner,peer,'address');
+  await relayKeepOnlineApprove(f.owner,peer,f.owner.fingerprint,true);
+  const home=await receiveGroupHome(f.owner,peer,path.join(f.root,'back-home'),f.vault);
+  assert.equal(await finishHomeMove(f.owner,home.root),'serving');
+  const file=path.join(f.service,'cloud','cloud-groups.json');
+  const end=Date.now()+5000;
+  while(!(await get(file)).groups[0]?.releasedAt){assert.ok(Date.now()<end,'waiting for release');await wait(20);}
+  await seen();
+  assert.deepEqual(await f.first.cloud.ownerGroups('local'),[]);
+  await f.first.stop();
+});

@@ -46,6 +46,14 @@ export function tierState(text: string, prefix: string): TierState {
   return state;
 }
 
+export function tierBytes(state: TierState): number {
+  let bytes = Object.values(state.uploaded).reduce((sum, n) => sum + n, 0);
+  for (const [key, size] of Object.entries(state.removals)) {
+    if (key.startsWith('objects/') && state.uploaded[key.slice(8)] === undefined) bytes += size;
+  }
+  return bytes;
+}
+
 export interface GroupStorageOptions {
   objectStore: CloudObjectStore;
   /** Durable key prefix for this group, e.g. `groups/<fingerprint>/`. */
@@ -169,13 +177,7 @@ export class GroupStorage implements RelayStorageTier {
   get pendingUpload(): boolean { return this.state.pending.length > 0; }
   get revisions(): number { return this.state.revisions.length; }
   get problem(): string | null { return this.state.problem; }
-  get cloudBytes(): number {
-    let bytes = Object.values(this.state.uploaded).reduce((sum, n) => sum + n, 0);
-    for (const [key, size] of Object.entries(this.state.removals)) {
-      if (key.startsWith('objects/') && this.state.uploaded[key.slice(8)] === undefined) bytes += size;
-    }
-    return bytes;
-  }
+  get cloudBytes(): number { return tierBytes(this.state); }
 
   /** Remove local copies of files R2 already holds and nobody is being sent right now. Returns bytes freed. */
   async evict(): Promise<number> {

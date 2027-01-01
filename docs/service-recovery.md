@@ -15,6 +15,8 @@ Older archives may be **records only**. An upgrade cannot replace already lost o
 
 ## Interrupted writes and cleanup
 
+Moving a group home does not free remote space immediately. Known payload bytes still count against the same owner quota during the release grace period and until deletion is confirmed, including after a failed cleanup or a restart. If a storage record is unreadable, do not treat an incomplete usage total as a verified inventory. Check the service logs and reconcile the affected group against storage offline.
+
 `backups/server-data/latest.json` is the published history. The sealed `writes.json` tracks intent before upload. Keep both with the archives. After interruption the next job verifies committed history, reuses a matching pending upload or records it for cleanup. Superseded uncommitted writes have a one-hour grace period from reservation. Two outstanding retirements can pause new writes. An indexed archive is retired only after a verified replacement and the configured history rotation. Conflicts or unreadable journal entries require review, not a sweep.
 
 For read-only inspection with the matching configuration:
