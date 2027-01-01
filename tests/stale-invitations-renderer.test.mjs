@@ -11,7 +11,7 @@ before(async () => { browser = await chromium.launch({ headless: false }); });
 after(async () => { await browser?.close(); });
 
 const HOUR = 3600_000;
-const STALE_MESSAGE = 'That invitation was for a group @owner has since closed, so it was removed. Accept the newer invitation from @owner.';
+const STALE_MESSAGE = 'That invitation from @owner no longer works, so it was removed. Accept the newer invitation from @owner.';
 
 async function open(requests) {
   await page?.close();
@@ -25,10 +25,18 @@ async function open(requests) {
       if (method === 'getState') return structuredClone(f.state);
       if (method === 'listHostingGroups') return [];
       if (method === 'accountStatus') return structuredClone(f.accountStatus);
-      if (method === 'accountRequests') return structuredClone(f.accountRequests);
+      if (method === 'accountRequests') {
+        if (f.skipRefresh) throw new Error('directory unavailable');
+        return structuredClone(f.accountRequests);
+      }
+      if (method === 'accountDecline') { f.accountRequests = f.accountRequests.filter(r => r.id !== payload.id); return; }
       if (method === 'accountFriends') return [{ username: 'owner', since: 1720000000000 }];
       if (method === 'accountFriendRequests') return [];
       if (method === 'accountAccept') {
+        if (payload.id === 'denied') {
+          f.skipRefresh = true;
+          return { joined: false, failure: { kind: 'unavailable', message: 'That invitation no longer works.', details: 'Refused by group' } };
+        }
         // The privileged side dismissed the refused invitation from the directory, then reported why.
         if (payload.id === 'stale') { f.accountRequests = f.accountRequests.filter(r => r.id !== 'stale'); throw new Error(f.staleMessage); }
         throw new Error('unexpected accept');
@@ -89,4 +97,28 @@ test('accepting a stale invitation removes only that card, in place, and explain
   await page.waitForFunction(() => !document.querySelector('#hosting-request-list [data-account-accept="fresh"]').disabled);
   const calls = await page.evaluate(() => window.fixture.calls.map(c => c.method));
   assert.ok(calls.lastIndexOf('accountRequests') > calls.indexOf('accountAccept'), 'the inbox is read again right after the refusal');
+});
+
+test('an unavailable invitation offers only Dismiss, no alerts or misleading Accept', async () => {
+  await open([{ ...invitation('gone', 1), unavailable: true }, invitation('fresh', 2)]);
+  const card = page.locator('[data-hosting-request="gone"]');
+  await card.waitFor();
+  assert.equal(await card.locator('[data-account-accept]').count(), 0);
+  assert.match(await card.innerText(), /ask @owner.*new invitation/i);
+  assert.equal(await page.locator('#friend-requests-count').textContent(), '1');
+  assert.equal(await page.locator('[data-account-accept="fresh"]').isEnabled(), true);
+  await card.getByRole('button', { name: 'Dismiss' }).click();
+  await card.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-account-accept="fresh"]').count(), 1);
+  assert.deepEqual(await page.evaluate(() => window.fixture.calls.filter(c => c.method === 'accountDecline').map(c => c.payload.id)), ['gone']);
+});
+
+test('a failed inbox refresh cannot re-enable the invitation just refused', async () => {
+  await open([invitation('denied', 1)]);
+  await page.locator('[data-account-accept="denied"]').click();
+  await page.waitForFunction(() => document.querySelector('#hosting-request-feedback').textContent.includes('no longer works'));
+  assert.equal(await page.locator('[data-account-accept="denied"]').count(), 0);
+  assert.ok(await page.locator('[data-hosting-request="denied"]').isVisible());
+  assert.ok(await page.locator('[data-account-decline="denied"]').isEnabled());
+  assert.equal(await page.locator('#nav-requests-count').isVisible(), false);
 });

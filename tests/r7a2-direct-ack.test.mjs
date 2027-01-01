@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -202,4 +203,151 @@ test('direct failure before connecting can still be released explicitly and reco
   assert.equal(f.b.activeServer(),null);
   await f.a.createSnapshot();
   assert.equal(await read(f.a.activeServer().serverDir),'first delivery');
+});
+
+// Keep the response loss at the boundary *after* a decision, not merely a failed connect.
+async function loseRefusal(f) {
+  const pc = f.b, decide = pc.considerIncoming.bind(pc);
+  let declines = 0;
+  pc.considerIncoming = async (socket, ...args) => {
+    const accepted = await decide(socket, ...args);
+    assert.equal(accepted, false);
+    declines++;
+    socket.destroy();
+    return accepted;
+  };
+  try { await assert.rejects(f.send(), /fenced/i); }
+  finally { delete pc.considerIncoming; }
+  assert.equal(declines, 1);
+  assert.equal((await f.a.ledger().status()).state, 'offered');
+  await assert.rejects(f.a.createSnapshot());
+}
+
+for (const lost of [1, 3]) {
+  test(`direct: ${lost} lost decline(s) followed by a confirmed refusal survive restarts and release only the sender`, {timeout:45_000}, async t => {
+    const f = await directPair(t, false);
+    await mark(f.a.activeServer().serverDir, 'lake: 427 diamonds');
+    for (let i = 0; i < lost; i++) {
+      await loseRefusal(f);
+      await f.stop('b');
+      await f.reopen('a');
+      await assert.rejects(f.withdraw(), /may already|retry/i);
+      await f.start('b'); await f.listen();
+    }
+    await assert.rejects(f.send(), /declined.*restored/i);
+    await f.reopen('a'); await f.reopen('b');
+    const state = await f.a.ledger().status();
+    assert.equal(state.state, 'owned');
+    assert.equal(state.offer, undefined);
+    assert.equal(f.b.activeServer(), null);
+    assert.equal(f.approvals, lost + 1);
+    await f.a.ledger().startHosting(); await f.a.ledger().stopHosting(state.snapshotId);
+    await f.a.createSnapshot();
+    const restore = path.join(f.root, 'check-decline');
+    await materializeSnapshot(f.a.activeServer().storeDir, f.a.activeServer().snapshotId, restore);
+    assert.equal(await read(restore), 'lake: 427 diamonds');
+    assert.equal(await read(path.join(f.root, 'original')), 'first delivery');
+  });
+}
+
+test('direct: a lost acceptance between refusals cannot be erased even by a later pinned negative acknowledgment', {timeout:45_000}, async t => {
+  const f = await directPair(t, false);
+  await loseRefusal(f);
+  f.b.options.confirmIncomingHandoff = async () => true;
+  const accepted = await f.drop();
+  await mark(f.b.activeServer().serverDir, 'new receiver progress');
+  await f.b.createSnapshot();
+  await f.reopen('b'); await f.reopen('a'); await f.listen();
+  // Simulate a receiver that can no longer consult its accepted history. Its earlier
+  // refusal remains on disk, and two new negative replies still cannot cover the gap.
+  f.b.considerIncoming = async () => false;
+  try {
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(f.send(), /earlier transfer.*same PC.*back/i);
+      assert.deepEqual((await f.a.ledger().status()).offer, accepted);
+      await assert.rejects(f.a.createSnapshot());
+    }
+  } finally { delete f.b.considerIncoming; }
+  await f.reopen('a'); await f.reopen('b'); await f.listen();
+  assert.equal(await read(f.b.activeServer().serverDir), 'new receiver progress');
+  await f.send(); // original receipt, not another activation
+  assert.equal(await read(f.b.activeServer().serverDir), 'new receiver progress');
+  await eligibility(t, f);
+});
+
+test('direct: an ambiguous final frame that never reached a decision cannot be counted as a decline', {timeout:45_000}, async t => {
+  const f = await directPair(t, false);
+  f.b.considerIncoming = async () => { throw new Error('interrupted before approval'); };
+  try { await assert.rejects(f.send(), /fenced/i); } finally { delete f.b.considerIncoming; }
+  await f.reopen('a'); await f.reopen('b'); await f.listen();
+  await assert.rejects(f.send(), /earlier transfer/i);
+  await f.reopen('a');
+  await assert.rejects(f.a.createSnapshot());
+  assert.equal((await f.a.ledger().status()).state, 'offered');
+  assert.equal(f.b.activeServer(), null);
+  f.b.options.confirmIncomingHandoff = async () => true;
+  await f.send();
+  await eligibility(t, f);
+});
+
+for (const damage of ['missing row', 'streaming reset', 'lost count']) {
+  test(`direct: a ${damage} cannot erase durable completion history`, { timeout: 60_000 }, async t => {
+    const f = await directPair(t, true);
+    const offer = await f.drop();
+    await mark(f.b.activeServer().serverDir, 'latest accepted progress');
+    await f.b.createSnapshot();
+    const ledger = f.a.ledger();
+    await f.stop('a'); await f.stop('b');
+    const db = new DatabaseSync(ledger.file);
+    try {
+      assert.equal(db.prepare('SELECT attempts FROM direct_completions').get().attempts, 1);
+      if (damage === 'missing row') db.exec('DELETE FROM ownership WHERE id=1');
+      else {
+        const state = JSON.parse(db.prepare('SELECT data FROM ownership WHERE id=1').get().data);
+        if (damage === 'streaming reset') state.checkoutPhase = 'streaming';
+        state.checkoutCompletions = 0;
+        db.prepare('UPDATE ownership SET data=? WHERE id=1').run(JSON.stringify(state));
+      }
+    } finally { db.close(); }
+    await f.start('b');
+    assert.equal(await read(f.b.activeServer().serverDir), 'latest accepted progress');
+    assert.equal((await f.b.ledger().status()).state, 'owned');
+    if (damage === 'missing row') await assert.rejects(ledger.initialize(offer.snapshotId), /history/);
+    else if (damage === 'streaming reset') await assert.rejects(ledger.abandonUnansweredOffer(offer.id, offer.target), /history/);
+    else await assert.rejects(ledger.markCheckoutAcceptancePossible(offer.id, offer.target), /history/);
+    if (damage !== 'missing row') await assert.rejects(ledger.status(), /history/);
+    await assert.rejects(ledger.statusOrNull(), /history/);
+    await assert.rejects(ledger.startHosting(), /history/);
+  });
+}
+
+test('direct: a lost reply during automatic copy repair must not say this PC still owns the world', { timeout: 60_000 }, async t => {
+  const f = await directPair(t, true);
+  const ledgerFor = f.a.ledger.bind(f.a);
+  const { storeDir } = f.a.activeServer();
+  let offered = 0;
+  f.a.ledger = (...args) => {
+    const ledger = ledgerFor(...args), prepare = ledger.prepareTransfer.bind(ledger);
+    ledger.prepareTransfer = async (...input) => {
+      const offer = await prepare(...input);
+      if (++offered === 1) await fs.rm(path.join(storeDir, 'snapshots', `${offer.snapshotId}.json`));
+      return offer;
+    };
+    return ledger;
+  };
+  const accept = f.b.considerIncoming.bind(f.b);
+  f.b.considerIncoming = async (socket, ...args) => {
+    const answer = await accept(socket, ...args);
+    if (answer) socket.destroy();
+    return answer;
+  };
+  const message = await f.send().then(() => 'unexpected success', e => e.message);
+  assert.equal(offered, 2);
+  await f.reopen('a'); await f.reopen('b');
+  assert.equal((await f.a.ledger().status()).state, 'offered');
+  assert.equal((await f.b.ledger().status()).state, 'owned');
+  assert.equal(await read(f.b.activeServer().serverDir), 'first delivery');
+  assert.match(message, /retry/i);
+  assert.doesNotMatch(message, /still on this PC/i);
+  await f.listen(); await f.send(); await eligibility(t, f);
 });

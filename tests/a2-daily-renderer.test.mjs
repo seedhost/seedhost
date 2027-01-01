@@ -413,6 +413,9 @@ for (const phase of ['acceptance-possible', 'older', 'streaming']) {
   test(`Direct handoff recovery reflects the actual receipt, not just the peer: ${phase}`, async t => {
     const p = await openWorld(t);
     await showPendingOffer(p, phase, 'first');
+    const hint = p.locator('#server-action-hint');
+    assert.equal(await hint.isVisible(), true);
+    assert.match(await hint.innerText(), /settings.*advanced.*retry handoff/i);
     await p.keyboard.press('Control+,');
     await p.click('#settings-cat-advanced');
     await p.click('#advanced-peers > summary');
@@ -425,6 +428,7 @@ for (const phase of ['acceptance-possible', 'older', 'streaming']) {
       assert.equal(await withdraw.isVisible(), false);
       assert.equal(await note.isVisible(), true);
       assert.match(await note.innerText(), /may already have.*retry/i);
+      assert.match(await note.innerText(), /accept.*hand.*back/i);
       assert.match(await retry.getAttribute('aria-label'), /retry.*Cabin/i);
       await retry.focus(); await p.keyboard.press('Enter');
       await p.waitForFunction(() => fixture.calls.some(c => c.method === 'handoff'));

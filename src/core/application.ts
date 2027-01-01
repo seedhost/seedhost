@@ -60,6 +60,7 @@ import { findPortHolder } from './port-holder.js';
 import { readAdmission, saveAdmission, type AdmissionJournal } from './recovery-journal.js';
 import { AdmissionWriteQueue } from './app-store.js';
 import { launchedBeforeBoot, processImageName, sameProgram } from './process-image.js';
+import { recordDirectDecline } from './direct-receipts.js';
 import { OwnershipLedger, canAcceptOffer, sameOffer, type TransferOffer } from './ownership.js';
 import { receiveSnapshot, requireFreeSpaceFor, sendSnapshotToPeer, NOT_TAKEN } from './transfers.js';
 import { listenPeer, connectPeer, wrongPeerAnswered, type PeerIdentity } from './peer-transport.js';
@@ -1349,7 +1350,7 @@ export class SeedHostApplication {
     } catch (error) {
       // Errors can include paths; keep the detail in the local log, not in OS notifications.
       const detail = String((error as Error)?.message ?? error);
-      const warning = /integrity|verification|mismatch/i.test(detail)
+      const warning = /integrity|could not be verified|mismatch/i.test(detail)
         ? 'External copy failed verification. Check the local backup before retrying.'
         : 'External copy incomplete. Local snapshot created. Check the drive and retry.';
       this.log(`${warning} ${detail.slice(0, 220)}`, server.id);
@@ -1419,6 +1420,15 @@ export class SeedHostApplication {
   private async retainCompletedBackup(server: SavedServer): Promise<void> {
     try {
       const { keep, pinned } = await this.retentionInputs(server);
+      // A fresh stopped backup unambiguously succeeds older running saves,
+      // even after a clock change. Do this migration once, never on startup.
+      const live = this.liveBackups.servers[server.id];
+      if (live?.backups.some(row => row.baseId === undefined)) {
+        const backups = live.backups.map(row => row.baseId === undefined ? { ...row, baseId: null } : row);
+        await this.commitBackupSettings(undefined, { ...this.liveBackups, servers: {
+          ...this.liveBackups.servers, [server.id]: { ...live, backups },
+        } });
+      }
       const prefs = this.serverHostingPrefs(server.id);
       const result = await pruneBackupHistory(server.storeDir, server.snapshotId, keep, prefs.backupRetentionCount, pinned, prefs.releasedSnapshots);
       if (prefs.releasedSnapshots.length) {
@@ -3894,17 +3904,46 @@ export class SeedHostApplication {
   }
 
   async mirrorLatestBackup(id: string): Promise<MirrorResult> {
-    const server = this.selectedServer(id);
-    const prefs = this.serverHostingPrefs(id);
-    if (!prefs.backupMirrorDir) throw new Error('Choose a backup mirror folder first');
+    this.selectedServer(id);
     return this.operation('mirrorLatestBackup', async () => {
-      const latest = (await this.listSnapshots()).reduce((best, row) => !best || (row.savedAt ?? 0) > (best.savedAt ?? 0) ? row : best);
+      this.assertBackupSettings();
+      const server = this.selectedServer(id);
+      const prefs = this.serverHostingPrefs(id);
+      if (!prefs.backupMirrorDir) throw new Error('Choose a backup mirror folder first');
+      const ownership = await this.ledger().statusOrNull().catch(() => undefined);
+      if (!ownership || ownership.snapshotId !== server.snapshotId) {
+        throw new Error('Cannot confirm the latest backup. Check the world’s ownership and backup records before mirroring. External copies were kept.');
+      }
+      // The browsing list deliberately skips unreadable saves. Never use it as
+      // a fallback for an action that can prune the last good external ZIP.
+      // Only a running save made on top of the current head can supersede it.
+      const live = this.liveBackups.servers[id]?.backups[0];
+      let snapshotId = server.snapshotId;
+      let competingRevision: string | undefined, keepExisting = false;
+      if (live && live.id !== snapshotId) {
+        if (live.baseId !== undefined) {
+          if (live.baseId === snapshotId) snapshotId = live.id;
+        } else {
+          // Older histories have only dates. Compare the two heads, not the
+          // timestamps of pins or unrelated revisions copied between drives.
+          await assertSafeStore(server.storeDir);
+          const head = await lstat(path.join(server.storeDir, 'snapshots', `${snapshotId}.json`)).catch(() => null);
+          if (!head?.isFile() || !Number.isFinite(head.mtimeMs) || live.at === Math.round(head.mtimeMs)) {
+            throw new Error('Cannot confirm the latest backup. Check the drive and make a new local backup before mirroring.');
+          }
+          if (live.at > Math.round(head.mtimeMs)) snapshotId = live.id;
+          competingRevision = snapshotId === live.id ? server.snapshotId : live.id;
+          keepExisting = true;
+        }
+      }
       const res = await mirrorSnapshotToFolder({
         serverId: server.id,
         storeDir: server.storeDir,
-        snapshotId: latest.id,
+        snapshotId,
+        competingRevision,
+        keepExisting,
         serverName: server.name,
-        mirrorDir: prefs.backupMirrorDir!,
+        mirrorDir: prefs.backupMirrorDir,
         forbiddenRoots: this.mirrorForbiddenRoots(),
         retentionCount: prefs.backupRetentionCount,
       });
@@ -7105,7 +7144,7 @@ export class SeedHostApplication {
     const previous = await loadManifest(server.storeDir, server.snapshotId).catch(() => null);
     const manifest = await whileSavingIsPaused(process, signal, () => createSnapshot(server.serverDir, server.storeDir, null, { exclude: excludeWhileRunning, live: { previous, signal } }));
     const entry = this.liveBackups.servers[server.id] ?? { enabled: true, backups: [] };
-    const all = [{ id: manifest.id, at: Date.now() }, ...entry.backups.filter((old) => old.id !== manifest.id)];
+    const all = [{ id: manifest.id, at: Date.now(), baseId: server.snapshotId }, ...entry.backups.filter((old) => old.id !== manifest.id)];
     const pinned = new Set(this.serverHostingPrefs(server.id).pinnedSnapshots);
     const keep = liveBackupsToKeep(all.filter((old) => !pinned.has(old.id)), this.serverHostingPrefs(server.id).backupRetentionCount);
     const next = { ...entry, backups: all.filter(old => pinned.has(old.id) || keep.includes(old)) };
@@ -9597,7 +9636,7 @@ export class SeedHostApplication {
 
   private async listen(port = 0): Promise<void> {
     this.listener = await listenPeer(this.identity, this.saved.peers.map((peer) => peer.fingerprint),
-      (socket, source) => { void this.handleIncoming(socket, source); }, { host: '127.0.0.1', port });
+      (socket, source) => { void this.handleIncoming(socket, source); }, { host: '127.0.0.1', port, directReceipts: true });
   }
 
   async startPeerListener(): Promise<void> {
@@ -10182,13 +10221,14 @@ export class SeedHostApplication {
         snapshotId = snapshot.id;
       }
       offer = await ledger.prepareTransfer(peer.fingerprint, snapshotId, !relay);
-      this.log(`Source fenced before offering ownership to ${target}. A failed or unanswered attempt keeps it fenced until a retry succeeds or ${target} declines.`);
+      this.log(`Source fenced before offering ownership to ${target}. This copy stays locked until the handoff is confirmed or all deliveries are ruled out.`);
     }
     let result: Awaited<ReturnType<typeof sendSnapshotToPeer>>;
     try {
       result = await this.timed('group copy', () => sendSnapshotToPeer(this.identity, peer, server.storeDir, offer.snapshotId, offer,
         relay ? { preface: relayRequest('park'), protocolVersion: relayTransferVersion(peer.fingerprint) }
-          : { beforeComplete: () => ledger.markCheckoutAcceptancePossible(offer.id, peer.fingerprint) }));
+          // A legacy peer sees no ID and cannot supply a matching receipt for this stream.
+          : { directReceipts: true, beforeComplete: attempt => ledger.markCheckoutAcceptancePossible(offer.id, peer.fingerprint, attempt ?? randomUUID()) }));
     } catch (error) {
       const message = String((error as Error)?.message ?? error);
       // NOT_TAKEN describes this attempt only. A retry can fail locally after the other PC
@@ -10202,8 +10242,8 @@ export class SeedHostApplication {
           if (damaged && !repaired) {
             await setAsideDamaged(server.storeDir);
             this.log('A stored file of this world was damaged; making a fresh copy from the world and trying again.', server.id);
-            try { return await this.transferOwnership(peer, undefined, true); }
-            catch (again) { throw new Error(`The world is still on this PC: ${String((again as Error)?.message ?? again)}`, { cause: again }); }
+            // The second attempt may have committed on the receiver. Preserve its exact outcome.
+            return this.transferOwnership(peer, undefined, true);
           }
           throw new Error(/file count limit/i.test(message)
             ? 'The world is still on this PC: it has more files than the group can take. Update SeedHost on the group’s PCs, or remove files the server doesn’t need, such as web map tiles, then try again.'
@@ -10227,10 +10267,10 @@ export class SeedHostApplication {
       result.ownershipAccepted = receipt.disposition === 'accepted';
     }
     if (!result.ownershipAccepted) {
-      // A direct refusal only resolves its own completion, not an earlier lost response.
+      // Without a complete set of receipts a direct refusal resolves only its own stream.
       if (relay) await ledger.cancelTransfer(offer.id, peer.fingerprint);
-      else if (!await ledger.cancelDeclinedCheckout(offer.id, peer.fingerprint)) {
-        throw new Error('The other PC could not confirm the earlier transfer. Keep both copies and retry the hand-off to the same PC.');
+      else if (!await ledger.cancelDeclinedCheckout(offer.id, peer.fingerprint, result.declineProof)) {
+        throw new Error('The other PC could not confirm the earlier transfer. Keep both copies and retry the hand-off to the same PC. Ask them to accept there and hand the latest world back.');
       }
       if (relay) {
         const status = await relayStatus(this.identity, peer).catch(() => null);
@@ -10836,8 +10876,8 @@ export class SeedHostApplication {
         catch { reachable = false; }
       }
       const name = this.nameOf(offer.target) ?? 'that PC';
-      // A missing reply can mean the world is already on the other PC. A later decline
-      // cannot settle that earlier attempt; only retrying the same offer can.
+      // A missing reply can mean the world is already on the other PC. Only the
+      // authenticated retry (never reachability) can settle an earlier attempt.
       if (reachable) {
         if (state.checkoutPhase === 'streaming' && state.checkoutCompletions === 0) {
           throw new Error(`${name} is online. Retry the hand-off there, or ask them to decline it.`);
@@ -10857,7 +10897,13 @@ export class SeedHostApplication {
           const targetStore = this.activeServer()?.storeDir ?? sharedDefaultStore(this.root);
           await receiveSnapshot(socket, source, targetStore,
             (snapshot, authenticatedSource, offer, verifyCopy) => this.considerIncoming(socket, token, snapshot, authenticatedSource, offer,
-              (pending) => { activation = pending; }, { verifyCopy }), { expectedOffer: repair });
+              (pending) => { activation = pending; }, { verifyCopy }), {
+              expectedOffer: repair,
+              recordDecline: (offer, attempt) => {
+                if (offer.source !== source || offer.target !== this.identity.fingerprint) throw new Error('Unverified handoff participants');
+                return recordDirectDecline(this.root, offer, attempt);
+              },
+            });
         } finally {
           // Drain only activation, not a potentially abandoned native dialog, before releasing the operation.
           await activation?.catch((error) => this.log('Incoming activation failed: ' + String(error)));

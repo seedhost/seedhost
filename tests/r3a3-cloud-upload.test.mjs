@@ -10,6 +10,8 @@ import { PremiumService } from '../dist/src/premium/server.js';
 import { PremiumClient } from '../dist/src/core/premium-client.js';
 import { createSnapshot } from '../dist/src/core/snapshots.js';
 import { downloadCloudSnapshotToFolder, uploadServerSnapshotToCloud } from '../dist/src/core/cloud-sync.js';
+import { PremiumStore } from '../dist/src/premium/store.js';
+import { UploadCleanup } from '../dist/src/premium/upload-cleanup.js';
 
 test('a failed retry at a reused object key cannot replace known good world bytes', async t => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'object-retry-'));
@@ -99,3 +101,31 @@ for (const mode of ['disk damage on write', 'disk damage after rename', 'record 
     assert.equal(all.filter(file => file.endsWith('.shsync')).length, 2);
   });
 }
+
+test('failed upload cleanup waits before hashing the same object again, and stays charged', async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'upload-backoff-'));
+  const store = new PremiumStore(dir); await store.open();
+  t.after(async () => { store.close(); await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  const objects = new LocalDiskObjectStore(path.join(dir, 'objects'));
+  const cleanup = new UploadCleanup(store, objects); await cleanup.open(dir);
+  const bytes = Buffer.from('rejected world'), sha256 = createHash('sha256').update(bytes).digest('hex');
+  const serverId = '1'.repeat(32), snapshotId = '2'.repeat(64);
+  const upload = cleanup.begin('fixture', { objectKey: `users/fixture/worlds/${serverId}/${snapshotId}-00000000-0000-4000-8000-000000000000.shsync`, serverId, snapshotId, sizeBytes: bytes.length, sha256 });
+  await objects.putObject(upload.objectKey, bytes);
+  cleanup.end(upload);
+  const remove = objects.deleteObject.bind(objects), open = objects.openStream.bind(objects);
+  let reads = 0;
+  objects.openStream = async (...args) => { reads++; return open(...args); };
+  objects.deleteObject = async () => { throw Error('provider refuses'); };
+  assert.equal(await cleanup.rejected(upload, false), false);
+  const afterFailure = reads;
+  await cleanup.retry(true);
+  assert.equal(reads, afterFailure, 'no immediate re-download after a refused delete');
+  assert.equal(store.pendingCloudUploads('', Date.now() + 24 * 60 * 60_000).length, 1);
+  objects.deleteObject = remove;
+  const later = Date.now() + 60 * 60_000 + 1;
+  t.mock.method(Date, 'now', () => later);
+  await cleanup.retry(true);
+  assert.equal(await objects.getObject(upload.objectKey), null);
+  assert.equal(store.pendingCloudUploads('', later).length, 0);
+});

@@ -174,6 +174,16 @@ export async function reclaimAbandonedTransfers(storeDir: string): Promise<{ dir
   return { directories, bytes };
 }
 
+/** The local helper's pairing codes have no issuing member. For network invitations the role AND
+ * permission period must match. Never promote a member's old link, including after a relay upgrade. */
+function issuerAllowed(record: PendingInvite, config: RelayConfig): boolean {
+  if (record.issuer === null) return record.ownerIssued === undefined && record.authority === undefined;
+  // Unknown issuer data invalidates this code only; never infer authority or block reissue.
+  if (!fingerprintOK(record.issuer) || !record.authority || !config.trusted.some(entry => entry.fingerprint === record.issuer)) return false;
+  if (record.ownerIssued === true) return record.issuer === config.owner && record.authority === config.ownerInviteEpoch;
+  return record.ownerIssued === false && record.recipient === undefined && config.memberInvites === true && record.authority === config.memberInviteEpoch;
+}
+
 // Older configs lack provenance: preserve their non-loopback routes as explicit advertisements.
 type RelayNodeConfig = RelayConfig & { advertiseSource?: 'explicit' | 'inferred' };
 
@@ -616,7 +626,16 @@ export class RelayNode {
   /** Local administration only; the wire protocol has no appoint-owner operation. */
   async setOwner(fingerprint: string): Promise<void> {
     if (!fingerprintOK(fingerprint)) throw new Error('Invalid owner');
-    await this.mutate(async config => { this.requireMember(fingerprint, config); if (config.owner !== fingerprint) { delete config.serverMetadata; delete config.sharedAddress; } config.owner = fingerprint; });
+    await this.mutate(async config => {
+      this.requireMember(fingerprint, config);
+      if (config.owner === fingerprint) return;
+      config.ownerInviteEpoch = randomUUID();
+      delete config.serverMetadata;
+      delete config.sharedAddress;
+      config.owner = fingerprint;
+      // Remove revoked files too: older relays do not know about epochs.
+      await this.removeInvites(record => !issuerAllowed(record, config));
+    });
   }
 
   /** Permanent group-wide revocation, serialized with park/claim. Retains every world revision and ledger; the owner's
@@ -801,6 +820,7 @@ export class RelayNode {
       config.trusted = config.trusted.filter((host) => host.fingerprint !== fingerprint);
       if (config.owner === fingerprint) {
         delete config.owner;
+        delete config.ownerInviteEpoch;
         delete config.serverMetadata;
         delete config.sharedAddress;
       }
@@ -820,8 +840,9 @@ export class RelayNode {
   async setMemberInvites(enabled: boolean): Promise<void> {
     if (typeof enabled !== 'boolean') throw new Error('Member invites must be true or false');
     await this.mutate(async (config) => {
-      if (!enabled) await this.removeInvites((record) => record.issuer !== null);
+      if (config.memberInvites !== enabled) config.memberInviteEpoch = randomUUID();
       config.memberInvites = enabled;
+      if (!enabled) await this.removeInvites(record => !issuerAllowed(record, config));
     });
   }
 
@@ -876,10 +897,15 @@ export class RelayNode {
       const files = await readdir(this.invites);
       for (const file of files.filter((file) => /^[a-f0-9]{64}\.json$/.test(file))) {
         const record = await this.readInvite(file);
-        if (record && record.expiresAt <= Date.now()) await rm(path.join(this.invites, file), { force: true });
+        if (record && (record.expiresAt <= Date.now() || !issuerAllowed(record, config))) await rm(path.join(this.invites, file), { force: true });
       }
       if ((await readdir(this.invites)).filter((file) => /^[a-f0-9]{64}\.json$/.test(file)).length >= 100) throw new Error('Too many pending relay invites');
-      await durableJSON(path.join(this.invites, this.tokenHash(token) + '.json'), { version: 1, expiresAt, issuer, ...(recipient ? { recipient } : {}) } satisfies PendingInvite);
+      const record: PendingInvite = { version: 1, expiresAt, issuer, ...(recipient ? { recipient } : {}) };
+      if (issuer !== null) {
+        record.ownerIssued = config.owner === issuer;
+        record.authority = record.ownerIssued ? (config.ownerInviteEpoch ??= randomUUID()) : (config.memberInviteEpoch ??= randomUUID());
+      }
+      await durableJSON(path.join(this.invites, this.tokenHash(token) + '.json'), record);
       this.invalidateInviteCache();
       return { code, expiresAt };
     });
@@ -900,7 +926,7 @@ export class RelayNode {
     let record: PendingInvite;
     try { record = JSON.parse(await readFile(path.join(this.invites, file), 'utf8')) as PendingInvite; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
-    if (record?.version !== 1 || !Number.isSafeInteger(record.expiresAt) || (record.issuer !== null && !fingerprintOK(record.issuer)) || (record.recipient !== undefined && !fingerprintOK(record.recipient))) throw new Error('Invalid pending invite record');
+    if (record?.version !== 1 || !Number.isSafeInteger(record.expiresAt) || (record.recipient !== undefined && !fingerprintOK(record.recipient))) throw new Error('Invalid pending invite record');
     return record;
   }
 
@@ -939,9 +965,7 @@ export class RelayNode {
       if (!record) continue;
       const graceEnd = record.expiresAt + INVITE_TOMBSTONE_GRACE_MS;
       if (now >= graceEnd) continue;
-      const issuerAllowed = record.issuer === null ||
-        ((this.config.memberInvites || this.config.owner === record.issuer) && this.config.trusted.some((entry) => entry.fingerprint === record.issuer));
-      if (record.expiresAt > now && issuerAllowed) {
+      if (record.expiresAt > now && issuerAllowed(record, this.config)) {
         hasLiveInvite = true;
         if (record.expiresAt < validUntil) validUntil = record.expiresAt;
       } else {
@@ -971,7 +995,7 @@ export class RelayNode {
       if (!record) throw new Error('Invite already used or not valid');
       if (record.expiresAt <= Date.now()) throw new Error('Invite has expired');
       if (record.recipient && record.recipient !== source) throw new Error('Only the intended friend can accept this invitation');
-      if (record.issuer !== null && ((!config.memberInvites && config.owner !== record.issuer) || !config.trusted.some((entry) => entry.fingerprint === record.issuer))) throw new Error('Invite has been revoked');
+      if (!issuerAllowed(record, config)) throw new Error('Invite has been revoked');
       if (config.trusted.length >= 200 && !config.trusted.some((entry) => entry.fingerprint === source)) throw new Error('Relay friend limit reached');
       config.trusted = [...config.trusted.filter((host) => host.fingerprint !== source), { name: memberName, fingerprint: source }];
       config.leftMembers = (config.leftMembers ?? []).filter(id => id !== source);

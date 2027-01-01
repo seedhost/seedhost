@@ -14,7 +14,8 @@ import {
   validateModularSelection,
 } from './plans.js';
 import { currentPeriodYm, PremiumStore, type AiUsageRecord } from './store.js';
-import { LocalDiskObjectStore, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
+import { LocalDiskObjectStore, matchesSoloKey, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
+import { UploadCleanup } from './upload-cleanup.js';
 import type { CloudHome } from '../cloud/cloud-home.js';
 import {
   createStripeModularCheckout,
@@ -194,12 +195,15 @@ export class PremiumService {
   private authIdentity: PeerIdentity | null = null;
   private readonly maxSnapshotBytes: number;
   private readonly uploads = new Set<string>();
+  private readonly cleanup: UploadCleanup;
+  private cleanupTimer?: NodeJS.Timeout;
 
   constructor(private readonly options: PremiumServiceOptions) {
     this.store = new PremiumStore(options.root);
     this.objectStore = options.s3
       ? new S3CompatObjectStore(options.s3)
       : new LocalDiskObjectStore(path.join(options.root, 'objects'));
+    this.cleanup = new UploadCleanup(this.store, this.objectStore);
     this.maxSnapshotBytes = options.maxSnapshotBytes ?? 2 * 1024 ** 3;
     // Group worlds and solo backups share one Cloud Sync plan.
     options.cloud?.useQuota(owner => {
@@ -225,6 +229,7 @@ export class PremiumService {
   async start(): Promise<{ host: string; port: number; baseUrl: string }> {
     if (this.server && this.listeningAddress) return this.listeningAddress;
     await this.store.open();
+    await this.cleanup.open(this.options.root, this.options.s3);
     if (this.options.accountEndpoint) {
       this.authIdentity = await createIdentity();
     }
@@ -258,10 +263,17 @@ export class PremiumService {
     const resolvedHost = host === '0.0.0.0' ? '127.0.0.1' : host;
     const baseUrl = (this.options.publicBaseUrl ?? `${proto}://${resolvedHost}:${info.port}`).replace(/\/$/, '');
     this.listeningAddress = { host: resolvedHost, port: info.port, baseUrl };
+    const retry = () => { void this.cleanup.retry(true).catch(() => console.warn('Cloud Sync upload cleanup could not run. Check the service database.')); };
+    this.cleanupTimer = setInterval(retry, 60_000);
+    this.cleanupTimer.unref();
+    retry();
     return this.listeningAddress;
   }
 
+  retryUploadCleanup(): Promise<void> { return this.cleanup.retry(); }
+
   async close(): Promise<void> {
+    clearInterval(this.cleanupTimer);
     if (this.server) {
       const srv = this.server;
       this.server = null;
@@ -270,6 +282,7 @@ export class PremiumService {
         srv.close(() => resolve());
       });
     }
+    await this.cleanup.stop();
     this.store.close();
     this.listeningAddress = null;
   }
@@ -359,7 +372,7 @@ export class PremiumService {
     const entitlements = this.store.getEntitlements(username);
     const period = currentPeriodYm();
     const usage = this.store.getAiUsage(username, period);
-    const syncUsedBytes = this.store.getCloudSyncUsageBytes(username);
+    const syncUsedBytes = this.cloudUsedBytes(username);
     const quote = quoteModularSelection(user.selection);
     return {
       username: user.username,
@@ -943,17 +956,39 @@ export class PremiumService {
         } finally { await output.close(); }
         const sha256 = digest.digest('hex');
         const objectKey = `users/${username}/worlds/${serverId}/${snapshotId}-${randomUUID()}.shsync`;
-        await this.objectStore.putFile(objectKey, file, sha256);
-        let record;
+        const checkQuota = (additional: number) => {
+          if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Sign in again before retrying.');
+          const current = this.store.getEntitlements(username);
+          if (!current.active || current.cloudSyncTier === 'none' || this.cloudUsedBytes(username) + additional > current.cloudSyncQuotaBytes) {
+            throw new HttpError(413, 'Cloud Sync storage quota changed. Check available space and try again.');
+          }
+          return current.cloudSyncQuotaBytes;
+        };
+        checkQuota(sizeBytes);
+        // Both solo and group admissions see the charge before bytes leave the service.
+        const upload = this.cleanup.begin(username, { objectKey, serverId, snapshotId, sizeBytes, sha256 });
+        let record, quotaBytes;
+        let stored = false;
         try {
+          await this.objectStore.putFile(objectKey, file, sha256);
+          stored = true;
+          quotaBytes = checkQuota(0); // this upload already counts
           record = this.store.insertCloudSnapshot({ username, serverId, serverName, game, snapshotId,
             objectKey, sizeBytes, sha256, encrypted, note });
         } catch (error) {
-          await this.objectStore.deleteObject(objectKey).catch(() => undefined);
+          // A commit can outlive its receipt. Never undo a committed or uncertain reference.
+          let retained = true;
+          try { retained = this.store.referencesObject(objectKey); } catch { /* keep it */ }
+          if (retained) throw new HttpError(503, 'Upload could not be confirmed. Check Cloud backups before retrying.');
+          const removed = await this.cleanup.rejected(upload, !!this.options.s3 && !stored).catch(() => false);
+          if (!removed) {
+            const reason = error instanceof HttpError ? error.message : 'Cloud backup was not confirmed.';
+            throw new HttpError(error instanceof HttpError ? error.statusCode : 503,
+              `${reason} Cleanup is pending. This upload still counts against storage. Check Cloud backups before retrying.`);
+          }
           throw error;
-        }
-        sendJson(res, 201, { snapshot: record, usedBytes: this.cloudUsedBytes(username),
-          quotaBytes: entitlements.cloudSyncQuotaBytes });
+        } finally { this.cleanup.end(upload); }
+        sendJson(res, 201, { snapshot: record, usedBytes: this.cloudUsedBytes(username), quotaBytes });
       } finally {
         this.uploads.delete(username);
         await rm(file, { force: true });
@@ -989,14 +1024,28 @@ export class PremiumService {
         sendJson(res, 404, { error: 'Cloud snapshot not found' });
         return;
       }
-      if (!this.store.hasOtherSnapshotCopy(deleted.objectKey, deleted.id)) {
-        await this.objectStore.deleteObject(deleted.objectKey);
+      if (!matchesSoloKey(deleted.objectKey, deleted.serverId, deleted.snapshotId)) {
+        throw new HttpError(409, 'The backup does not match its storage record. Contact support before deleting it.');
       }
-      this.store.deleteCloudSnapshot(username, deleted.id);
-      sendJson(res, 200, {
-        deleted: true,
-        usedBytes: this.store.getCloudSyncUsageBytes(username),
-      });
+      if (!this.store.referencesObject(deleted.objectKey, deleted.id)) {
+        // Observe the result even on a lost reply. A positive DELETE alone
+        // isn't proof of removal. Keep the row and its charge until confirmed.
+        try {
+          await this.objectStore.deleteObject(deleted.objectKey).catch(() => undefined);
+          const remaining = await this.objectStore.openStream(deleted.objectKey);
+          if (remaining) {
+            remaining.destroy();
+            throw new Error('Still present');
+          }
+        } catch {
+          throw new HttpError(503, 'Deletion could not be confirmed. Retry deleting this backup before relying on the available space.');
+        }
+      }
+      if (!this.store.finishCloudDeletion(deleted)) {
+        throw new HttpError(409, 'The backup list changed. Check Cloud backups before trying again.');
+      }
+      if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Sign in again to check Cloud backups.');
+      sendJson(res, 200, { deleted: true, usedBytes: this.cloudUsedBytes(username) });
       return;
     }
 

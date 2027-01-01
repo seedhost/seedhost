@@ -7,10 +7,10 @@ import { isPrivateEndpointHost } from './endpoints.js';
 import { fingerprintOK } from './relay-friends-store.js';
 import { durableWriteFile, durableWriteJson } from './atomic-fs.js';
 import { isRetryablePeerError, type PeerIdentity } from './peer-transport.js';
-import { relayFriends } from './relay-client.js';
+import { InvitationUnavailable, relayFriends } from './relay-client.js';
 import type { SeedHostApplication } from './application.js';
 import { GROUP_MIN_LABEL, tooOldForGroups, validAppVersion } from './app-version.js';
-import { acceptFailureError, type AcceptContext } from './accept-failure.js';
+import { acceptFailureError, RefusedInvitationNotice, type AcceptContext } from './accept-failure.js';
 import { MAX_PROFILE_BATCH, profileBio, profileColor, validateProfilePhoto, type PublicProfile } from './account-profile.js';
 
 // Windows scanners can briefly lock the encrypted session. Retry local I/O, never the account operation.
@@ -26,7 +26,7 @@ async function sessionIO<T>(work:()=>Promise<T>,delays=[50,100,200,400,600]):Pro
 }
 interface Vault { encrypt(value:string):Buffer; decrypt(value:Buffer):string }
 interface Session { username:string; token:string; expiresAt:number; service:AccountEndpoint }
-interface InvitationPreview { id:string; from:string; expiresAt:number }
+interface InvitationPreview { id:string; from:string; expiresAt:number; unavailable?:boolean }
 const HOUR=3600000;
 /** A relay's clock may run a little ahead of this PC's; an expiry beyond this did not come from a username invitation. */
 const SENT_SKEW=5*60*1000;
@@ -45,7 +45,7 @@ const CLOCK_SKEW_MS=24*60*60*1000;
 const MAX_PHOTO_FETCHES=4;
 const OLD_DIRECTORY='Your account directory has not been updated for profiles yet, so photos and colours can’t be saved. Everything else works as before.';
 const NO_RECOVERY='Recovery codes are not available yet on your account directory. Your password still works as before.';
-const REFUSED_INVITATION='The always-on PC refused this invitation (it may have expired or been replaced). Ask your friend for a new one, then accept it.';
+const REFUSED_INVITATION='The group refused this invitation. Dismiss it and ask your friend for a new one.';
 export class AccountIntegration {
   private client?:AccountClient;
   private busy=false;
@@ -554,13 +554,33 @@ export class AccountIntegration {
       // The sender's SeedHost version, when the directory knows (null: too old to report one; absent: unknown).
       ...('fromVersion' in r?{fromVersion:validAppVersion(r.fromVersion)?r.fromVersion as string:null}:{})};
   }
+  // The directory may be unreachable when the pinned relay rejects a request. Remember only a
+  // digest scoped to this exact envelope and device, never an invitation code or account token.
+  private get refusedFile(){return path.join(this.root,'refused-invitations.json');}
+  private readonly refusedHere=new Set<string>();
+  private refusalKey(s:Session,r:{id:string;code:string}){
+    return createHash('sha256').update(JSON.stringify([s.service.fingerprint,s.username,this.identity.fingerprint,r.id,r.code])).digest('hex');
+  }
+  private async refusedKeys():Promise<Set<string>>{
+    let saved:string[]=[];
+    try{
+      const list=JSON.parse(await readFile(this.refusedFile,'utf8'));
+      if(Array.isArray(list))saved=list.slice(-300).filter(fingerprintOK);
+    }catch{/* Optional display cache. The relay still decides admission. */}
+    return new Set([...saved,...this.refusedHere]);
+  }
   async requests(session?:Session){
-    const reply=await this.call('inbox',{},session);if(!Array.isArray(reply.requests)||reply.requests.length>100)throw new Error('Invalid invitation inbox');
+    const s=session??await this.load();if(!s)throw new Error('Sign in first');
+    const reply=await this.call('inbox',{},s);if(!Array.isArray(reply.requests)||reply.requests.length>100)throw new Error('Invalid invitation inbox');
     // Newest first, whatever order the directory used (directories before this version list the oldest first).
-    return reply.requests.map((r:any)=>this.validateRequest(r)).sort((a:InvitationPreview,b:InvitationPreview)=>b.expiresAt-a.expiresAt);
+    const refused=reply.requests.length?await this.refusedKeys():new Set<string>();
+    return reply.requests.map((r:any)=>{
+      const preview=this.validateRequest(r);
+      return refused.has(this.refusalKey(s,r))?{...preview,unavailable:true}:preview;
+    }).sort((a:InvitationPreview,b:InvitationPreview)=>b.expiresAt-a.expiresAt);
   }
   /** Accept a hosting invitation. Any failure is thrown as an Error whose `acceptFailure` says why in plain words (and
-   *  carries details the friend can copy for the owner); the invitation then stays in the inbox to retry. */
+   *  carries details the friend can copy for the owner); only a definitive refusal clears the request. */
   async accept(id:string){
     const ctx:AcceptContext={appVersion:this.options.appVersion,platform:this.options.platform};
     return this.acceptInvitation(id,ctx).catch((error:unknown)=>{throw acceptFailureError(error,ctx);});
@@ -569,13 +589,18 @@ export class AccountIntegration {
     const s=await this.load();if(!s)throw new Error('Sign in first');
     const r=await this.call('request',{id},s);const preview=this.validateRequest(r);if(r.id!==id)throw new Error('Invalid friend request');
     Object.assign(ctx,{from:preview.from,group:preview.group,endpoint:preview.controlEndpoint,...('fromVersion' in preview?{fromVersion:preview.fromVersion}:{})});
+    const key=this.refusalKey(s,r);
+    if((await this.refusedKeys()).has(key))throw new RefusedInvitationNotice(REFUSED_INVITATION);
     const invitation=decodeInvite(r.code);
     // Per-server hosting: without a serverId this records membership only — bound to the selected world when one
     // exists, otherwise as a separate pending group. No world is created, downloaded or started here.
     await this.confirmAccount(s);
     this.checkInviteActive();
     const joined=await this.app.joinHostingGroup({code:r.code,name:s.username}).catch(async(error:unknown)=>{
-      if((error as {code?:unknown})?.code==='PEER_AUTHORIZATION_DENIED')throw await this.refusedInvitation({id:r.id,from:r.from,expiresAt:r.expiresAt});
+      if(error instanceof InvitationUnavailable||(error as {code?:unknown})?.code==='PEER_AUTHORIZATION_DENIED'){
+        await this.confirmAccount(s);
+        throw await this.refusedInvitation(preview,s,key);
+      }
       throw error;
     });
     if(joined.fingerprint!==invitation.relayFingerprint||joined.pending!==(joined.serverId===null))throw new Error('Group membership for the exact invitation could not be verified. Any durably saved membership was retained; refresh Friends before retrying.');
@@ -590,22 +615,21 @@ export class AccountIntegration {
     if(!relayPeer||!inviteRoutes(invitation).includes(relayPeer.host)||relayPeer.port!==invitation.port||!(await relayFriends(this.identity,relayPeer)).members.some((m)=>m.you&&m.fingerprint===this.identity.fingerprint))throw new Error('Group membership could not be verified. Any durably saved membership was retained; refresh Friends before retrying.');
     await this.dismissRequest(id,s);return {joined:true,group:joined.relayName,fingerprint:joined.fingerprint,serverId:joined.serverId,requestId:id};
   });}
-  /** The invitation's pinned relay refused admission outright. A relay does that only when its group was disbanded, or
-   *  it holds no pending invitation or receipt for anyone, so this invitation can never be accepted: remove it from
-   *  the directory and point at what is still waiting from the same friend. Unverified removal keeps it listed. */
-  private async refusedInvitation(request:InvitationPreview):Promise<Error>{
+  /** An absent code does not mean the group closed. Never clear a different request or account. */
+  private async refusedInvitation(request:InvitationPreview,s:Session,key:string):Promise<Error>{
     let remaining:InvitationPreview[];
-    try{remaining=await this.dismissRequest(request.id);}
-    catch(error){
-      // Already withdrawn (its owner closed the group a moment ago): still confirm against the exact inbox.
-      if(!(error instanceof AccountOperationError&&error.message==='Invitation not found'))return new Error(REFUSED_INVITATION);
-      try{remaining=await this.requests();}catch{return new Error(REFUSED_INVITATION);}
-      if(remaining.some(r=>r.id===request.id))return new Error(REFUSED_INVITATION);
+    try{remaining=await this.dismissRequest(request.id,s);}
+    catch{
+      this.refusedHere.add(key);
+      if(this.refusedHere.size>300)this.refusedHere.delete(this.refusedHere.values().next().value!);
+      const refused=await this.refusedKeys();
+      await durableWriteJson(this.refusedFile,[...refused].slice(-300),{ensureDir:true,mode:0o600}).catch(()=>undefined);
+      return new RefusedInvitationNotice(REFUSED_INVITATION);
     }
-    const sender='@'+request.from,others=remaining.filter(r=>r.from===request.from);
+    const sender='@'+request.from,others=remaining.filter(r=>!r.unavailable&&r.from===request.from);
     const next=!others.length?`Ask ${sender} to send a new invitation.`
       :others.some(r=>r.expiresAt>request.expiresAt)?`Accept the newer invitation from ${sender}.`:`Accept the other invitation from ${sender}.`;
-    return new Error(`That invitation was for a group ${sender} has since closed, so it was removed. ${next}`);
+    return new RefusedInvitationNotice(`That invitation from ${sender} no longer works, so it was removed. ${next}`);
   }
   private async dismissRequest(id:string,joinedSession?:Session):Promise<InvitationPreview[]>{
     let uncertain:unknown;

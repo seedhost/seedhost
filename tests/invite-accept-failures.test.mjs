@@ -129,7 +129,7 @@ test('every way an acceptance can fail has its own plain reason', async () => {
     [new Error('Relay refused: Invite already used or not valid'), 'replaced', /replaced by a newer one or already used/],
     [new Error('Relay refused: Invite already used'), 'used', /already used on another PC/],
     [new Error('Relay refused: Only the intended friend can accept this invitation'), 'other-device', /another PC/],
-    [new Error('Relay refused: Invite has been revoked'), 'withdrawn', /withdrew/],
+    [new Error('Relay refused: Invite has been revoked'), 'withdrawn', /This invitation was revoked\. Ask .+ to send a new one\./],
     [new Error('Relay refused: Relay friend limit reached'), 'group-full', /full/],
     [new Error('An operation is already in progress'), 'busy', /busy/],
     [new Error('Stop the server before this operation'), 'server-running', /Stop the server/],

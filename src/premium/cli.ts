@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { accountEndpoint, type AccountEndpoint } from '../core/accounts.js';
 import { PremiumService } from './server.js';
 import type { PremiumAddonId } from './plans.js';
 import { LocalDiskObjectStore, S3CompatObjectStore, type CloudObjectStore, type S3CompatConfig } from './storage.js';
-import { DataBackups, restoreDataBackup } from './data-backup.js';
+import { DataBackups, restoreDataBackup, verifyRestoredWorlds, RECOVERY_HOLD } from './data-backup.js';
 import { loadIdentity } from '../core/identity-store.js';
 import { CloudHome } from '../cloud/cloud-home.js';
 import { CloudAddressRouter } from '../cloud/address-router.js';
@@ -26,6 +26,9 @@ const { values } = parseArgs({
     'tls-key': { type: 'string' },
     'dev-mock': { type: 'boolean' },
     'restore-data-backup': { type: 'boolean' },
+    'inventory-data-backups': { type: 'boolean' },
+    'backup-key-list': { type: 'string' },
+    'verify-restored-worlds': { type: 'boolean' },
   },
 });
 
@@ -120,15 +123,47 @@ const backupStore: CloudObjectStore | undefined = s3 ? new S3CompatObjectStore(s
   : process.env.SEEDHOST_BACKUP_DIR ? new LocalDiskObjectStore(path.resolve(process.env.SEEDHOST_BACKUP_DIR)) : undefined;
 if (backupKey && !/^[a-f0-9]{64}$/i.test(backupKey)) throw new Error('SEEDHOST_BACKUP_KEY must be 64 hex characters.');
 if (liveBilling && (!backupStore || !backupKey)) throw new Error('Live Stripe requires server backups: set SEEDHOST_CLOUD_VAULT_KEY or SEEDHOST_BACKUP_KEY.');
-if (values['restore-data-backup']) {
-  if (!backupStore || !backupKey) throw new Error('Restoring needs the backup storage (S3_* or SEEDHOST_BACKUP_DIR) and the key it was made with.');
-  const restored = await restoreDataBackup({ root: path.resolve(dataRoot), store: backupStore, key: backupKey });
-  console.log(`Restored ${restored.files} files from ${restored.key}${restored.createdAt ? ` (made ${new Date(restored.createdAt).toISOString()})` : ''}. These are service records, not a complete copy of the worlds.`);
-  console.log(s3
-    ? 'Before serving players, reconnect the matching object store and verify the world files for this restore point.'
-    : 'Before starting the service, restore objects/ from the matching storage backup. Verify the world files before serving players.');
+/** A restored catalog is not a recovered world: read every file the records depend on. */
+const restoreRoot = path.resolve(dataRoot);
+const backupVault = process.env.SEEDHOST_CLOUD_VAULT_KEY ? createServerVault(process.env.SEEDHOST_CLOUD_VAULT_KEY) : undefined;
+async function reportRestoredWorlds(): Promise<boolean> {
+  const worlds = s3 ? new S3CompatObjectStore(s3) : new LocalDiskObjectStore(path.join(restoreRoot, 'objects'));
+  const { checked, missing } = await verifyRestoredWorlds(restoreRoot, worlds, backupVault);
+  if (!missing.length) { console.log(`World files verified: ${checked} of ${checked} are present and intact.`); return true; }
+  console.error(`NOT RECOVERED: ${missing.length} of ${checked} world files are missing or damaged. Keep the service stopped.`);
+  for (const key of missing.slice(0, 20)) console.error('  ' + key);
+  console.error(`${s3 ? 'Reconnect the matching object store' : 'Copy objects/ from the matching storage backup into the data folder'}, then run --verify-restored-worlds.`);
+  return false;
+}
+const recoveryHold = async () => lstat(path.join(restoreRoot, RECOVERY_HOLD)).then(() => true, error => {
+  if (error.code !== 'ENOENT') throw error;
+  return false;
+});
+const review = `Keep the service stopped. Reconcile group ownership and pending cleanup before removing ${RECOVERY_HOLD}.`;
+if (values['backup-key-list'] && !values['inventory-data-backups']) throw Error('Use --backup-key-list with --inventory-data-backups.');
+if (values['inventory-data-backups']) {
+  if (!backupStore || !backupKey) throw Error('Set the backup storage and key to inspect its archive inventory.');
+  const keys = values['backup-key-list'] ? (await readFile(path.resolve(values['backup-key-list']), 'utf8')).split(/\r?\n/).filter(Boolean) : [];
+  const reader = new DataBackups({ root: restoreRoot, store: backupStore, key: backupKey, paths: [] });
+  const inventory = await reader.inventory(keys);
+  if (!inventory.listed) console.error('Counts cover indexed, journaled and supplied keys only. Compare with a provider listing; do not delete unknown files.');
+  console.log(JSON.stringify(inventory));
   process.exit(0);
 }
+if (values['verify-restored-worlds']) process.exit(await reportRestoredWorlds() ? 0 : 1);
+if (values['restore-data-backup']) {
+  if (!backupStore || !backupKey) throw new Error('Restoring needs the backup storage (S3_* or SEEDHOST_BACKUP_DIR) and the key it was made with.');
+  const restored = await restoreDataBackup({ root: path.resolve(dataRoot), store: backupStore, key: backupKey, materializeWorlds: true, reviewGroups: true });
+  console.log(`Restored ${restored.files} files from ${restored.key}${restored.createdAt ? ` (made ${new Date(restored.createdAt).toISOString()})` : ''}. Checking the service records against world storage.`);
+  console.log(s3
+    ? 'Before serving players, reconnect the matching object store and verify the world files for this restore point.'
+    : 'Keep objects/ with these records. Verify world files before serving players; older archives may need a matching storage backup.');
+  if (await recoveryHold()) console.log(review);
+  // Records restored is not worlds recovered: the exit code says which one happened.
+  process.exit(await reportRestoredWorlds() ? 0 : 2);
+}
+
+if (await recoveryHold()) throw new Error(review);
 
 // SeedHost Cloud keeps groups online (docs/cloud-groups.md). Off unless explicitly enabled.
 let cloud: CloudHome | undefined;
@@ -196,7 +231,7 @@ let backups: DataBackups | undefined;
 if (backupStore && backupKey) {
   const interval = Number(process.env.SEEDHOST_BACKUP_INTERVAL_MS ?? 10 * 60_000);
   backups = new DataBackups({ root: path.resolve(dataRoot), paths: ['premium.sqlite', 'cloud'], store: backupStore, key: backupKey,
-    intervalMs: Number.isFinite(interval) && interval >= 100 ? interval : 10 * 60_000, log: line => console.log('[backup] ' + line) });
+    vault: backupVault, intervalMs: Number.isFinite(interval) && interval >= 100 ? interval : 10 * 60_000, log: line => console.log('[backup] ' + line) });
   backups.start();
 }
 console.log('PREMIUM_SERVICE=' + JSON.stringify({
