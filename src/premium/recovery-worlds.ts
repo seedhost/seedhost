@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { cloudGroupRecords, type CloudGroupRecord as CatalogEntry } from '../cloud/group-records.js';
 import { tierState } from '../cloud/group-storage.js';
+import { OwnershipLedger } from '../core/ownership.js';
 import { parseManifest } from '../core/snapshots.js';
 import { LocalDiskObjectStore, matchesSoloKey, type CloudObjectStore } from './storage.js';
 
@@ -59,6 +60,7 @@ export class RecoveryWorlds {
   }
 
   private validCatalog = false;
+  private readonly empty = new Map<string, { group: string; tiered: boolean }>();
   private readonly heads = new Map<string, string>();
   private readonly required = new Map<string, Reference>();
   readonly cached = new Set<string>();
@@ -78,7 +80,12 @@ export class RecoveryWorlds {
       }
     } else if (groupPath.test(rel) && rel.endsWith('/ownership.sqlite')) {
       const row = db.prepare('SELECT data FROM ownership WHERE id=1').get();
-      if (row) this.heads.set(path.posix.dirname(rel), JSON.parse(String(row.data)).snapshotId);
+      const dir = path.posix.dirname(rel);
+      if (row) this.heads.set(dir, JSON.parse(String(row.data)).snapshotId);
+      else {
+        const receipt = OwnershipLedger.emptyGroupReceipt(db);
+        if (receipt) this.empty.set(dir, receipt);
+      }
     }
   }
 
@@ -112,14 +119,15 @@ export class RecoveryWorlds {
       const name = path.posix.basename(String(record?.root).replaceAll('\\', '/'));
       const dir = `cloud/groups/${name}`;
       if (!/^[A-Za-z0-9_-]+$/.test(name) || records.has(dir)
-          || !record.releasedAt && !this.heads.has(dir)) {
+          || !record.releasedAt && !this.heads.has(dir) && this.empty.get(dir)?.group !== record.group) {
         throw new Error('A cloud world is missing its group folder or ownership record');
       }
       if (!record.releasedAt) {
         const config = files.get(`${dir}/relay.json`), raw = files.get(`${dir}/identity.json`);
         this.checkIdentity(raw, record.group);
         const relay = config && JSON.parse(config.toString('utf8'));
-        if (relay?.version !== 1 || !Array.isArray(relay.trusted) || !Array.isArray(relay.history)) {
+        if (relay?.version !== 1 || !Array.isArray(relay.trusted) || !Array.isArray(relay.history)
+            || this.empty.has(dir) && relay.history.length) {
           throw new Error('Missing or damaged cloud group identity or membership');
         }
       }
@@ -131,8 +139,11 @@ export class RecoveryWorlds {
   async include(root: string, files: BackupFile[], store: CloudObjectStore, remaining: number, verifyOnly = false) {
     const captured = new Map(files.map(f => [f.path, f.data]));
     const groups = new Set(this.heads.keys());
+    const withManifests = new Set<string>();
     for (const rel of captured.keys()) {
       if (groupPath.test(rel)) groups.add(path.posix.dirname(rel));
+      const manifest = /^(cloud\/groups\/[A-Za-z0-9_-]+)\/(?:cloud-manifests|store\/snapshots)\//.exec(rel);
+      if (manifest?.[1]) withManifests.add(manifest[1]);
       const mirror = /^(cloud\/groups\/[A-Za-z0-9_-]+)\/cloud-manifests\/[^/]+\.json$/.exec(rel);
       if (mirror && !captured.has(`${mirror[1]}/cloud-storage.json`)) {
         throw new Error('Missing cloud storage record for a retained world');
@@ -148,6 +159,11 @@ export class RecoveryWorlds {
       const tier = state && tierState(state.toString('utf8'), prefix);
       if (tier?.purging && record) throw new Error('An active group has an incomplete purge');
       const ids = new Set([...(tier?.revisions.map(r => r.id) ?? []), ...(tier?.pending ?? [])]);
+      const empty = this.empty.get(dir);
+      if (empty && (empty.tiered && !tier || ids.size || withManifests.has(dir)
+          || tier && (Object.keys(tier.uploaded).length || Object.keys(tier.removals).length))) {
+        throw new Error('An empty cloud group has missing or conflicting storage records. Check the original service before retrying.');
+      }
       if (this.heads.has(dir)) ids.add(this.heads.get(dir)!);
       for (const id of ids) {
         if (typeof id !== 'string' || !hex.test(id)) throw new Error('Invalid world snapshot ID');

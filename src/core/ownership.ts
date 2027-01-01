@@ -1,4 +1,4 @@
-import { access, mkdir } from 'node:fs/promises';
+import { access, mkdir, open } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -115,6 +115,10 @@ export class OwnershipLedger {
   private recoverableState(db: DatabaseSync): OwnershipState | undefined {
     const state = this.readState(db);
     if (state) return state;
+    OwnershipLedger.assertNoHistory(db);
+    return undefined;
+  }
+  private static assertNoHistory(db: DatabaseSync): void {
     for (const table of ['accepted_offers', 'accepted_offer_details', 'withdrawn_offers', 'direct_completions']) {
       // Some older ledgers predate the detail and withdrawal tables.
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
@@ -122,7 +126,26 @@ export class OwnershipLedger {
         throw new Error('The ownership record is missing but handoff history remains. Keep this copy and restore the original ownership record.');
       }
     }
-    return undefined;
+  }
+  /** Only for a newly staged home whose pinned sender explicitly sent no world.
+   * The first ownership transaction consumes the receipt atomically, even on an older service. */
+  async recordEmptyGroup(tiered: boolean): Promise<void> {
+    await (await open(this.file, 'wx', 0o600)).close();
+    const db = this.openDatabase();
+    try {
+      db.exec(`CREATE TABLE empty_group (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL, tiered INTEGER NOT NULL CHECK(tiered IN (0,1))) STRICT;
+        CREATE TRIGGER first_ownership AFTER INSERT ON ownership BEGIN DELETE FROM empty_group; END;`);
+      db.prepare('INSERT INTO empty_group (id, fingerprint, tiered) VALUES (1, ?, ?)').run(this.deviceId, Number(tiered));
+    } finally { db.close(); }
+  }
+  static emptyGroupReceipt(db: DatabaseSync): { group: string; tiered: boolean } | undefined {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='empty_group'").get()) return;
+    if (db.prepare('SELECT 1 FROM ownership LIMIT 1').get()) return;
+    OwnershipLedger.assertNoHistory(db);
+    const receipt = db.prepare('SELECT fingerprint, tiered FROM empty_group WHERE id=1').get();
+    if (typeof receipt?.fingerprint === 'string' && (receipt.tiered === 0 || receipt.tiered === 1)) {
+      return { group: receipt.fingerprint, tiered: receipt.tiered === 1 };
+    }
   }
   /** A consistent copy of the whole ledger (for moving a group's authority to another PC). */
   async copyTo(file:string):Promise<void>{

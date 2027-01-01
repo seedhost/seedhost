@@ -286,7 +286,10 @@ export class CloudHome {
       root = path.join(this.groupsDir, randomUUID());
       const deadline = Date.now() + (input.approvalTimeoutMs ?? this.options.approvalTimeoutMs ?? 10 * 60_000);
       for (;;) {
-        try { await receiveGroupHome(me, peer, root, this.options.vault); break; }
+        try {
+          await receiveGroupHome(me, peer, root, this.options.vault, { recordEmpty: this.options.objectStore ? 'tiered' : 'disk' });
+          break;
+        }
         catch (error) {
           if (!/allowed this PC/i.test(String((error as Error)?.message)) || Date.now() > deadline || this.closed) throw error;
           await new Promise(resolve => setTimeout(resolve, 500));

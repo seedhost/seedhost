@@ -26,7 +26,7 @@ const loopback='127.0.0.1';
 const get=async file=>JSON.parse(await fs.readFile(file,'utf8'));
 const exists=async file=>fs.lstat(file).then(()=>true,e=>{if(e.code==='ENOENT')return false;throw e;});
 const marker=revision=>Buffer.from(`A tiny synthetic world ${revision}.`);
-async function serviceFixture(t, empty = false) {
+async function serviceFixture(t, empty = false, diskOnly = false) {
   const root=await fs.mkdtemp(path.join(tmpdir(),'r7a4-service-'));
   const service=path.join(root,'operator'),bucket=path.join(root,'provider');
   const store=new LocalDiskObjectStore(bucket), key=randomBytes(32).toString('hex');
@@ -45,7 +45,7 @@ async function serviceFixture(t, empty = false) {
   const start=async (at=service,releaseGraceMs=7*24*3600*1000)=>{
     const cloudRoot=path.join(at,'cloud');
     const identity=await loadIdentity(path.join(cloudRoot,'device'),vault);
-    const cloud=new CloudHome(cloudRoot,{identity,vault,releaseGraceMs,suffix:'invalid',objectStore:store,uploadRetryMs:60000,log:line=>log.push(line),approvalTimeoutMs:6000});
+    const cloud=new CloudHome(cloudRoot,{identity,vault,releaseGraceMs,suffix:'invalid',...(diskOnly ? {} : {objectStore:store}),uploadRetryMs:60000,log:line=>log.push(line),approvalTimeoutMs:6000});
     active.push(cloud);await cloud.open();
     const api=new PremiumService({root:at,host:loopback,port:0,devMock:true,cloud});
     active.push(api);
@@ -518,4 +518,97 @@ test('S04: an empty group can return to the owner, expire and move to Cloud agai
   assert.deepEqual((await get(catalog)).groups, [], f.log.join(' '));
   await reclaim(f, restarted, home, 'empty');
   assert.equal(restarted.cloud.ownerBytes('local'), 0);
+});
+
+for (const diskOnly of [true, false]) test(`S01: a confirmed empty group does not block backups (${diskOnly ? 'disk only' : 'tiered'})`, {timeout: 35000}, async t => {
+  const f = await serviceFixture(t, true, diskOnly);
+  await f.first.worker.backupNow();
+  await f.first.stop();
+  await fs.rename(f.service, path.join(f.root, 'disconnected'));
+  await f.restore(f.service);
+  const restart = await f.start();
+  const group = await restart.inspect();
+  assert.equal(group.custody, 'empty');
+  assert.equal(group.serving, true);
+  assert.equal(group.cloudBytes, 0);
+  const snap = await firstPark(f, restart);
+  const read = await f.fetchCopy(restart);
+  assert.deepEqual(read.manifest, snap);
+  assert.deepEqual(read.bytes, marker('first park'));
+});
+
+test('S01: an empty receipt cannot substitute for another group or override conflicting records', { timeout: 35_000 }, async t => {
+  const f = await serviceFixture(t, true);
+  const {root} = await f.first.inspect();
+  await f.first.stop();
+  const file = path.join(root, 'ownership.sqlite');
+  const {DatabaseSync} = await import('node:sqlite');
+  const setId = fingerprint => {
+    const db = new DatabaseSync(file, { readOnly: false });
+    try { assert.equal(db.prepare('UPDATE empty_group SET fingerprint=?').run(fingerprint).changes, 1); }
+    finally { db.close(); }
+  };
+  const offline = new DataBackups({vault: f.vault, store: f.store, key: f.key, root: f.service, paths: ['premium.sqlite', 'cloud']});
+  try {
+    setId('f'.repeat(64));
+    await assert.rejects(offline.backupNow(), /ownership|missing/i);
+    setId(f.fingerprint);
+    const tierPath = path.join(root, 'cloud-storage.json');
+    const tier = await get(tierPath);
+    await fs.writeFile(tierPath, JSON.stringify({...tier, uploaded: {['c'.repeat(64)]: 13}}));
+    await assert.rejects(offline.backupNow(), /conflicting storage/i);
+    await fs.unlink(tierPath);
+    await assert.rejects(offline.backupNow(), /missing/i);
+    await fs.writeFile(tierPath, JSON.stringify(tier));
+    await offline.backupNow();
+    await fs.rename(file, path.join(f.root, 'missing-receipt'));
+    await assert.rejects(offline.backupNow(), /ownership|missing/i);
+  } finally { await offline.close(); }
+});
+
+async function firstPark(f, current) {
+  const local = path.join(f.root, 'member'), files = path.join(local, 'files');
+  const ledger = new OwnershipLedger(path.join(local, 'ownership.sqlite'), f.owner.fingerprint);
+  const dir = path.join(local, 'store');
+  await fs.mkdir(files, {recursive: true});
+  await fs.writeFile(path.join(files, 'level.dat'), marker('first park'));
+  const snap = await createSnapshot(files, dir);
+  await ledger.initialize(snap.id);
+  const offer = await ledger.prepareTransfer(f.fingerprint, snap.id);
+  const sender = await f.connect(current, 'park');
+  try {
+    assert.equal((await sendSnapshot(sender, dir, snap.id, offer)).ownershipAccepted, true);
+    await ledger.confirmTransfer(offer.id, f.fingerprint);
+  } finally { sender.destroy(); }
+  assert.equal((await ledger.status()).state, 'transferred');
+  await current.cloud.flushUploads(12_000);
+  assert.equal((await current.inspect()).custody, 'owned');
+  return snap;
+}
+
+test('S01: the first park supersedes an empty group; lost custody is never treated as empty', {timeout: 45_000}, async t => {
+  const f = await serviceFixture(t, true);
+  const snap = await firstPark(f, f.first);
+  const head = await f.first.inspect();
+  const committed = await f.first.worker.backupNow();
+  await f.first.stop();
+  const ledger = path.join(head.root, 'ownership.sqlite');
+  const {DatabaseSync} = await import('node:sqlite');
+  const inspect = new DatabaseSync(ledger);
+  try {
+    assert.equal(inspect.prepare('SELECT count(*) AS n FROM empty_group').get().n, 0);
+    assert.equal(inspect.prepare('DELETE FROM ownership WHERE id=1').run().changes, 1);
+  } finally { inspect.close(); }
+  const offline = new DataBackups({vault: f.vault, store: f.store, key: f.key, root: f.service, paths: ['premium.sqlite', 'cloud']});
+  try {
+    await assert.rejects(offline.backupNow(), /ownership|missing/i);
+    await fs.rename(ledger, path.join(f.root, 'missing-ledger'));
+    await assert.rejects(offline.backupNow(), /ownership|missing/i);
+  } finally { await offline.close(); }
+  await fs.rename(f.service, path.join(f.root, 'offline'));
+  assert.equal((await f.restore(f.service)).key, committed.key);
+  const restart = await f.start();
+  const read = await f.fetchCopy(restart);
+  assert.deepEqual(read.manifest, snap);
+  assert.deepEqual(read.bytes, marker('first park'));
 });
