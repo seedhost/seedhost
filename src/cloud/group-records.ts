@@ -8,7 +8,7 @@ import { validAddressLabel } from './address-router.js';
 export interface CloudGroupRecord {
   group: string; label: string; owner: string; root: string; since: number; releasedAt?: number;
   /** Version 2: a fixed cleanup deadline, and an isolated prefix on return during grace. */
-  purgeAfter?: number; objectHome?: string;
+  purgeAfter?: number; objectHome?: string; releasedBytes?: number; releasedRevisions?: number;
 }
 
 export function objectPrefix(record: CloudGroupRecord): string {
@@ -34,6 +34,8 @@ export function parseGroupRegistry(text: string): CloudGroupRecord[] {
         !Number.isSafeInteger(row.since) || row.since < 0 ||
         (row.releasedAt !== undefined && (!Number.isSafeInteger(row.releasedAt) || row.releasedAt <= 0 || row.releasedAt < row.since)) ||
         (row.purgeAfter !== undefined && (!row.releasedAt || !Number.isSafeInteger(row.purgeAfter) || row.purgeAfter < row.releasedAt)) ||
+        ([row.releasedBytes, row.releasedRevisions].some(n => n !== undefined &&
+          (!row.purgeAfter || !Number.isSafeInteger(n) || n < 0))) ||
         (value.version === 1 && (row.objectHome !== undefined || row.purgeAfter !== undefined))) throw invalid();
     const home = path.win32.basename(row.root).toLowerCase();
     if (row.objectHome !== undefined && (row.objectHome !== home || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(home))) throw invalid();

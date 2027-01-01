@@ -15,6 +15,7 @@ import type { PeerIdentity } from '../core/peer-transport.js';
 import { joinRelayInvite, relayLeaveGroup } from '../core/relay-client.js';
 import { validAddressLabel } from './address-router.js';
 import { GroupStorage, uniqueBytes } from './group-storage.js';
+import type { CloudGroupInventory, CloudGroupSpace } from '../premium/cloud-inventory.js';
 import type { CloudObjectStore } from '../premium/storage.js';
 import { objectPrefix, readGroupAuthority, readGroupRegistry, type CloudGroupRecord } from './group-records.js';
 
@@ -67,7 +68,7 @@ export class CloudHome {
   /** Groups SeedHost Cloud keeps online now (released groups only wait for their durable copy to be deleted). */
   private get active(): CloudGroupRecord[] { return this.records.filter(r => !r.releasedAt); }
   private readonly pending = new Set<string>();
-  private readonly incoming = new Map<string, { owner: string; bytes: number }>();
+  private readonly incoming = new Map<string, { owner: string; label: string; bytes: number }>();
   private readonly jobs = new Map<string, Job>();
   private quotaSource: ((owner: string) => number) | undefined;
   private closed = false;
@@ -156,13 +157,48 @@ export class CloudHome {
     await this.saveRecords({ from, to });
   }
 
+  /** Synchronous with ownerBytes/reservedBytes. Never await a relay or expose another owner's
+   * metadata while building the billing view. Released addresses can already belong to someone else. */
+  ownerStorage(owner: string): CloudGroupInventory {
+    const entries: CloudGroupSpace[] = [];
+    const seen = new Set<string>();
+    for (const record of this.records) {
+      if (record.owner !== owner) continue;
+      const { group, label, releasedAt } = record;
+      if (releasedAt) {
+        entries.push({ group, label, address: null, state: 'released', bytes: record.releasedBytes ?? null,
+          reservedBytes: 0, revisions: record.releasedRevisions ?? null, pendingUpload: false,
+          releasedAt, purgeAfter: record.purgeAfter ?? releasedAt + this.releaseGraceMs });
+        continue;
+      }
+      seen.add(group);
+      const current = this.served.get(group);
+      const tier = current?.storage;
+      const moving = this.pending.has(`${group}:${label}`);
+      entries.push({ group, label, address: current ? `${label}.${this.suffix}` : null,
+        state: current ? 'serving' : moving ? 'moving' : 'unavailable', bytes: tier?.cloudBytes ?? null,
+        reservedBytes: tier?.reservedBytes ?? this.incoming.get(group)?.bytes ?? 0,
+        revisions: tier?.revisions ?? null, pendingUpload: tier?.pendingUpload ?? false });
+    }
+    for (const [group, item] of this.incoming) {
+      if (item.owner !== owner || seen.has(group)) continue;
+      entries.push({ group, label: item.label, address: null, state: 'moving', bytes: null,
+        reservedBytes: item.bytes, revisions: null, pendingUpload: true });
+    }
+    return { owner, releaseGraceMs: this.releaseGraceMs, entries };
+  }
+
   /** What an owner sees: their groups in SeedHost Cloud plus any takeover in progress or failed. */
   async ownerGroups(owner: string): Promise<CloudGroupStatus[]> {
-    const out: CloudGroupStatus[] = [];
-    for (const record of this.active.filter(r => r.owner === owner)) {
+    const checked = await Promise.all(this.active.filter(r => r.owner === owner).map(async record => {
       const served = this.served.get(record.group);
       let custody: string | null = null;
       try { custody = (await served?.host.groupRelay?.custody())?.state ?? null; } catch { custody = null; }
+      return { record, served, custody };
+    }));
+    const out: CloudGroupStatus[] = [];
+    for (const { record, served, custody } of checked) {
+      if (record.owner !== owner || record.releasedAt || !this.records.includes(record) || this.served.get(record.group) !== served) continue;
       const s = served?.storage;
       out.push({ group: record.group, label: record.label, address: `${record.label}.${this.options.suffix}`, state: served ? 'serving' : 'moving', error: null,
         custody, cloudBytes: s?.cloudBytes ?? 0, revisions: s?.revisions ?? 0, pendingUpload: s?.pendingUpload ?? false, problem: this.serviceProblem(record, served), since: record.since });
@@ -291,7 +327,7 @@ export class CloudHome {
             if (remaining <= 0 || bytes > remaining) {
               throw new Error('Not enough Cloud Sync space. The group has not moved. Free space or increase storage first.');
             }
-            this.incoming.set(group, { owner, bytes });
+            this.incoming.set(group, { owner, label, bytes });
           });
           break;
         }
@@ -392,6 +428,10 @@ export class CloudHome {
     this.served.delete(record.group);
     await served?.host.close().catch(() => undefined);
     await served?.storage?.close().catch(() => undefined);
+    if (served?.storage) {
+      record.releasedBytes = served.storage.cloudBytes;
+      record.releasedRevisions = served.storage.revisions;
+    }
     await this.saveRecords();
     this.log(`${record.label} moved back to a member's PC; SeedHost Cloud no longer keeps it online.`);
     await this.purgeDue();

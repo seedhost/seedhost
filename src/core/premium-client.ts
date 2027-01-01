@@ -10,6 +10,7 @@ import { durableWriteJson } from './atomic-fs.js';
 import { CloudTransfers, reportTransfer, type CloudProgressEvent, type CloudTransfer } from './cloud-transfer.js';
 import { plainMessage } from './plain-errors.js';
 import type { CloudKeyMode } from '../premium/store.js';
+import { verifiedGroupInventory, type CloudGroupInventory } from '../premium/cloud-inventory.js';
 import type { CloudRetention } from '../premium/cloud-retention.js';
 import type { IdentityVault } from './identity-store.js';
 import {
@@ -39,6 +40,7 @@ export interface CloudUsageView {
   // Older services report only total usage and quota.
   soloBytes?: number;
   groupBytes?: number;
+  groupCount?: number;
   reservedBytes?: number;
   availableBytes?: number;
   groupsAvailable?: boolean;
@@ -53,6 +55,7 @@ export interface CloudUploadReceipt {
 }
 
 export interface CloudInventory extends CloudUsageView {
+  groupStorage?: CloudGroupInventory;
   retention?: CloudRetention[];
   entitled: boolean;
   snapshotCount?: number;
@@ -707,7 +710,7 @@ export class PremiumClient {
   // ---- SeedHost Cloud keeps groups online (docs/cloud-groups.md) ----
 
   async cloudGroups(): Promise<{
-    entitled: boolean; cloudDevice: string; quotaBytes: number; usedBytes: number;
+    entitled: boolean; cloudDevice: string; quotaBytes: number; usedBytes: number; releaseGraceMs?: number;
     groups: Array<{ group: string; label: string; address: string; state: 'moving' | 'serving' | 'failed'; error: string | null;
       custody: string | null; cloudBytes: number; revisions: number; pendingUpload: boolean; problem: string | null; since: number }>;
   }> {
@@ -734,6 +737,7 @@ export class PremiumClient {
     if (!Array.isArray(list?.snapshots) || list.snapshots.some(row => !row || (row.username !== undefined && row.username !== this.sessionCache?.username))) {
       throw new Error('Cloud Sync could not confirm the backup list. Try again.');
     }
+    if (!verifiedGroupInventory(list, this.sessionCache?.username)) throw new Error('Could not confirm group storage for this account. Try again.');
     return list;
   }
 

@@ -403,7 +403,8 @@ export class PremiumService {
       devMock: Boolean(this.options.devMock && !this.options.stripe?.secretKey),
       entitlements,
       aiUsage: formatAiQuota(period, usage, entitlements.agentBudgetMicroUsd),
-      cloudSync: this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
+      cloudSync: { ...this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
+        groupCount: this.options.cloud?.ownerStorage?.(username).entries.length },
     };
   }
 
@@ -912,26 +913,30 @@ export class PremiumService {
     const cloud = this.options.cloud;
     if (pathname === '/v1/cloud/groups' || pathname === '/v1/cloud/address') {
       if (!cloud) throw new HttpError(503, 'SeedHost Cloud is not available on this server yet.');
-      const entitlements = this.store.getEntitlements(username);
       if (method === 'GET' && pathname === '/v1/cloud/address') {
         const label = cloud.suggestLabel(url.searchParams.get('name') ?? '');
         sendJson(res, 200, { label, address: `${label}.${cloud.suffix}` });
         return;
       }
       if (method === 'GET') {
+        const groups = await cloud.ownerGroups(username);
+        if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Try again.');
+        const entitlements = this.store.getEntitlements(username);
         sendJson(res, 200, {
           entitled: entitlements.active && entitlements.cloudSyncTier !== 'none',
-          cloudDevice: cloud.fingerprint,
+          cloudDevice: cloud.fingerprint, releaseGraceMs: cloud.releaseGraceMs,
           ...this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
-          groups: await cloud.ownerGroups(username),
+          groups,
         });
         return;
       }
       if (method === 'POST') {
+        const body = await readJsonBody(req, 64 * 1024);
+        if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Try again.');
+        const entitlements = this.store.getEntitlements(username);
         if (!entitlements.active || entitlements.cloudSyncTier === 'none') {
           throw new HttpError(402, 'Keeping a group online in SeedHost Cloud needs Cloud Sync. Add 15 GB ($2.50/mo) or 50 GB ($5.00/mo).', { requiredAddon: 'cloudSync' });
         }
-        const body = await readJsonBody(req, 64 * 1024);
         let group;
         try { group = cloud.begin({ invite: String(body.invite ?? ''), label: String(body.label ?? ''), owner: username }); }
         catch (error) {
@@ -992,6 +997,7 @@ export class PremiumService {
         entitled: entitlements.active && entitlements.cloudSyncTier !== 'none',
         ...this.cloudUsage(username, entitlements.cloudSyncQuotaBytes),
         worlds: this.store.cloudWorlds(username), retention: this.store.cloudRetention(username),
+        groupStorage: cloud?.ownerStorage?.(username),
         snapshots: snapshots.slice(0, 200).map(snapshotView),
         nextCursor: snapshots.length > 200 ? snapshots[199]!.id : null,
       });
