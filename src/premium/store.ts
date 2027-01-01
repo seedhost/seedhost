@@ -157,6 +157,14 @@ export class PremiumStore {
     if (!aiCols.some((c) => c.name === 'reserved_micro_usd')) {
       this.db.exec('ALTER TABLE ai_usage ADD COLUMN reserved_micro_usd INTEGER NOT NULL DEFAULT 0;');
     }
+    // Older services kept a monthly total but no individual receipts. Keep that money
+    // reserved and give the operator a single reference; never assume a timeout was free.
+    this.db.exec(`INSERT INTO ai_holds (id, username, period_ym, amount, ceiling, created_at)
+      SELECT 'legacy-' || lower(hex(randomblob(16))), u.username, u.period_ym,
+             u.reserved_micro_usd, u.spend_micro_usd + u.reserved_micro_usd, u.updated_at
+      FROM ai_usage u WHERE u.reserved_micro_usd > 0 AND NOT EXISTS (
+        SELECT 1 FROM ai_holds h WHERE h.username = u.username AND h.period_ym = u.period_ym
+      )`);
     const userCols = this.db.prepare('PRAGMA table_info(premium_users)').all() as Array<{ name: string }>;
     const disputeCols = this.db.prepare('PRAGMA table_info(stripe_disputes)').all() as Array<{ name: string }>;
     if (!disputeCols.some((c) => c.name === 'customer_id')) {

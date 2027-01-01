@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
+import { PremiumStore } from './store.js';
 import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { accountEndpoint, type AccountEndpoint } from '../core/accounts.js';
@@ -26,8 +27,40 @@ const { values } = parseArgs({
     'tls-key': { type: 'string' },
     'dev-mock': { type: 'boolean' },
     'restore-data-backup': { type: 'boolean' },
+    'list-ai-holds': { type: 'boolean' },
+    'settle-ai-hold': { type: 'string' },
+    'confirmed-micro-usd': { type: 'string' },
+    'service-stopped': { type: 'boolean' },
   },
 });
+
+// Offline only: no environment file, account service, payment keys or listeners.
+const settle = values['settle-ai-hold'], confirmed = values['confirmed-micro-usd'];
+if (values['list-ai-holds'] || settle !== undefined || confirmed !== undefined || values['service-stopped']) {
+  const listing = values['list-ai-holds'];
+  const allowed = listing ? ['root', 'list-ai-holds'] : ['root', 'settle-ai-hold', 'confirmed-micro-usd', 'service-stopped'];
+  if (!values.root || Object.keys(values).some(key => !allowed.includes(key))) throw new Error('Use an explicit --root and only one offline action.');
+  if (!listing && (!settle || !values['service-stopped'] || !/^(0|[1-9][0-9]*)$/.test(confirmed ?? ''))) {
+    throw new Error('After stopping Premium, use --service-stopped --settle-ai-hold <id> --confirmed-micro-usd <amount>.');
+  }
+  const root = path.resolve(values.root);
+  if (!(await lstat(path.join(root, 'premium.sqlite'))).isFile()) throw new Error('Select an existing Premium database.');
+  const store = new PremiumStore(root);
+  await store.open();
+  try {
+    const holds = store.pendingAiRequests();
+    if (listing) {
+      await new Promise<void>(resolve => process.stdout.write(JSON.stringify(holds) + '\n', () => resolve()));
+    } else {
+      const hold = holds.find(item => item.id === settle);
+      if (!hold) throw new Error('Unknown or already settled Engineer request.');
+      const amount = Number(confirmed);
+      if (!Number.isSafeInteger(amount) || amount > hold.amount) throw new Error('Confirmed amount exceeds the reservation.');
+      store.settleAiBudget(hold.id, { spendMicroUsd: amount });
+    }
+  } finally { store.close(); }
+  process.exit(0);
+}
 
 if (values['env-file']) {
   const raw = await readFile(path.resolve(values['env-file']), 'utf8');

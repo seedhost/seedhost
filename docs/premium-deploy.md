@@ -89,3 +89,16 @@ Merge those fields privately with `packaging/premium/.env.example` into `/etc/se
 Stripe events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`. A full refund or a lost dispute ends Premium at once; an open dispute pauses it. Re-running `tools/setup-stripe-products.mjs` updates reused products' names, descriptions and tax code. A completed but unpaid session does not grant access. If a Stripe creation response is uncertain, retry the original selection and reconcile against Stripe before clearing any stale attempt.
 
 AI usage reserves peak uncached prompt and reply cost before a call. A lost provider response can still be billable; reconcile outstanding holds with the provider rather than clearing them blindly. Recheck [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing) on each release. Refresh the Chinese public-holiday exclusions in `src/premium/deepseek.ts` annually; the current list covers 2026 and 2027.
+
+### Unconfirmed Engineer usage
+
+The monthly allowance resets on the first day of each **UTC calendar month**. Completed requests debit measured usage, not the maximum reservation. A definitive rejection releases the hold. A lost response, missing usage or server error may still cost money: the app shows that amount as pending, separate from spent. Renaming an account does not reset its balance.
+
+Stop the service and back up its data before reconciling. Run these commands with an explicit existing data root; no provider credentials are needed. Listing shows only request IDs, UTC months, reserved micro-dollars and creation times (Unix milliseconds). A `legacy-` entry represents the **entire previous monthly hold** for one account, not one call.
+
+```sh
+node dist/src/premium/cli.js --root /path/to/data --list-ai-holds
+node dist/src/premium/cli.js --root /path/to/data --service-stopped --settle-ai-hold "$HOLD_ID" --confirmed-micro-usd "$VERIFIED_AMOUNT"
+```
+
+`--service-stopped` is your confirmation, not a command to stop the service. Match the reference and time against the provider's records. Use only a verified whole-number cost (USD 1 = 1,000,000 micro-dollars), `0` only for a confirmed non-billable request. **Leave the hold intact if uncertain.** Re-list before restarting; a settled ID cannot be used twice.
