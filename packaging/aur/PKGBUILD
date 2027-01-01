@@ -1,6 +1,6 @@
 # Maintainer: SeedHost Maintainers <https://github.com/seedhost/seedhost>
 pkgname=seedhost-bin
-pkgver=1.1.6
+pkgver=1.3.5
 _pkgver="${pkgver//_/-}"
 pkgrel=1
 pkgdesc="Free, open-source desktop app for friends to take turns hosting a shared Minecraft Java server"
@@ -16,7 +16,7 @@ provides=('seedhost')
 conflicts=('seedhost')
 options=('!strip' '!debug')
 source=("https://github.com/seedhost/seedhost/releases/download/v${_pkgver}/SeedHost-${_pkgver}-linux-x64.tar.gz")
-sha256sums=('4a88802ec972c5222305734890fdc4434bc0c18a49a019ae7ca6e05ef3efbfaa')
+sha256sums=('3820d713f628cc3bf435bbc3d675eaf283917e83928c62b5de14f2aab2b732d7')
 
 package() {
   install -dm755 "${pkgdir}/opt/seedhost"
