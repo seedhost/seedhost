@@ -119,3 +119,43 @@ test('signing in with the password (1.1.0 apps) keeps the plan after a rename to
   await f.rename('alice2');
   assert.equal((await f.client().signIn('alice2', password)).status, 'active');
 });
+
+test('Engineer history belongs to the permanent paid account through rename, relink and restart', async t => {
+  const f = await setup(t), first = f.client();
+  const link = async client => client.signInWithTicket(await f.ticket(f.alicePc, f.alice.token));
+  await link(first);
+  await assert.rejects(first.getEngineerAccount(), /active|plan|Engineer/i);
+  f.subscribe('alice');
+  const sub = await first.getSubscription();
+  const identity = await first.getEngineerAccount();
+  assert.equal(identity.mode, 'account');
+  assert.match(identity.key, /^[a-f0-9]{64}$/);
+  assert.ok(!JSON.stringify(identity).includes('alice'));
+  assert.ok(!JSON.stringify(sub).includes(identity.key));
+  assert.equal('engineerOwner' in sub, false, 'the renderer does not need a storage identifier');
+  await f.rename('moss');
+  await link(first);
+  assert.deepEqual(await first.getEngineerAccount(), identity);
+  assert.deepEqual(await f.client().getEngineerAccount(), identity);
+  await first.signOut();
+  await assert.rejects(first.getEngineerAccount(), /account|connect|sign/i);
+  await link(first);
+  assert.deepEqual(await first.getEngineerAccount(), identity);
+});
+
+test('A new owner of a reclaimed spelling never inherits the other paid account’s Engineer scope', async t => {
+  const f = await setup(t), client = f.client();
+  await client.signInWithTicket(await f.ticket(f.alicePc, f.alice.token));
+  f.subscribe('alice');
+  const prior = await client.getEngineerAccount();
+  await f.rename('alice2');
+  const db = new DatabaseSync(f.directoryDb); db.exec('DELETE FROM retired_names'); db.close();
+  const other = await f.pc(), user = await other.call('register', { username: 'alice', password });
+  await client.beginDirectoryLogin('alice');
+  assert.equal((await client.getSessionInfo()).signedIn, false);
+  await client.signInWithTicket(await f.ticket(other, user.token));
+  await assert.rejects(client.getEngineerAccount(), /active|plan|Engineer/i);
+  f.premium.store.upsertUserSubscription({ username: 'alice', status: 'active', selection: plan });
+  await client.getSubscription();
+  assert.notDeepEqual(await client.getEngineerAccount(), prior);
+});

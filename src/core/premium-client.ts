@@ -116,6 +116,7 @@ interface StoredPremiumSession {
   plainSyncKey?: string;
   autoSyncOnStop?: boolean;
   supportsCapacity?: boolean;
+  engineerSessionId?: string;
 }
 
 export class PremiumApiError extends Error {
@@ -196,9 +197,19 @@ export class PremiumClient {
   private accountEpoch = 0;
   private signedOut = false;
   private capacityAdvertised?: boolean;
+  private subscriptionRead = 0;
+  private engineerReceipt?: { owner: string; engineerOwner?: string; eligible: boolean; checkedAt: number };
+  private checkingEngineer?: Promise<PremiumSubscriptionView>;
   readonly cloudTransfers: CloudTransfers;
 
+  private invalidateEngineerReceipt(): void {
+    ++this.subscriptionRead;
+    this.engineerReceipt = undefined;
+    this.checkingEngineer = undefined;
+  }
+
   private advanceAccount(): void {
+    this.invalidateEngineerReceipt();
     this.accountEpoch++;
     this.capacityAdvertised = undefined;
     this.cloudTransfers.disconnect();
@@ -526,6 +537,7 @@ export class PremiumClient {
         autoSyncOnStop: Boolean(prev?.baseUrl === baseUrl && (prev.username === account || previous.includes(prev.username)) && prev.autoSyncOnStop),
       }, async () => this.checkAccount(epoch));
       this.checkAccount(epoch);
+      this.invalidateEngineerReceipt();
       this.signedOut = false;
       this.baseUrlOverride = baseUrl;
       if (prev?.baseUrl !== baseUrl || (prev.username !== account && !previous.includes(prev.username))) this.advanceAccount();
@@ -535,11 +547,13 @@ export class PremiumClient {
 
   /** Fence stale redemptions before a directory login is announced. A previous key and its backup preference
    * remain available only to the server-confirmed owner (including a verified rename) on successful relinking. */
-  async beginDirectoryLogin(username: string): Promise<void> {
+  async beginDirectoryLogin(_username: string): Promise<void> {
+    // Even a reused name must present its own directory ticket before the old account can be used.
+    this.signedOut = true;
     this.advanceAccount();
     await this.commitSession(async () => {
       const saved = await this.readSession();
-      if (!saved || saved.username === username || !saved.expiresAt) return;
+      if (!saved?.expiresAt) return;
       const detached = { ...saved, encryptedToken: undefined, plainToken: undefined, expiresAt: 0 };
       this.sessionCache = detached;
       await this.writeSession(detached);
@@ -559,14 +573,63 @@ export class PremiumClient {
   }
 
   async getSubscription(): Promise<PremiumSubscriptionView> {
+    const epoch = this.accountEpoch, read = ++this.subscriptionRead;
+    try {
+      const data = await this.requestJson<PremiumSubscriptionView & { engineerOwner?: string }>('GET', '/v1/subscription');
+      const owner = this.sessionCache?.username;
+      if (!owner || data?.username !== owner) {
+        throw new Error('Could not confirm Premium for this account. Retry Premium.');
+      }
+      this.checkAccount(epoch);
+      const { engineerOwner, ...subscription } = data;
+      if (read === this.subscriptionRead) {
+        const { status, entitlements, paused } = subscription;
+        const eligible = !paused && (status === 'active' || status === 'trialing') && entitlements?.active === true &&
+          (entitlements.agentTier === 'agent_starter' || entitlements.agentTier === 'agent_pro');
+        this.engineerReceipt = { owner, engineerOwner, eligible, checkedAt: Date.now() };
+      }
+      return subscription;
+    } catch (error) {
+      if (read === this.subscriptionRead) this.engineerReceipt = undefined;
+      throw error;
+    }
+  }
+
+  /** Local only. A name alone cannot identify an archive after a rename or a fresh login. */
+  async getEngineerAccount(): Promise<{ key: string; mode: 'account' | 'session' }> {
     const epoch = this.accountEpoch;
-    const subscription = await this.requestJson<PremiumSubscriptionView>('GET', '/v1/subscription');
-    const owner = this.sessionCache?.username;
-    if (!owner || subscription?.username !== owner) {
-      throw new Error('Could not confirm Premium for this account. Retry Premium.');
+    const { signedIn, username, baseUrl } = await this.getSessionInfo();
+    if (!signedIn || !username) throw new Error('Connect your SeedHost account before opening Server Engineer.');
+    this.checkAccount(epoch);
+    const age = Date.now() - (this.engineerReceipt?.checkedAt ?? 0);
+    if (!this.engineerReceipt || age < 0 || age > 30_000) {
+      const check = this.checkingEngineer ??= this.getSubscription();
+      try { await check; } finally { if (this.checkingEngineer === check) this.checkingEngineer = undefined; }
     }
     this.checkAccount(epoch);
-    return subscription;
+    const receipt = this.engineerReceipt;
+    if (!receipt || receipt.owner !== username) throw new Error('Could not confirm the Engineer account. Retry Premium.');
+    if (!receipt.eligible) throw new Error('An active Agentic Server Engineer plan is required.');
+    const mode = receipt.engineerOwner === undefined ? 'session' : 'account';
+    let id = receipt.engineerOwner;
+    if (id === undefined) {
+      // For older services persist only across restarts of this login. Never reuse a backup key or token.
+      id = await this.commitSession(async () => {
+        await this.confirmOwner(epoch, username);
+        const saved = this.sessionCache!;
+        if (saved.engineerSessionId !== undefined) return saved.engineerSessionId;
+        const engineerSessionId = randomBytes(32).toString('hex');
+        await this.writeSession({ ...saved, engineerSessionId }, () => this.confirmOwner(epoch, username));
+        return engineerSessionId;
+      });
+    }
+    await this.confirmOwner(epoch, username, 'Server Engineer');
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id) || !this.engineerReceipt?.eligible ||
+        this.engineerReceipt.engineerOwner !== receipt.engineerOwner) {
+      throw new Error('Could not confirm the Engineer account. Retry Premium.');
+    }
+    const key = createHash('sha256').update(JSON.stringify(['engineer', baseUrl, mode, id])).digest('hex');
+    return { key, mode };
   }
 
   async getSubscriptionOrSignedOut(renewTicket?: () => Promise<string>): Promise<{

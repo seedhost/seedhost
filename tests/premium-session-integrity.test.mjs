@@ -101,3 +101,77 @@ for (const kind of ['session', 'kept backup key']) {
     assert.deepEqual(await f.open().getOrCreateSyncKey(), f.key);
   });
 }
+
+test('A fresh directory login with the same spelling cannot reuse a previous Premium ticket or proposal authority', async t => {
+  const f = await fixture(t);
+  const epoch = f.client.accountGeneration;
+  await f.client.beginDirectoryLogin('ridge');
+  assert.notEqual(f.client.accountGeneration, epoch);
+  assert.equal((await f.client.getSessionInfo()).signedIn, false);
+  assert.equal((await f.open().getSessionInfo()).signedIn, false);
+  await assert.rejects(f.client.getSubscription(), /sign|connect/i);
+  await f.signIn();
+  assert.deepEqual(await f.client.getOrCreateSyncKey(), f.key, 'a fresh ticket can recover the same account’s saved backup key');
+});
+
+test('An older service gets one local Engineer scope per saved login, not a username-based archive', async t => {
+  const f = await fixture(t);
+  const data = { username: 'ridge', status: 'active', entitlements: { active: true, agentTier: 'agent_starter' } };
+  const get = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args) => args[0].endsWith('/auth/session') ? get(...args) : Response.json(data));
+  const saved = JSON.parse(await f.saved()); delete saved.engineerSessionId;
+  await fs.writeFile(f.session, JSON.stringify(saved));
+  const legacy = f.open();
+  const [a, b] = await Promise.all([legacy.getEngineerAccount(), legacy.getEngineerAccount()]);
+  assert.equal(a.mode, 'session');
+  assert.match(a.key, /^[0-9a-f]{64}$/);
+  assert.deepEqual(b, a);
+  assert.deepEqual(await f.open().getEngineerAccount(), a);
+  await f.client.signOut();
+  await f.signIn();
+  assert.notDeepEqual(await f.client.getEngineerAccount(), a);
+  assert.equal(JSON.stringify(a).includes('ridge'), false);
+});
+
+test('Invalid proof, plan interruption and sign-out during a receipt cannot expose a stored Engineer session', async t => {
+  const f = await fixture(t);
+  const data = { username: 'ridge', status: 'active', entitlements: { active: true, agentTier: 'agent_starter' }, engineerOwner: 'x' };
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  let wait = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (wait) { entered.resolve(); await gate.promise; }
+    return Response.json(data);
+  });
+  await assert.rejects(f.client.getEngineerAccount(), /confirm|account|session/i);
+  data.engineerOwner = 'b'.repeat(64);
+  const receipt = await f.client.getSubscription();
+  assert.equal('engineerOwner' in receipt, false);
+  assert.equal((await f.client.getEngineerAccount()).mode, 'account');
+  data.paused = 'dispute';
+  await f.client.getSubscription();
+  await assert.rejects(f.client.getEngineerAccount(), /active|plan|Engineer/i);
+  delete data.paused;
+  const next = f.open(); wait = true;
+  const attempt = next.getEngineerAccount();
+  await entered.promise;
+  await next.signOut(); gate.resolve();
+  await assert.rejects(attempt, /changed|account|sign/i);
+});
+
+test('A failed or mismatched refreshed receipt revokes the short-lived Engineer proof, even on the same connection', async t => {
+  const f = await fixture(t);
+  let mode = 'ok';
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (mode === 'down') throw new Error('Service unreachable');
+    return Response.json({ username: mode === 'other' ? 'grove' : 'ridge', status: 'active',
+      entitlements: { active: true, agentTier: 'agent_pro' }, engineerOwner: 'f'.repeat(64) });
+  });
+  for (const fail of ['other', 'down']) {
+    mode = 'ok';
+    await f.client.getSubscription();
+    assert.equal((await f.client.getEngineerAccount()).mode, 'account');
+    mode = fail;
+    await assert.rejects(f.client.getSubscription());
+    await assert.rejects(f.client.getEngineerAccount());
+  }
+});

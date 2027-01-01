@@ -672,7 +672,10 @@ export class PremiumService {
     const username = this.requireAuth(req);
 
     if (method === 'GET' && pathname === '/v1/subscription') {
-      sendJson(res, 200, this.subscriptionSnapshot(username));
+      // For per-world local history only. Return neither the directory ID nor the spelling it replaced.
+      const owner = this.store.accountIdOf(username);
+      const engineerOwner = owner ? createHash('sha256').update(`seedhost:engineer-owner:v1:${owner}`).digest('hex') : undefined;
+      sendJson(res, 200, { ...this.subscriptionSnapshot(username), engineerOwner });
       return;
     }
     if (method === 'POST' && pathname === '/v1/subscription/quote') {
