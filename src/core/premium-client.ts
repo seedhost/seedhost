@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { lstat, mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import path from 'node:path';
@@ -660,28 +660,55 @@ export class PremiumClient {
     this.checkAccount(epoch);
     const owner = this.sessionCache?.username;
     const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}/download`, {
-      headers: { authorization: `Bearer ${token}` },
+      headers: { authorization: `Bearer ${token}` }, redirect: 'error',
     });
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+      await this.confirmOwner(epoch, owner);
       throw new PremiumApiError(String(data?.error ?? `Cloud Sync download failed (HTTP ${res.status})`), res.status);
     }
     if (!res.body) throw new Error('Cloud Sync sent an empty backup');
-    const hash = createHash('sha256');
-    await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), async function* (source: AsyncIterable<Buffer>) {
-      for await (const chunk of source) { hash.update(chunk); yield chunk; }
-    }, createWriteStream(target, { flags: 'wx', mode: 0o600 }));
-    await this.confirmOwner(epoch, owner);
-    const sha256 = String(res.headers.get('x-seedhost-sha256') ?? '');
-    const actual = hash.digest('hex');
-    if (sha256 && actual !== sha256) {
-      throw new Error('Downloaded Cloud Sync snapshot failed SHA-256 verification');
+    const sha256 = res.headers.get('x-seedhost-sha256') ?? '';
+    const encrypted = res.headers.get('x-seedhost-encrypted'), game = res.headers.get('x-seedhost-game');
+    const length = res.headers.get('content-length') === null ? null : Number(res.headers.get('content-length'));
+    const maximum = 50 * 1024 ** 3;
+    let created: { dev: bigint; ino: bigint } | undefined;
+    try {
+      if (!/^[a-f0-9]{64}$/.test(sha256) || (encrypted !== '1' && encrypted !== '0') ||
+          (game !== 'minecraft' && game !== 'rust') ||
+          (length !== null && (!Number.isSafeInteger(length) || length <= 0 || length > maximum))) {
+        throw new Error('Missing or invalid Cloud Sync verification details. Reopen Cloud backups and try again.');
+      }
+      this.checkAccount(epoch);
+      const file = await open(target, 'wx+', 0o600);
+      try {
+        created = await file.stat({ bigint: true });
+        let received = 0;
+        for await (const chunk of Readable.fromWeb(res.body as import('node:stream/web').ReadableStream)) {
+          this.checkAccount(epoch);
+          received += chunk.length;
+          if (received > (length ?? maximum)) throw new Error('The backup is larger than expected.');
+          await file.writeFile(chunk);
+        }
+        if (!received || (length !== null && received !== length)) throw new Error('The downloaded backup is incomplete.');
+        // Verify the saved bytes, not merely what arrived over the network.
+        const hash = createHash('sha256');
+        for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
+        if (hash.digest('hex') !== sha256) throw new Error('Downloaded Cloud Sync snapshot failed SHA-256 verification');
+        await this.confirmOwner(epoch, owner);
+        const final = await lstat(target, { bigint: true });
+        if (created.dev !== final.dev || created.ino !== final.ino || final.size !== BigInt(received)) {
+          throw new Error('The downloaded backup changed during verification.');
+        }
+      } finally { await file.close(); }
+      return { sha256, encrypted: encrypted === '1', game };
+    } catch (error) {
+      await res.body.cancel().catch(() => undefined);
+      const current = created && await lstat(target, { bigint: true }).catch(() => null);
+      if (created && current && current.dev === created.dev && current.ino === created.ino) await rm(target, { force: true });
+      if ((error as NodeJS.ErrnoException).code === 'ENOSPC') throw new Error('Not enough disk space to restore this backup.');
+      throw error;
     }
-    return {
-      sha256: actual,
-      encrypted: res.headers.get('x-seedhost-encrypted') !== '0',
-      game: res.headers.get('x-seedhost-game') === 'rust' ? 'rust' : 'minecraft',
-    };
   }
 
   async deleteCloudSnapshot(cloudSnapshotId: string): Promise<{ deleted: true; usedBytes: number }> {
