@@ -17,9 +17,11 @@ export function objectPrefix(record: CloudGroupRecord): string {
   return `groups/${record.group}/` + (record.objectHome ? `homes/${record.objectHome}/` : '');
 }
 
+export class UnconfirmedGroupReturn extends Error {}
+
 export function verifyRelease(record: CloudGroupRecord, relay: RelayConfig): void {
   if (record.releasedAt && relay.movedTo?.done !== true) {
-    throw new Error('The cloud release has no confirmed move. Check the group records before cleanup.');
+    throw new UnconfirmedGroupReturn('The cloud release has no confirmed move. Check the group records before cleanup.');
   }
 }
 
@@ -82,6 +84,18 @@ export function checkGroupLedger(group: string, relay: RelayConfig, state: Owner
       (state.state === 'owned' && state.owner !== group)) {
     throw new Error('Missing or damaged cloud group ownership ledger. Restore the group records first.');
   }
+}
+
+/** A bound local removal may have deleted relay.json already. If present it must still prove the return. */
+export async function checkRemovingHome(record: CloudGroupRecord, dir: string) {
+  const file = path.join(dir, 'relay.json');
+  const entry = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!entry) return;
+  if (!entry.isFile()) throw new Error('The group receipt is not a file.');
+  verifyRelease(record, parseRelayConfig(JSON.parse(await readFile(file, 'utf8')), record.label));
 }
 
 /** These homes were already initialized by a move. Never generate replacement keys or an empty membership. */

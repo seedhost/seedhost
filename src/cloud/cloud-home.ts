@@ -18,7 +18,7 @@ import { validAddressLabel } from './address-router.js';
 import { GroupStorage, uniqueBytes, tierBytes, tierState } from './group-storage.js';
 import type { CloudGroupInventory, CloudGroupSpace } from '../premium/cloud-inventory.js';
 import type { CloudObjectStore } from '../premium/storage.js';
-import { objectPrefix, readGroupAuthority, readGroupRegistry, type CloudGroupRecord } from './group-records.js';
+import { checkRemovingHome, objectPrefix, readGroupAuthority, readGroupRegistry, UnconfirmedGroupReturn, type CloudGroupRecord } from './group-records.js';
 
 export type { CloudGroupRecord } from './group-records.js';
 export interface CloudGroupView {
@@ -267,10 +267,10 @@ export class CloudHome {
     }
     // Never let a timestamp alone retire a live group, even after an operator restore.
     for (const record of this.records) {
-      if (record.releasedAt && !record.objectsCleared) {
+      if (record.releasedAt) {
         try { await readGroupAuthority(record, this.options.vault); }
         catch (error) {
-          if (/no confirmed move/.test(String((error as Error).message))) throw error;
+          if (error instanceof UnconfirmedGroupReturn) throw error;
           // A failed read blocks that home's removal, not unrelated group startups.
           this.log(`Cannot verify the release of ${record.label}. Keep its records until cleanup can retry.`);
         }
@@ -538,6 +538,8 @@ export class CloudHome {
     const folder = entry ? await bindFolder(record.root) : null;
     if (folder) {
       if (record.removing && record.removing !== folder.id) throw new Error('The released group folder changed.');
+      if (record.removing) await checkRemovingHome(record, folder.physical);
+      else await readGroupAuthority(record, this.options.vault);
       const fingerprint = await readIdentityFingerprint(record.root);
       // Only an interrupted removal of this exact folder may lack its identity.
       if (fingerprint !== record.group && !(record.objectsCleared && record.removing === folder.id && fingerprint === null)) {
@@ -551,7 +553,6 @@ export class CloudHome {
     }
     if (!record.objectsCleared) {
       if (!folder) throw new Error('The released group folder is missing. Check the backing store.');
-      await readGroupAuthority(record, this.options.vault);
       await this.requireProvider(record);
       await this.saveRecords(); // A release receipt must be durable before any destructive step.
       await assertBound(folder);

@@ -65,8 +65,6 @@ export function verifyGroupRecords(files: readonly { path: string; data: Buffer 
     for (const record of records) {
       // The path in the registry is for CloudHome's relocation check, never a path to read during recovery.
       const home = path.win32.basename(record.root);
-      if (record.objectsCleared) { homes.delete(home); continue; } // Local removal may already have finished.
-      if (!homes.delete(home)) throw new Error('Missing group home');
       const prefix = `cloud/groups/${home}/`;
       const get = (name: string) => contents.get(prefix + name);
       const read = (name: string) => {
@@ -74,6 +72,9 @@ export function verifyGroupRecords(files: readonly { path: string; data: Buffer 
         if (!entry) throw new Error('Missing group record');
         return entry.toString('utf8');
       };
+      const hasHome = homes.delete(home);
+      if (record.removing && !get('relay.json')) continue;
+      if (!hasHome) throw new Error('Missing group home');
       if (verifyIdentity(read('identity.json'), options) !== record.group) throw new Error('Mismatched group identity');
       const relay = parseRelayConfig(JSON.parse(read('relay.json')), record.label);
       verifyRelease(record, relay);

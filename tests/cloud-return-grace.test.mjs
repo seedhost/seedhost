@@ -126,3 +126,52 @@ test('An unconfirmed release cannot rotate a verified group backup', async t => 
   const plan = await json(path.join(restore, 'cloud', 'cloud-groups.json'));
   assert.equal(plan.groups[0].releasedAt, undefined);
 });
+
+for (const step of ['reopen', 'rotate']) {
+  test(`An object-cleanup marker without a completed move cannot retire a current group: ${step}`, async t => {
+    const f = await cloudWithWorld(t);
+    const before = await f.keys(); await f.shutdown();
+    const worker = new DataBackups({ root: f.root, paths: ['cloud'], key: randomBytes(32).toString('hex'), store: f.disk, vault });
+    t.after(() => worker.close());
+    const index = 'backups/server-data/latest.json';
+    if (step === 'rotate') assert.ok((await worker.backupNow()).uploaded);
+    const saved = await f.disk.getObject(index);
+    const registry = await f.registry();
+    Object.assign(registry.groups[0], { since: Date.now() - 3 * hour, releasedAt: Date.now() - 2 * hour, objectsCleared: true });
+    await writeFile(f.file, JSON.stringify(registry));
+    if (step === 'rotate') await assert.rejects(worker.backupNow(), /verify|verif|move|release/i);
+    else await assert.rejects(f.openCloud(), /confirm|move|release/i);
+    assert.deepEqual(await f.registry(), registry);
+    assert.deepEqual(await f.disk.getObject(index), saved);
+    assert.ok((await readFile(path.join(f.first.root, 'ownership.sqlite'))).length);
+    assert.deepEqual((await f.keys()).filter(key => key.startsWith('groups/')), before);
+  });
+}
+
+test('A self-contained archive restores the newest world during overlapping release grace, without its original bucket', { timeout: 60000 }, async t => {
+  const f = await cloudWithWorld(t);
+  const pc = await f.local(await f.moveBack());
+  const arrival = f.cloud.takeOver({ invite: await pc.invite(), label: 'moss-island', owner: 'angel' });
+  await Promise.all([pc.approve(), arrival]);
+  await f.cloud.flushUploads();
+  assert.ok(await f.cloud.evictAll() > 0);
+  const [current] = await f.cloud.groups();
+  const { snapshotId } = await f.cloud.served.get(f.group).host.groupRelay.custody();
+  const files = (await json(path.join(current.root, 'store', 'snapshots', `${snapshotId}.json`))).files;
+  const marker = files.find(item => item.path === 'world.bin');
+  assert.ok(marker);
+  await f.shutdown();
+  const options = { root: f.root, paths: ['cloud'], key: randomBytes(32).toString('hex'), store: f.disk, vault };
+  const worker = new DataBackups(options);
+  try { assert.ok((await worker.backupNow()).uploaded); } finally { await worker.close(); }
+  for (const key of (await f.keys()).filter(k => k.startsWith('groups/'))) await f.disk.deleteObject(key);
+  const recovery = path.join(f.root, 'recovery');
+  await restoreDataBackup({ ...options, root: recovery });
+  const groups = path.join(recovery, 'cloud', 'groups');
+  const registry = await json(path.join(recovery, 'cloud', 'cloud-groups.json'));
+  assert.equal(registry.groups.length, 2);
+  assert.equal(registry.groups.filter(g => !g.releasedAt).length, 1);
+  const active = registry.groups.find(g => !g.releasedAt);
+  assert.equal(active.objectHome, path.basename(current.root));
+  assert.equal(await readFile(path.join(groups, active.objectHome, 'store', 'objects', marker.hash), 'utf8'), 'the owner built a castle');
+});
