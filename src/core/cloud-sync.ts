@@ -8,6 +8,7 @@ import { extractZip } from './server-zip.js';
 import { readSnapshot } from './snapshots.js';
 import { writeZip } from './zip.js';
 import type { CloudSnapshotView, PremiumClient } from './premium-client.js';
+import { reportTransfer, type CloudTransfer } from './cloud-transfer.js';
 
 const MAGIC = Buffer.from('SHSYNC01', 'ascii'); // 8 bytes
 const IV_LEN = 12;
@@ -39,7 +40,7 @@ export function decryptCloudSyncBlob(envelope: Buffer, key: Buffer): Buffer {
 // Backups can be gigabytes, so packing, encrypting and restoring go through temporary files, never memory.
 
 /** Same envelope as `encryptCloudSyncBlob`: magic, IV, tag, ciphertext. */
-async function encryptFile(source: string, target: string, key: Buffer, zipBytes: number): Promise<void> {
+async function encryptFile(source: string, target: string, key: Buffer, zipBytes: number, transfer?: CloudTransfer): Promise<void> {
   const expected = createHash('sha256');
   let expectedHeader: Buffer;
   const iv = randomBytes(IV_LEN);
@@ -50,9 +51,16 @@ async function encryptFile(source: string, target: string, key: Buffer, zipBytes
     // write without throwing. A valid upload checksum cannot catch a broken envelope.
     const header = await out.write(Buffer.concat([MAGIC, iv, Buffer.alloc(TAG_LEN)]));
     if (header.bytesWritten !== HEADER_LEN) throw new Error('Cloud Sync backup incomplete. Check free disk space and retry.');
+    let written = 0;
+    reportTransfer(transfer, 'encrypting', 0, zipBytes);
     await pipeline(createReadStream(source), cipher, async function* (chunks: AsyncIterable<Buffer>) {
-      for await (const chunk of chunks) { expected.update(chunk); yield chunk; }
-    }, createWriteStream(target, { flags: 'r+', start: HEADER_LEN }));
+      for await (const chunk of chunks) {
+        expected.update(chunk);
+        written += chunk.length;
+        reportTransfer(transfer, 'encrypting', written, zipBytes);
+        yield chunk;
+      }
+    }, createWriteStream(target, { flags: 'r+', start: HEADER_LEN }), { signal: transfer?.signal });
     const authTag = cipher.getAuthTag();
     expectedHeader = Buffer.concat([MAGIC, iv, authTag]);
     const tag = await out.write(authTag, 0, TAG_LEN, MAGIC.length + IV_LEN);
@@ -66,19 +74,34 @@ async function encryptFile(source: string, target: string, key: Buffer, zipBytes
     const failed = new Error('Cloud Sync could not verify the local backup. Check the drive and try again.');
     if ((await saved.stat()).size !== HEADER_LEN + zipBytes ||
         (await saved.read(header, 0, HEADER_LEN, 0)).bytesRead !== HEADER_LEN || !header.equals(expectedHeader)) throw failed;
-    for await (const chunk of saved.createReadStream({ start: HEADER_LEN, autoClose: false })) actual.update(chunk);
+    let checked = 0;
+    reportTransfer(transfer, 'checking-encryption', 0, zipBytes);
+    for await (const chunk of saved.createReadStream({ start: HEADER_LEN, autoClose: false })) {
+      actual.update(chunk);
+      checked += chunk.length;
+      reportTransfer(transfer, 'checking-encryption', checked, zipBytes);
+    }
     if (!actual.digest().equals(expected.digest())) throw failed;
   } finally { await saved.close(); }
 }
 
 /** Throws unless every byte is what was uploaded with this key; only then may `target` be used. */
-async function decryptFile(source: string, target: string, key: Buffer): Promise<void> {
+async function decryptFile(source: string, target: string, key: Buffer, transfer?: CloudTransfer): Promise<void> {
   const input = await open(source, 'r'), header = Buffer.alloc(HEADER_LEN);
   try { if ((await input.read(header, 0, HEADER_LEN, 0)).bytesRead !== HEADER_LEN) header.fill(0); } finally { await input.close(); }
   if (!header.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error('Invalid encrypted Cloud Sync archive header');
   const decipher = createDecipheriv('aes-256-gcm', key, header.subarray(MAGIC.length, MAGIC.length + IV_LEN));
   decipher.setAuthTag(header.subarray(MAGIC.length + IV_LEN));
-  await pipeline(createReadStream(source, { start: HEADER_LEN }), decipher, createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+  const total = (await lstat(source)).size - HEADER_LEN;
+  let written = 0;
+  reportTransfer(transfer, 'decrypting', 0, total);
+  await pipeline(createReadStream(source, { start: HEADER_LEN }), decipher, async function* (chunks: AsyncIterable<Buffer>) {
+    for await (const chunk of chunks) {
+      written += chunk.length;
+      reportTransfer(transfer, 'decrypting', written, total);
+      yield chunk;
+    }
+  }, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal: transfer?.signal });
 }
 
 /** Every entry's identity, size and times. Cheap (no file is read) yet changes when anything is replaced, edited, added or removed. */
@@ -99,10 +122,16 @@ async function stampTree(root: string): Promise<string> {
   return lines.join('\n');
 }
 
-async function withScratch<T>(run: (dir: string) => Promise<T>): Promise<T> {
+async function withScratch<T>(transfer: CloudTransfer | undefined, run: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'seedhost-cloud-'));
   try { return await run(dir); }
-  finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined); }
+  catch (error) {
+    transfer?.signal?.throwIfAborted();
+    if (['ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw new Error('Not enough disk space for Cloud Sync. Free some space and try again.', { cause: error });
+    }
+    throw error;
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined); }
 }
 
 /**
@@ -119,10 +148,14 @@ export async function uploadServerSnapshotToCloud(options: {
   snapshotId: string;
   note?: string | null;
   passphrase?: string;
+  transfer?: CloudTransfer;
 }): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number; fileCount: number }> {
   // Reading the manifest, packing and sealing may span a sign-out and sign-in, even to the same name.
   const generation = options.client.accountGeneration;
+  const { transfer } = options;
+  reportTransfer(transfer, 'preparing');
   const checkAccount = () => {
+    transfer?.signal?.throwIfAborted();
     if (generation !== options.client.accountGeneration) throw new Error('Cloud account changed. Try again.');
   };
   const manifest = await readSnapshot(options.storeDir, options.snapshotId);
@@ -130,10 +163,18 @@ export async function uploadServerSnapshotToCloud(options: {
   if (!manifest.files.length) throw new Error('Snapshot contains no files to sync');
   const key = await options.client.getOrCreateSyncKey(options.passphrase, options.account);
   checkAccount();
-  return withScratch(async (dir) => {
+  return withScratch(transfer, async (dir) => {
     const zip = path.join(dir, 'world.zip'), sealed = path.join(dir, 'world.shsync');
-    const { bytes } = await writeZip(zip, manifest.files.map((file) => ({ name: file.path, expected: file, file: path.join(options.storeDir, 'objects', file.hash) })));
-    await encryptFile(zip, sealed, key, bytes);
+    const total = manifest.files.reduce((sum, file) => sum + file.size, 0);
+    reportTransfer(transfer, 'packing', 0, total);
+    const entries = manifest.files.map(file => ({ name: file.path, expected: file, file: path.join(options.storeDir, 'objects', file.hash) }));
+    const { bytes } = await writeZip(zip, entries, {
+      signal: transfer?.signal,
+      onPacked: done => reportTransfer(transfer, 'packing', done, total),
+      onVerified: (done, size) => reportTransfer(transfer, 'checking-archive', done, size),
+    });
+    checkAccount();
+    await encryptFile(zip, sealed, key, bytes, transfer);
     await rm(zip, { force: true });
     checkAccount();
     const result = await options.client.uploadCloudSnapshot(
@@ -145,7 +186,7 @@ export async function uploadServerSnapshotToCloud(options: {
         encrypted: true,
         note: options.note ?? null,
       },
-      sealed, options.account,
+      sealed, options.account, transfer,
     );
     return { ...result, fileCount: manifest.files.length };
   });
@@ -160,35 +201,47 @@ export async function downloadCloudSnapshotToFolder(options: {
   cloudSnapshotId: string;
   destinationDir: string;
   passphrase?: string;
+  transfer?: CloudTransfer;
 }): Promise<{ fileCount: number; game: 'minecraft' | 'rust'; sha256: string; verifyUnchanged: () => Promise<void> }> {
   const generation = options.client.accountGeneration;
+  const { transfer } = options;
+  reportTransfer(transfer, 'preparing');
   const checkAccount = () => {
+    transfer?.signal?.throwIfAborted();
     if (generation !== options.client.accountGeneration) throw new Error('Cloud account changed. Try again.');
   };
-  return withScratch(async (dir) => {
+  return withScratch(transfer, async (dir) => {
     checkAccount();
     const download = path.join(dir, 'world.shsync');
-    const dl = await options.client.downloadCloudSnapshot(options.cloudSnapshotId, download);
+    const dl = await options.client.downloadCloudSnapshot(options.cloudSnapshotId, download, transfer);
     checkAccount();
     let zip = download;
     if (dl.encrypted) {
       zip = path.join(dir, 'world.zip');
       const key = await options.client.getOrCreateSyncKey(options.passphrase);
       checkAccount();
-      try { await decryptFile(download, zip, key); }
+      try { await decryptFile(download, zip, key, transfer); }
       catch (error) {
+        transfer?.signal?.throwIfAborted();
         if ((error as NodeJS.ErrnoException).code === 'ENOSPC') throw new Error('Not enough disk space to restore this backup.');
         throw new Error('Could not decrypt this Cloud Sync backup. If it was uploaded from another PC with a sync passphrase, enter the matching passphrase.');
       }
       await rm(download, { force: true });
     }
+    checkAccount();
     await mkdir(options.destinationDir, { recursive: true });
     // Decrypting proved these are this account's own bytes, so a mostly empty (tightly packed) world is not a zip bomb.
-    const { files } = await extractZip(zip, options.destinationDir, dl.encrypted ? { limits: { maxRatio: Number.MAX_SAFE_INTEGER, maxNameLength: 65535 } } : {});
+    const { files } = await extractZip(zip, options.destinationDir, {
+      ...(dl.encrypted ? { limits: { maxRatio: Number.MAX_SAFE_INTEGER, maxNameLength: 65535 } } : {}),
+      signal: transfer?.signal,
+      onProgress: p => reportTransfer(transfer, 'unpacking', p.doneBytes, p.totalBytes),
+      onVerified: (done, total) => reportTransfer(transfer, 'verifying', done, total),
+    });
     checkAccount();
     // Verification above covered these exact files. Anything that touches the folder afterwards, such as other
     // programs or a slow network call before the restore, must stop the restore instead of being published.
     const sealed = await stampTree(options.destinationDir);
+    checkAccount();
     const verifyUnchanged = async () => {
       if (await stampTree(options.destinationDir).catch(() => null) !== sealed) {
         throw new Error('The unpacked backup changed before it could be restored, so nothing was added. Your worlds and the Cloud backup are untouched. Try the restore again.');

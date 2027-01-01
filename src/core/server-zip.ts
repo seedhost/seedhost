@@ -28,7 +28,13 @@ export interface ZipLimits {
 }
 export const DEFAULT_ZIP_LIMITS: ZipLimits = { maxEntries: 250_000, maxTotalBytes: 64 * 1024 ** 3, maxEntryBytes: 16 * 1024 ** 3, maxRatio: 200, maxNameLength: 1024 };
 export interface ZipProgress { doneBytes: number; totalBytes: number; doneFiles: number; totalFiles: number }
-export interface ExtractOptions { limits?: Partial<ZipLimits>; onProgress?: (progress: ZipProgress) => void; reserveBytes?: number }
+export interface ExtractOptions {
+  limits?: Partial<ZipLimits>;
+  onProgress?: (progress: ZipProgress) => void;
+  onVerified?: (bytes: number, total: number) => void;
+  signal?: AbortSignal;
+  reserveBytes?: number;
+}
 
 interface Entry { name: string; method: number; flags: number; crc: number; compressedSize: number; size: number; localOffset: number; directory: boolean }
 
@@ -191,6 +197,7 @@ export async function extractZip(archive: string, target: string, options: Extra
     const progress: ZipProgress = { doneBytes: 0, totalBytes, doneFiles: 0, totalFiles: files.length };
     let lastProgressAt = 0;
     const reportProgress = (force = false) => {
+      options.signal?.throwIfAborted();
       if (!options.onProgress) return;
       const now = Date.now();
       if (!force && now - lastProgressAt < 50) return;
@@ -211,7 +218,13 @@ export async function extractZip(archive: string, target: string, options: Extra
       }
       reportProgress(true);
       await journal.check(target);
-      await journal.verify(files);
+      let checked = 0;
+      options.onVerified?.(0, totalBytes);
+      await journal.verify(files, bytes => {
+        options.signal?.throwIfAborted();
+        checked += bytes;
+        options.onVerified?.(checked, totalBytes);
+      }, options.signal);
       const latest = await lstat(archive, { bigint: true }).catch(() => null);
       if (!latest?.isFile() || revision(latest) !== revision(opened)) throw new Error('The .zip changed during unpacking. Choose the server .zip again.');
     } catch (error) {
@@ -259,10 +272,11 @@ function unpackJournal(root: string, folder: BigIntStats) {
     },
     // Validate the files we are about to hand to the importer, not only the bytes
     // supplied to the writer. A later file or progress callback may race an earlier one.
-    async verify(entries: Entry[]) {
+    async verify(entries: Entry[], counted: (bytes: number) => void, signal?: AbortSignal) {
       let next = 0;
       const worker = async () => {
         while (next < entries.length) {
+          signal?.throwIfAborted();
           const entry = entries[next++]!;
           const name = path.join(root, ...entry.name.split('/'));
           await check(path.dirname(name));
@@ -276,7 +290,9 @@ function unpackJournal(root: string, folder: BigIntStats) {
             if (!saved.isFile() || saved.size !== BigInt(entry.size) || revision(saved) !== stamp) throw changed();
             let crc = 0;
             for (let at = 0; at < entry.size; at += 1024 * 1024) {
-              crc = crc32(await readAt(input, at, Math.min(1024 * 1024, entry.size - at)), crc);
+              const bytes = await readAt(input, at, Math.min(1024 * 1024, entry.size - at));
+              crc = crc32(bytes, crc);
+              counted(bytes.length);
             }
             if ((crc >>> 0) !== entry.crc || revision(await lstat(name, { bigint: true })) !== stamp) {
               throw new Error('Could not verify the unpacked files. Check the drive and try again.');
@@ -297,6 +313,7 @@ function unpackJournal(root: string, folder: BigIntStats) {
       }
       if (children !== directories.size - 1 + files.size) throw changed();
       for (const [file, stamp] of files) {
+        signal?.throwIfAborted();
         const current = await lstat(file, { bigint: true }).catch(() => null);
         if (!current?.isFile() || stamp !== revision(current)) throw changed();
       }

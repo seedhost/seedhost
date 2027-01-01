@@ -26,6 +26,10 @@ const STREAM_AT = 256 * 1024 ** 2;
 export interface WriteZipOptions {
   /** Refuse to write a larger archive. */
   maxArchiveBytes?: number;
+  signal?: AbortSignal;
+  /** Uncompressed bytes packed so far; a large file advances one chunk at a time. */
+  onPacked?: (bytes: number) => void;
+  onVerified?: (bytes: number, total: number) => void;
   /** Lower thresholds, for tests. */
   zip64At?: number;
   streamAt?: number;
@@ -67,12 +71,13 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
   const digest = entries.some(entry => entry.expected) ? createHash('sha256') : null;
   const temporary = `${destination}.${randomUUID()}.tmp`;
   const handle = await open(temporary, 'wx');
-  let offset = 0;
+  let offset = 0, packed = 0;
   const central: Buffer[] = [];
   try {
     // `FileHandle.write` may legally complete short (quota, antivirus filter, network volume). Advance by the bytes
     // actually written and fail loudly, so a truncated archive is never renamed into place and reported as success.
     const write = async (buffer: Buffer) => {
+      options.signal?.throwIfAborted();
       if (offset + buffer.length > maxArchiveBytes) throw new Error('The archive is larger than allowed');
       digest?.update(buffer);
       let written = 0;
@@ -84,6 +89,7 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
       offset += written;
     };
     for (const entry of entries) {
+      options.signal?.throwIfAborted();
       let data: Buffer | null = null, large: { size: number; checksum: number } | null = null, modified: Date;
       if (entry.file !== undefined) {
         const info = entry.expected ? await lstat(entry.file) : await stat(entry.file);
@@ -96,7 +102,12 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
             // The header comes first and holds the checksum, so the file is read once for that and once to be copied.
             const hash = createHash('sha256');
             let size = 0, checksum = 0;
-            for await (const chunk of input.createReadStream({ start: 0, autoClose: false })) { size += (chunk as Buffer).length; checksum = crc32(chunk as Buffer, checksum); hash.update(chunk as Buffer); }
+            for await (const chunk of input.createReadStream({ start: 0, autoClose: false })) {
+              options.signal?.throwIfAborted();
+              size += (chunk as Buffer).length;
+              checksum = crc32(chunk as Buffer, checksum);
+              hash.update(chunk as Buffer);
+            }
             if (size !== info.size) throw new Error(`${entry.name} changed while it was being packed`);
             if (entry.expected && hash.digest('hex') !== entry.expected.hash) throw new Error(`Backup integrity check failed for ${entry.name}`);
             large = { size, checksum: checksum >>> 0 };
@@ -138,10 +149,19 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
       else {
         const input = await open(entry.file!, entry.expected ? constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) : 'r');
         let copied = 0, again = 0;
-        try { for await (const chunk of input.createReadStream({ start: 0, autoClose: false })) { copied += (chunk as Buffer).length; again = crc32(chunk as Buffer, again); await write(chunk as Buffer); } }
+        try {
+          for await (const chunk of input.createReadStream({ start: 0, autoClose: false })) {
+            copied += (chunk as Buffer).length;
+            again = crc32(chunk as Buffer, again);
+            await write(chunk as Buffer);
+            options.onPacked?.(packed + copied);
+          }
+        }
         finally { await input.close(); }
         if (copied !== size || again >>> 0 !== checksum) throw new Error(`${entry.name} changed while it was being packed`);
       }
+      packed += size;
+      if (body) options.onPacked?.(packed);
       const bigOffset = headerOffset >= zip64At;
       const extra = zip64Extra([...(bigSize ? [size, packedSize] : []), ...(bigOffset ? [headerOffset] : [])]);
       const record = Buffer.alloc(46);
@@ -196,21 +216,31 @@ export async function writeZip(destination: string, entries: ZipEntry[], options
   try {
     const staged = digest ? await lstat(temporary, { bigint: true }) : null;
     const expected = digest?.digest();
+    let checked = 0;
+    const readBack = async (file: string) => {
+      const actual = createHash('sha256');
+      for await (const chunk of createReadStream(file)) {
+        options.signal?.throwIfAborted();
+        actual.update(chunk);
+        checked += chunk.length;
+        options.onVerified?.(checked, 2 * offset);
+      }
+      return actual.digest();
+    };
     if (expected) {
       // Compare the whole file, including headers and central directory, without buffering a world in memory.
-      const actual = createHash('sha256');
-      for await (const chunk of createReadStream(temporary)) actual.update(chunk);
-      if (!actual.digest().equals(expected)) throw new Error('Backup ZIP verification failed on the destination drive');
+      options.onVerified?.(0, 2 * offset);
+      if (!(await readBack(temporary)).equals(expected)) throw new Error('Backup ZIP verification failed on the destination drive');
     }
+    options.signal?.throwIfAborted();
     await rename(temporary, destination);
     // A sync tool or removable drive can replace the filename as it is published. A same-size
     // substitute is not the file just read back. ctime alone can change on a normal rename.
     if (staged && expected) {
       // A same-tick overwrite can preserve all metadata. Verify before allowing retention to prune the last good copy.
-      const actual = createHash('sha256');
-      for await (const chunk of createReadStream(destination)) actual.update(chunk);
+      const actual = await readBack(destination);
       const published = await lstat(destination, { bigint: true });
-      if (!actual.digest().equals(expected) || !published.isFile() || published.dev !== staged.dev || published.ino !== staged.ino ||
+      if (!actual.equals(expected) || !published.isFile() || published.dev !== staged.dev || published.ino !== staged.ino ||
           published.mtimeNs !== staged.mtimeNs || published.size !== staged.size) {
         throw new Error('The ZIP changed while it was being saved. Check the drive and try again.');
       }

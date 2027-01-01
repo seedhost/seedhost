@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { durableWriteJson } from './atomic-fs.js';
+import { reportTransfer, type CloudTransfer } from './cloud-transfer.js';
 import { plainMessage } from './plain-errors.js';
 import type { IdentityVault } from './identity-store.js';
 import {
@@ -128,15 +129,17 @@ export function validatePremiumBaseUrl(raw: string): string {
 const UPLOAD_STALL_MS = 15 * 60 * 1000;
 const UPLOAD_UNCONFIRMED = 'Cloud Sync could not confirm this upload. Check Cloud backups before uploading again.';
 /** `fetch` gives up when no reply starts within five minutes, even mid-upload. This only ends when nothing moves. */
-async function postFile(url: string, headers: Record<string, string>, payload: Buffer | string, beforeSend: () => Promise<void>): Promise<{ status: number; data: Record<string, any>; length: number; sha256: string | null }> {
+async function postFile(url: string, headers: Record<string, string>, payload: Buffer | string, beforeSend: () => Promise<void>, transfer?: CloudTransfer): Promise<{ status: number; data: Record<string, any>; length: number; sha256: string | null }> {
   const length = typeof payload === 'string' ? (await stat(payload)).size : payload.length;
   const digest = createHash('sha256');
   let sent = 0;
   await beforeSend();
+  reportTransfer(transfer, 'uploading', 0, length);
   const send = url.startsWith('https:') ? httpsRequest : httpRequest;
-  return new Promise((resolve, reject) => {
+  let drain: Promise<void> | undefined;
+  return new Promise<{ status: number; data: Record<string, any>; length: number; sha256: string | null }>((resolve, reject) => {
     const failed = (error: Error) => reject(sent === length ? new Error(UPLOAD_UNCONFIRMED, { cause: error }) : error);
-    const req = send(url, { method: 'POST', headers: { accept: 'application/json', ...headers, 'content-length': length } }, (res) => {
+    const req = send(url, { method: 'POST', signal: transfer?.signal, headers: { accept: 'application/json', ...headers, 'content-length': length } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('error', failed);
@@ -150,10 +153,20 @@ async function postFile(url: string, headers: Record<string, string>, payload: B
     req.setTimeout(UPLOAD_STALL_MS, () => req.destroy(new Error('The Cloud Sync upload stopped moving. Check your connection and try again.')));
     req.on('error', failed);
     // A failed send surfaces through the request; after a refusal the reply above has already settled this.
-    pipeline(typeof payload === 'string' ? createReadStream(payload) : Readable.from([payload]), async function* (source: AsyncIterable<Buffer>) {
-      for await (const chunk of source) { digest.update(chunk); sent += chunk.length; yield chunk; }
+    drain = pipeline(typeof payload === 'string' ? createReadStream(payload) : Readable.from([payload]), async function* (source: AsyncIterable<Buffer>) {
+      for await (const chunk of source) {
+        transfer?.signal?.throwIfAborted();
+        digest.update(chunk);
+        const last = sent + chunk.length >= length;
+        // The service may commit once it has these bytes. Do not offer Cancel beyond that boundary.
+        if (last) reportTransfer(transfer, 'uploading', sent, length, false);
+        sent += chunk.length;
+        yield chunk;
+        reportTransfer(transfer, 'uploading', sent, length, !last);
+        if (last) reportTransfer(transfer, 'confirming', sent, length, false);
+      }
     }, req).catch((error) => { if (!req.destroyed) req.destroy(error); });
-  });
+  }).finally(async () => { await drain; });
 }
 
 /**
@@ -636,6 +649,7 @@ export class PremiumClient {
     meta: { serverId: string; serverName: string; game: 'minecraft' | 'rust'; snapshotId: string; encrypted: boolean; note?: string | null },
     payload: Buffer | string,
     account?: {username: string | null; baseUrl: string},
+    transfer?: CloudTransfer,
   ): Promise<{ snapshot: CloudSnapshotView; usedBytes: number; quotaBytes: number }> {
     const epoch = this.accountEpoch;
     const baseUrl = await this.resolveBaseUrl();
@@ -651,7 +665,7 @@ export class PremiumClient {
       'x-seedhost-snapshot-id': meta.snapshotId,
       'x-seedhost-encrypted': meta.encrypted ? '1' : '0',
       ...(meta.note ? { 'x-seedhost-note': encodeURIComponent(meta.note) } : {}),
-    }, payload, () => this.confirmOwner(epoch, owner));
+    }, payload, () => this.confirmOwner(epoch, owner), transfer);
     // Once sent, a backup may already be saved. Never replay it or claim it for a new account.
     await this.confirmOwner(epoch, owner);
     if (status < 200 || status > 299) {
@@ -667,14 +681,14 @@ export class PremiumClient {
   }
 
   /** Saves the backup to the new file `target`, checked against the digest the service recorded. */
-  async downloadCloudSnapshot(cloudSnapshotId: string, target: string): Promise<{ sha256: string; encrypted: boolean; game: 'minecraft' | 'rust' }> {
+  async downloadCloudSnapshot(cloudSnapshotId: string, target: string, transfer?: CloudTransfer): Promise<{ sha256: string; encrypted: boolean; game: 'minecraft' | 'rust' }> {
     const epoch = this.accountEpoch;
     const baseUrl = await this.resolveBaseUrl();
     const token = await this.authToken(baseUrl);
     this.checkAccount(epoch);
     const owner = this.sessionCache?.username;
     const res = await fetch(`${baseUrl}/v1/cloud-sync/snapshots/${encodeURIComponent(cloudSnapshotId)}/download`, {
-      headers: { authorization: `Bearer ${token}` }, redirect: 'error',
+      headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: transfer?.signal,
     });
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as Record<string, any>;
@@ -694,6 +708,7 @@ export class PremiumClient {
         throw new Error('Missing or invalid Cloud Sync verification details. Reopen Cloud backups and try again.');
       }
       this.checkAccount(epoch);
+      reportTransfer(transfer, 'downloading', 0, length);
       const file = await open(target, 'wx+', 0o600);
       try {
         created = await file.stat({ bigint: true });
@@ -703,11 +718,19 @@ export class PremiumClient {
           received += chunk.length;
           if (received > (length ?? maximum)) throw new Error('The backup is larger than expected.');
           await file.writeFile(chunk);
+          reportTransfer(transfer, 'downloading', received, length);
         }
         if (!received || (length !== null && received !== length)) throw new Error('The downloaded backup is incomplete.');
         // Verify the saved bytes, not merely what arrived over the network.
         const hash = createHash('sha256');
-        for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
+        if (length === null) reportTransfer(transfer, 'downloading', received, received);
+        let checked = 0;
+        reportTransfer(transfer, 'checking-download', 0, received);
+        for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) {
+          hash.update(chunk);
+          checked += chunk.length;
+          reportTransfer(transfer, 'checking-download', checked, received);
+        }
         if (hash.digest('hex') !== sha256) throw new Error('Downloaded Cloud Sync snapshot failed SHA-256 verification');
         await this.confirmOwner(epoch, owner);
         const final = await lstat(target, { bigint: true });
