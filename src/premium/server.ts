@@ -198,7 +198,8 @@ export class PremiumService {
   private listeningAddress: { host: string; port: number; baseUrl: string } | null = null;
   private authIdentity: PeerIdentity | null = null;
   private readonly maxSnapshotBytes: number;
-  private readonly uploads = new Set<string>();
+  private readonly uploads = new Map<string, number>();
+  private readonly deletions = new Set<string>();
 
   constructor(private readonly options: PremiumServiceOptions) {
     this.store = new PremiumStore(options.root);
@@ -957,17 +958,21 @@ export class PremiumService {
         return;
       }
       // Bound disk use on the shared host and serialize quota checks for each account.
-      if (this.uploads.has(username) || this.uploads.size >= MAX_UPLOADS) {
-        throw new HttpError(429, 'Another backup is uploading. Please try again shortly.');
-      }
       const remaining = entitlements.cloudSyncQuotaBytes - this.cloudUsedBytes(username);
       const max = Math.min(this.maxSnapshotBytes, remaining);
-      if (Number(req.headers['content-length']) > max) throw new HttpError(413, 'Cloud Sync storage quota or snapshot size limit exceeded.');
-      // Slow uploads overlap, so the shared disk is checked instead of allowing only a couple at a time.
-      const free = await statfs(this.options.root).then(s => Number(s.bavail) * Number(s.bsize)).catch(() => Infinity);
-      if (free < (Number(req.headers['content-length']) || max) * (this.uploads.size + 1) + 1024 ** 3) throw new HttpError(503, 'Cloud Sync is busy. Please try again shortly.');
-      if (this.uploads.has(username)) throw new HttpError(429, 'Another backup is uploading. Please try again shortly.');
-      this.uploads.add(username);
+      const expected = Number(req.headers['content-length']) || max;
+      if (max <= 0 || expected > max) throw new HttpError(413, 'Cloud Sync storage quota or snapshot size limit exceeded.');
+      const free = await statfs(this.options.root).then(s => Number(s.bavail) * Number(s.bsize)).catch(() => 0);
+      // Admission is synchronous after statfs: concurrent reads may all have seen the same free space.
+      const ownerKey = this.store.accountIdOf(username) ?? username;
+      if (this.uploads.has(ownerKey) || this.uploads.size >= MAX_UPLOADS) {
+        throw new HttpError(429, 'Another backup is uploading. Please try again shortly.');
+      }
+      const reserved = [...this.uploads.values()].reduce((sum, bytes) => sum + bytes, 0);
+      if (!Number.isFinite(free) || free < expected + reserved + 1024 ** 3) {
+        throw new HttpError(503, 'Cloud Sync is short on staging space. Keep your local backup and try again shortly.');
+      }
+      this.uploads.set(ownerKey, expected);
       const file = path.join(this.options.root, `incoming-${randomUUID()}`);
       try {
         const digest = createHash('sha256');
@@ -988,19 +993,38 @@ export class PremiumService {
         } finally { await output.close(); }
         const sha256 = digest.digest('hex');
         const objectKey = `users/${username}/worlds/${serverId}/${snapshotId}-${randomUUID()}.shsync`;
-        await this.objectStore.putFile(objectKey, file, sha256);
-        let record;
+        const checkPublication = () => {
+          if (req.aborted || res.destroyed) throw new HttpError(409, 'The backup was interrupted.');
+          if (this.requireAuth(req) !== username) throw new HttpError(409, 'Cloud account changed. Check your backups before retrying.');
+          const plan = this.store.getEntitlements(username);
+          if (!plan.active || plan.cloudSyncTier === 'none') throw new HttpError(402, 'Cloud Sync is no longer active.');
+          if (sizeBytes > plan.cloudSyncQuotaBytes - this.cloudUsedBytes(username)) {
+            throw new HttpError(413, 'Not enough Cloud Sync space. Remove an older backup or increase storage.');
+          }
+          return plan.cloudSyncQuotaBytes;
+        };
+        checkPublication();
+        let record, quotaBytes;
         try {
+          await this.objectStore.putFile(objectKey, file, sha256);
+          // A group hand-off, account move or dispute may have finished during storage I/O.
+          quotaBytes = checkPublication();
           record = this.store.insertCloudSnapshot({ username, serverId, serverName, game, snapshotId,
             objectKey, sizeBytes, sha256, encrypted, note });
         } catch (error) {
-          await this.objectStore.deleteObject(objectKey).catch(() => undefined);
+          // A failed acknowledgement does not prove that the write failed. Never remove
+          // a file that a committed row still references, even after a late SQLite error.
+          if (!this.store.hasSnapshotCopy(objectKey)) await this.objectStore.deleteObject(objectKey).catch(() => undefined);
           throw error;
         }
-        sendJson(res, 201, { snapshot: record, usedBytes: this.cloudUsedBytes(username),
-          quotaBytes: entitlements.cloudSyncQuotaBytes });
+        sendJson(res, 201, { snapshot: record, usedBytes: this.cloudUsedBytes(username), quotaBytes });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOSPC') {
+          throw new HttpError(507, 'Cloud storage is out of space. Keep your local backup and try again later.');
+        }
+        throw error;
       } finally {
-        this.uploads.delete(username);
+        this.uploads.delete(ownerKey);
         await rm(file, { force: true });
       }
       return;
@@ -1034,14 +1058,15 @@ export class PremiumService {
         sendJson(res, 404, { error: 'Cloud snapshot not found' });
         return;
       }
-      if (!this.store.hasOtherSnapshotCopy(deleted.objectKey, deleted.id)) {
-        await this.objectStore.deleteObject(deleted.objectKey);
-      }
-      this.store.deleteCloudSnapshot(username, deleted.id);
-      sendJson(res, 200, {
-        deleted: true,
-        usedBytes: this.store.getCloudSyncUsageBytes(username),
-      });
+      if (this.deletions.has(deleted.id)) throw new HttpError(409, 'This backup is already being removed.');
+      this.deletions.add(deleted.id);
+      try {
+        if (!this.store.hasSnapshotCopy(deleted.objectKey, deleted.id)) await this.objectStore.deleteObject(deleted.objectKey);
+        if (!this.store.finishCloudDeletion(deleted) || this.requireAuth(req) !== username) {
+          throw new HttpError(409, 'The account or backup changed. Check Cloud backups before continuing.');
+        }
+        sendJson(res, 200, { deleted: true, usedBytes: this.cloudUsedBytes(username) });
+      } finally { this.deletions.delete(deleted.id); }
       return;
     }
 
