@@ -767,7 +767,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
                 if(generation!==linkGeneration)return null;
                 await premiumClient.signInWithTicket(ticket,account.username);
               }
-            }else if(account?.configured&&!account.signedIn&&premium.signedIn){
+            }else if(account?.configured&&!account.signedIn&&!('savedLoginUnreadable' in account)&&premium.signedIn){
               await premiumClient.signOut();
             }
             return null;

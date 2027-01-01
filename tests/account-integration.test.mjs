@@ -28,7 +28,8 @@ test('the app signs up once, adds by username, accepts a group, and removes a me
  const moved=new AccountIntegration(path.join(root,'a'),ai,v,a,{...ep,host:'localhost'});
  assert.equal((await moved.status()).username,'alice','same pinned directory keeps its session when its address changes');
  const wrong=new AccountIntegration(path.join(root,'a'),ai,v,a,{...ep,fingerprint:(await createIdentity()).fingerprint});
- await assert.rejects(wrong.status(),/Saved account/,'moving to a different directory must not disclose the session');
+ const foreign=await wrong.status();assert.deepEqual([foreign.signedIn,foreign.username],[false,null],'moving to a different directory must not disclose the session');
+ await assert.rejects(wrong.socialFriends(),/Saved account/,'and its token is never used there');
  const { AlwaysOnHost }=await import('../dist/src/core/always-on.js');
  const host=new AlwaysOnHost(path.join(root,'local-host'),await createIdentity(),{host:'127.0.0.1',port:0,gamePorts:[0],discoveryPort:0});
  t.after(()=>host.close());await host.enable('Local group');

@@ -28,6 +28,8 @@ interface Vault { encrypt(value:string):Buffer; decrypt(value:Buffer):string }
 interface Session { username:string; token:string; expiresAt:number; service:AccountEndpoint }
 interface InvitationPreview { id:string; from:string; expiresAt:number; unavailable?:boolean }
 const HOUR=3600000;
+/** The saved login exists but can't be used on this PC: damaged, from another Windows user, or from another directory. */
+class SavedLoginUnreadable extends Error {constructor(){super('Saved account could not be read; it was left unchanged');}}
 /** A relay's clock may run a little ahead of this PC's; an expiry beyond this did not come from a username invitation. */
 const SENT_SKEW=5*60*1000;
 /** Closed groups withdrawn per sweep; the directory allows 30 withdrawals a minute per account. */
@@ -112,7 +114,7 @@ export class AccountIntegration {
       if(this.sessionCache?.session?.token!==v.token)this.profileCache.clear();
       this.sessionCache={key,session:{...v}};
       return v;
-    }catch{this.sessionCache=undefined;throw new Error('Saved account could not be read; it was left unchanged');}
+    }catch{this.sessionCache=undefined;throw new SavedLoginUnreadable();}
   }
   private async store(s:Session){
     const encrypted=this.vault.encrypt(JSON.stringify(s));
@@ -130,7 +132,14 @@ export class AccountIntegration {
     // A sign-in or sign-out can finish during the directory round trip. Recheck once against the new session.
     for(let attempt=0;attempt<2;attempt++){
       const order=++this.statusRead;
-      const s=await this.load();
+      let s:Session|null;
+      try{s=await this.load();}
+      catch(e){
+        // Nothing in the file can be used, so this PC is signed out. Only the next sign-in replaces the file.
+        if(e instanceof SavedLoginUnreadable)return {configured:true,directoryFingerprint,signedIn:false,online:true,username:null,savedLoginUnreadable:true,
+          detail:'The login saved on this PC couldn’t be read. Log in again, or sign up if you’re new.'};
+        throw e;
+      }
       if(!s||s.expiresAt<=Date.now())return {configured:true,directoryFingerprint,signedIn:false,online:true,username:null,
         detail:this.sessionCache?.session===null?'Your session expired. Sign in again.':'Create an account or sign in to this account directory.'};
       const reply=await this.readStatus(this.client,s);
