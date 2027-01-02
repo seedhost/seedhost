@@ -15,6 +15,8 @@ import { copyFile, link, readdir, lstat, mkdir, readFile, rm, writeFile } from '
 import path from 'node:path';
 import { durableWriteJson, syncDirectory } from './atomic-fs.js';
 import { publishNewLauncherFile, prepareLauncherRename, instanceFolders, prismInstanceRoot, isLauncherId, launcherEnvironment, LAUNCHER_NAMES, updatePrismVersion, type LauncherId } from './launchers.js';
+import { playerSettings } from './mods.js';
+import { shaderSettingsFiles } from './server-optimize.js';
 import { withServer, withoutServer, readServerList } from './server-list-file.js';
 
 export const PACK_MARKER = 'config/seedhost-pack.json';
@@ -242,6 +244,20 @@ async function place(source: string, target: string, hash: string, expected: str
   } finally { await rm(temp, { force: true }).catch(() => undefined); }
 }
 
+// Iris saves only non-default Photon options, sorted with a date header. Accept
+// exactly the old SeedHost preset in that form, never a subset or custom edit.
+async function unchangedPhoton(name: string, target: string, before: string | undefined, there: string | null, desired: string) {
+  if (name !== 'shaderpacks/photon_v1.4.zip.txt' || !before || !there) return false;
+  const preset = (far: boolean) => shaderSettingsFiles('photon_v1.4.zip', 'iris', far)[0]!.text;
+  const sha = (text: string) => createHash('sha1').update(text).digest('hex');
+  const original = preset(false);
+  if (before !== sha(original) || desired !== sha(preset(true)) || (await lstat(target)).size > 4096) return false;
+  const current = await readFile(target, 'utf8');
+  const defaults = new Set(['SHADOW_PCF=true', 'BLOCK_ENTITY_SHADOWS=false', 'AIR_FOG_COLORED_LIGHT_SHAFTS=false', 'WATER_CAUSTICS=false', 'COLORED_LIGHTS=false']);
+  const saved = original.trimEnd().split('\n').filter(line => !defaults.has(line)).sort().join('\n') + '\n';
+  return sha(current) === there && current.replace(/\r\n/g, '\n').replace(/^#\w{3} \w{3} \d\d \d\d:\d\d:\d\d [^\n]+ \d{4}\n/, '') === saved;
+}
+
 async function syncFolder(instance: Instance, pack: SyncedPack, disabledUpdates:Set<string>, wanted: Map<string, { path: string; hash: string }>) {
   const { folder } = instance;
   let changed = 0;
@@ -273,7 +289,7 @@ async function syncFolder(instance: Instance, pack: SyncedPack, disabledUpdates:
       if (disabled !== null || disabledUpdates.has(name)) { target = off; there = disabled; }
     }
     // A file not previously delivered by this pack stays the player's, even if its bytes match.
-    if (there !== (before ?? null)) {
+    if (there !== (before ?? null) && !(await unchangedPhoton(name, target, before, there, hash))) {
       if(isShaderConfig(name) && before && there && !busy.length && (await lstat(target)).size<65536 && (await lstat(source)).size<65536){
         const current=await readFile(target,'utf8'), desired=await readFile(source,'utf8');
         const old=current.match(/^shaderPack=(MakeUp[-_.a-z0-9]*\.zip)\r?$/im)?.[1];
@@ -332,6 +348,8 @@ async function syncFolder(instance: Instance, pack: SyncedPack, disabledUpdates:
     });
   }
   if (!busy.length) for (const [name, hash] of Object.entries(pack.files)) {
+    // Forget old deliveries without deleting the player's options, even if unchanged.
+    if (playerSettings(name)) { delete owned[name]; continue; }
     if (wanted.has(name) || !owned[name]) continue;
     const target = await checkedPath(folder, name);
     const remove = (file: string) => attempt(name, async () => {
@@ -348,8 +366,9 @@ async function syncFolder(instance: Instance, pack: SyncedPack, disabledUpdates:
 
 // Modrinth links the profile to a per-instance generated list. Replacing just one
 // name breaks that link. Never edit a global list, an arbitrary link or the launcher DB.
-async function editList({ folder, check }: Instance, { launcher }: Pick<SyncedPack, 'launcher' | 'id'>, edit: (bytes: Buffer | null) => Buffer | null): Promise<boolean> {
-  const file = await checkedPath(folder, 'servers.dat');
+async function editList({ folder, check }: Instance, { launcher }: Pick<SyncedPack, 'launcher' | 'id'>, edit: (bytes: Buffer | null) => Buffer | null,
+  list: 'servers.dat' | 'servers.essential.dat' = 'servers.dat'): Promise<boolean> {
+  const file = await checkedPath(folder, list);
   const info = await lstat(file, {bigint:true}).catch((e:NodeJS.ErrnoException)=>{if(e.code==='ENOENT')return null;throw e;});
   if (info && info.size > 8388608n) throw new Error('The server list is too large.');
   // A previous two-name publish may have lost its primary link when the launcher replaced it.
@@ -362,7 +381,7 @@ async function editList({ folder, check }: Instance, { launcher }: Pick<SyncedPa
   const next = edit(bytes);
   if (!next) return false;
   let mirror: string | undefined;
-  if (info?.nlink === 2n && launcher==='modrinth' && path.basename(path.dirname(folder))==='profiles') {
+  if (list === 'servers.dat' && info?.nlink === 2n && launcher==='modrinth' && path.basename(path.dirname(folder))==='profiles') {
     const base=path.dirname(path.dirname(folder));
     const generated=await checkedPath(base,'synced-options/servers/generated/.check');
     for(const entry of await readdir(path.dirname(generated),{withFileTypes:true})) {
@@ -420,16 +439,21 @@ async function editList({ folder, check }: Instance, { launcher }: Pick<SyncedPa
 }
 
 export async function unlinkLauncherServer(pack: SyncedPack, host=launcherEnvironment()):Promise<boolean>{
-  if (!pack.address || pack.ownsAddress===false) return true;
-  const folders=await locate(pack,host);
-  if(folders.length!==1)return false;
-  await editList(folders[0]!,pack,bytes=>{
-    if(!bytes)return null;
-    const next=withoutServer(bytes,pack.serverName,pack.address!);
-    const old=pack.importedEntry;
-    return old && typeof old.name==='string' && typeof old.address==='string'
-      ? withoutServer(next??bytes,old.name,old.address) ?? next : next;
-  });
+  const old = pack.importedEntry;
+  const current = pack.ownsAddress !== false && pack.address;
+  if (!current && !old) return true;
+  const folders = await locate(pack, host);
+  if (folders.length !== 1) return false;
+  const remove = (bytes: Buffer | null) => {
+    if (!bytes) return null;
+    const next = current ? withoutServer(bytes, pack.serverName, current) : null;
+    return old && typeof old.name === 'string' && typeof old.address === 'string'
+      ? withoutServer(next ?? bytes, old.name, old.address) ?? next : next;
+  };
+  await editList(folders[0]!, pack, remove);
+  // Essential keeps its own copy. Never create it, touch servers.dat_old or
+  // edit a shared list. Both operations are safe to retry after a game exit.
+  await editList(folders[0]!, pack, remove, 'servers.essential.dat');
   return true;
 }
 
@@ -518,7 +542,7 @@ export async function syncLauncherPack(pack: SyncedPack, want: WantedPack, signa
   }
   const wanted = new Map<string, { path: string; hash: string }>();
   for (const file of want.files) {
-    if (!safeName(file.name) || skipped.has(file.name)) continue;
+    if (!safeName(file.name) || playerSettings(file.name) || skipped.has(file.name)) continue;
     const hash = await fileHash(file.path);
     if (hash === null) throw new Error('The world’s mods changed while its launcher pack was being updated.');
     wanted.set(file.name, { path: file.path, hash });

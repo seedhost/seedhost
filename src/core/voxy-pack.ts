@@ -1,5 +1,6 @@
 import { shaderSettingsFiles } from './server-optimize.js';
 import { seedBuild } from './voxy-sharing.js';
+import { terrainEdgeJar } from './terrain-edge.generated.js';
 import path from 'node:path';
 import { mkdir, lstat, readFile, unlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -170,7 +171,7 @@ export async function voxyPack(pack: ClientPackContents, client: ModrinthClient,
     if ((await lstat(folder)).isSymbolicLink()) throw new Error('Cannot use a linked graphics cache.');
   }
   const metadata = await clientMetadata(pack.mods);
-  const remove = new Set(metadata.filter(m => ['distanthorizons','seedgen','distanthorizonsseedgen','voxyseedgen'].includes(m.id)).map(m=>m.file));
+  const remove = new Set(metadata.filter(m => ['distanthorizons','seedgen','distanthorizonsseedgen','voxyseedgen','seedhost_terrain_edge'].includes(m.id)).map(m=>m.file));
   pack.mods = pack.mods.filter(m => !remove.has(m.name) && !/^distant[ ._-]*horizons/i.test(m.name));
   const seed = sharing && seedBuild(pack.gameVersion);
   if (seed) {
@@ -180,6 +181,15 @@ export async function voxyPack(pack: ClientPackContents, client: ModrinthClient,
     await durableWriteFile(target,JSON.stringify({serverGeneration:true, continuous:true, fillRadius:128, threads:3}));
     pack.files = pack.files.filter(f => f.name.toLowerCase() !== name);
     pack.files.push({name,path:target});
+    // These corrections are specific to this SeedGen mask, Voxy vertex shader and
+    // Photon water material. Leave player-provided renderers alone.
+    const suppliedVoxy = metadata.some(m => m.id === 'voxy' && pack.mods.some(p => p.name === m.file && p.clientSide !== 'unsupported'));
+    if (!suppliedVoxy && pack.gameVersion === '26.3' && seed.versionId === 'rTy1nXtO'
+        && build.voxy?.versionId === 'iIrM8ZKQ' && build.photon?.versionId === 'BnGklH5y') {
+      const name = 'seedhost-terrain-edge-1.0.1.jar', filePath = path.join(dir, name);
+      await durableWriteFile(filePath, terrainEdgeJar);
+      pack.mods.push({ name, filePath, clientSide: 'required', clientOnly: true });
+    }
   }
   for (const [id, file] of Object.entries(seed ? {...build,voxyseedgen:seed} : build)) {
     if (id !== 'photon' && metadata.some(m => m.id === id && pack.mods.some(p => p.name === m.file && p.clientSide !== 'unsupported'))) continue;
@@ -193,7 +203,7 @@ export async function voxyPack(pack: ClientPackContents, client: ModrinthClient,
     }
     if (id === 'photon') {
       const shader = `shaderpacks/${file.filename}`;
-      const configs = { ...Object.fromEntries(shaderSettingsFiles(file.filename,'iris').map(({name,text})=>[name,text])),
+      const configs = { ...Object.fromEntries(shaderSettingsFiles(file.filename, 'iris', true).map(({name,text})=>[name,text])),
         'config/voxy-config.json': JSON.stringify({enabled:true,enable_rendering:true,ingest_enabled:true,section_render_distance:8,service_threads:2}) };
       const replace = new Set([shader,...Object.keys(configs)].map(n=>n.toLowerCase()));
       pack.files = pack.files.filter(f => !replace.has(f.name.toLowerCase()));

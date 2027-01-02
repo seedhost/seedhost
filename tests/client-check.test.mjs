@@ -49,6 +49,7 @@ test('far terrain builds a separate Voxy client with Photon enabled, not the ser
   const text=name=>readFile(pack.files.find(f=>f.name===name).path,'utf8');
   assert.match(await text('config/iris.properties'),/enableShaders=true/);
   assert.match(await text('shaderpacks/photon_v1.4.zip.txt'),/shadowMapResolution=1024/);
+  assert.match(await text('shaderpacks/photon_v1.4.zip.txt'),/^VL=true$/m);
 });
 
 test('Fabric conflicts are enforced for clients even when declared by the existing mod',async t=>{
@@ -65,6 +66,46 @@ test('a client addition must also work with the Voxy launcher overlay',async t=>
     const bad=await jar(dir,'clouds',{breaks:{voxy:'*'}});
     await assert.rejects(app.addMods('client',[bad.filePath]),/clouds.*voxy/);
   } finally {await app.close();}
+});
+
+test('SeedGen ocean edge fix travels only with the matched 26.3 client and stays out of server mods', async t => {
+  const { voxyPack } = await import('../dist/src/core/voxy-pack.js');
+  const { readZip } = await import('../dist/src/core/zip.js');
+  const { exportClientMrpack } = await import('../dist/src/core/mrpack.js');
+  const dir = await folder(t), source = path.join(dir, 'server');
+  await mkdir(source);
+  const client = { download: async file => {
+    const target = path.join(dir, file.filename);
+    await writeFile(target, 'test');
+    return target;
+  } };
+  const build = async (gameVersion, sharing) => {
+    const pack = { loader: 'fabric', gameVersion, mods: [], files: [], dependencies: { minecraft: gameVersion } };
+    await voxyPack(pack, client, dir, sharing);
+    return pack;
+  };
+  const edge = pack => pack.mods.filter(m => m.name.startsWith('seedhost-terrain-edge-'));
+  assert.equal(edge(await build('26.3', false)).length, 0);
+  assert.equal(edge(await build('26.2', true)).length, 0);
+  const pack = await build('26.3', true);
+  assert.equal(edge(pack).length, 1);
+  const [mod] = edge(pack);
+  const entries = await readZip(mod.filePath);
+  const meta = JSON.parse(entries.find(e => e.name === 'fabric.mod.json').data);
+  assert.equal(meta.environment, 'client');
+  assert.equal(meta.id, 'seedhost_terrain_edge');
+  assert.ok(entries.some(e => e.name === 'org/seedhost/terrain/TerrainEdge.class'));
+  assert.ok(entries.some(e => e.name === 'org/seedhost/terrain/OceanEdge.class'));
+  const mixins = JSON.parse(entries.find(e => e.name === meta.mixins[0]).data);
+  assert.deepEqual(mixins.client, ['TerrainEdge', 'OceanEdge']);
+  assert.equal(mod.name, `seedhost-terrain-edge-${meta.version}.jar`);
+  const custom = { loader: 'fabric', gameVersion: '26.3', mods: [await jar(dir, 'voxy')], files: [] };
+  await voxyPack(custom, client, dir, true);
+  assert.equal(edge(custom).length, 0, 'do not hook an unknown Voxy build');
+  const zip = path.join(dir, 'out.mrpack');
+  await exportClientMrpack(source, zip, { prepared: pack, serverName: 'Ocean' });
+  assert.deepEqual((await readZip(zip)).filter(e => e.name.endsWith(mod.name)).map(e => e.name),
+    ['client-overrides/mods/' + mod.name]);
 });
 
 test('a damaged cached graphics download is replaced on retry',async t=>{

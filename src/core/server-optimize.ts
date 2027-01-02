@@ -257,10 +257,13 @@ export const SHADER_PACK = Object.freeze({ projectId: 'lLqFfGNs', title: 'Photon
   },
   hint: 'Photon with soft shadows, lighter clouds and reduced GPU effects. Toggle shaders in Iris or Oculus.' });
 /** The files that make Iris (or Oculus) select this shader pack. Paths are inside the player's game folder. */
-export function shaderSettingsFiles(filename: string, mod: 'iris' | 'oculus'): Array<{ name: string; text: string }> {
+export function shaderSettingsFiles(filename: string, mod: 'iris' | 'oculus', farTerrain = false): Array<{ name: string; text: string }> {
   const lines = (values: Record<string, string>) => Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join('');
+  // Photon 1.4's analytic fog treats a sky background as full-distance fog even
+  // over the player. Its half-resolution volumetric pass uses the front depth.
+  const settings = farTerrain ? { ...SHADER_PACK.settings, VL: 'true' } : SHADER_PACK.settings;
   return [
-    ...(Object.keys(SHADER_PACK.settings).length ? [{ name: `shaderpacks/${filename}.txt`, text: lines(SHADER_PACK.settings) }] : []),
+    { name: `shaderpacks/${filename}.txt`, text: lines(settings) },
     { name: `config/${mod}.properties`, text: lines({ shaderPack: filename, enableShaders: 'true' }) },
   ];
 }

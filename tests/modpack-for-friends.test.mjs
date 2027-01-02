@@ -111,14 +111,20 @@ test('files only players need are kept for them and handed out with both packs, 
   await populateServerDirFromMrpack(await parseMrpackArchive(file), dir, { testOrigin: web.origin });
   assert.deepEqual((await readdir(path.join(dir, 'mods'))), ['lithium.jar']); assert.deepEqual((await readdir(dir)).filter(name => /pack|options/.test(name)), [], 'the server folder itself stays clean');
   assert.deepEqual((await readdir(path.join(dir, 'seedhost-client-mods'))).sort(), ['iris.jar', 'minimap.jar']);
-  const out = await scratch(t), zip = path.join(out, 'pack.zip'), mrpack = path.join(out, 'pack.mrpack'), extras = ['config/iris.properties', 'options.txt', 'resourcepacks/faithful.zip', 'shaderpacks/bliss.zip'];
+  for (const name of ['options.txt_old', 'OptionsShaders.txt', 'servers.essential.dat', 'servers.dat_old']) {
+    await writeFile(path.join(dir, 'seedhost-client-files', name), 'private');
+  }
+  const out = await scratch(t), zip = path.join(out, 'pack.zip'), mrpack = path.join(out, 'pack.mrpack'), extras = ['config/iris.properties', 'resourcepacks/faithful.zip', 'shaderpacks/bliss.zip'];
   await exportClientPack(dir, zip, { name: 'Valley', gameVersion: '1.21.1', loader: 'fabric', loaderVersion: '0.19.5', address: 'valley.joinmc.link' });
   assert.deepEqual((await readZip(zip)).map(e => e.name).sort(), ['README.txt', ...extras, 'mods/iris.jar', 'mods/minimap.jar'].sort());
   await exportClientMrpack(dir, mrpack, { serverName: 'Valley' }); const names = (await readZip(mrpack)).map(e => e.name);
   for (const name of extras) assert.ok(names.includes('client-overrides/' + name), name);
   // A friend who opens that pack in SeedHost gets the same files again.
   const again = path.join(out, 'again'); await mkdir(again); await populateServerDirFromMrpack(await parseMrpackArchive(mrpack), again);
-  assert.equal(await readFile(path.join(again, 'seedhost-client-files', 'options.txt'), 'utf8'), 'fov:1');
+  assert.equal(await readFile(path.join(dir, 'seedhost-client-files', 'options.txt'), 'utf8'), 'fov:1', 'original untouched');
+  assert.ok(!names.some(name => /options\.txt/i.test(name)));
+  await assert.rejects(readFile(path.join(again, 'seedhost-client-files', 'options.txt')), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(again, 'seedhost-client-files', 'config', 'iris.properties'), 'utf8'), 'shaderPack=bliss.zip');
 });
 
 test('a client file can’t leave its folder', async t => {

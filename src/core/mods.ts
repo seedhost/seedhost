@@ -212,6 +212,14 @@ export interface ClientPackInfo { name?: string; gameVersion?: string | null; lo
 const LOADER_TITLES: Record<string, string> = { fabric: 'Fabric', quilt: 'Quilt', forge: 'Forge', neoforge: 'NeoForge' };
 const oneLine = (value: string) => value.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200);
 
+// Leave vanilla controls, accessibility, FOV and their backups to each player.
+// Iris presets live under shaderpacks/ and config/, not in these root files.
+// A supplied servers.dat is merged separately; its backups and Essential's
+// live copy must never be shipped or managed as ordinary pack files.
+export const playerSettings = (name: string) =>
+  /^(?:options(?:of|shaders)?\.txt|servers\.essential\.dat)(?:[._~-][^/\\]*)?[. ]*$/i.test(name) ||
+  /^servers\.dat[._~-][^/\\]*$/i.test(name);
+
 /** Files for players that aren't mods, with their path in a game folder. */
 export async function clientFiles(serverDir: string): Promise<Array<{ name: string; path: string }>> {
   const root = path.join(serverDir, CLIENT_FILES_DIR), found: Array<{ name: string; path: string }> = [];
@@ -222,6 +230,7 @@ export async function clientFiles(serverDir: string): Promise<Array<{ name: stri
     });
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const name = relative ? `${relative}/${entry.name}` : entry.name;
+      if (playerSettings(name)) continue;
       if (entry.isDirectory()) await walk(name);
       else if (entry.isFile()) {
         if (found.length >= 5000) throw new Error('Too many client files. Keep at most 5,000 and try again.');

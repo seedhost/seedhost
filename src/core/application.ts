@@ -1568,6 +1568,9 @@ export class SeedHostApplication {
   /** Deletes a server's own files after it has already been dropped from the saved library. */
   private async removeServerFiles(entry: SavedServer): Promise<void> {
     const id = entry.id;
+    // The library deletion is committed. Record the exact launcher registrations
+    // before slow file cleanup, so a game exiting later cannot undo the deletion.
+    await this.retireLauncherEntries(id);
     const leftover: string[] = [];
     // The execution folder and the ownership record belong to this server alone. Only this profile's own managed
     // copy and ledger are ever deleted: a saved path anywhere else (a damaged or hand-edited profile) is left alone.
@@ -1625,14 +1628,6 @@ export class SeedHostApplication {
       await this.persistSchedules(this.schedules).catch(() => undefined);
     }
     await deleteBackupNotesForServer(this.root, id).catch(() => undefined);
-    if (this.launcherPacks.some(pack => pack.serverId === id)) {
-      await this.launcherSyncRun?.catch(()=>undefined);
-      for (const pack of this.launcherPacks.filter(p=>p.serverId===id)) {
-        pack.deletedAt=Date.now();
-        await this.cleanupLauncherEntry(pack);
-      }
-      await writeLauncherPacks(this.root,this.launcherPacks).catch(()=>undefined);
-    }
     if (!this.backupSettingsUnavailable && this.hostingPrefs.servers[id]) {
       delete this.hostingPrefs.servers[id];
       await writeHostingPrefs(this.root, this.hostingPrefs).catch(() => undefined);
@@ -8914,7 +8909,7 @@ export class SeedHostApplication {
     }
     await add(sharingFile, path.join(server.serverDir, 'config', sharingFile), true);
     for (const file of await clientFiles(server.serverDir)) await add(`files/${file.name}`, file.path);
-    return createHash('sha256').update(JSON.stringify(['photon-low-1',server.name, address, target, server.profile, entries])).digest('hex');
+    return createHash('sha256').update(JSON.stringify(['photon-voxy-2',server.name, address, target, server.profile, entries])).digest('hex');
   }
 
   private async wantedPack(server: SavedServer, address: string | null): Promise<WantedPack> {
@@ -8946,6 +8941,27 @@ export class SeedHostApplication {
     })().finally(() => { this.launcherSyncRun = undefined; });
     this.launcherSyncRun = run;
     return run;
+  }
+
+  private async retireLauncherEntries(id: string) {
+    if (!this.launcherPacks.some(pack => pack.serverId === id)) return;
+    await this.launcherSyncRun?.catch(() => undefined);
+    const entries = this.launcherPacks.filter(pack => pack.serverId === id);
+    const original = entries.map(pack => ({ ...pack }));
+    for (const pack of entries) pack.deletedAt = Date.now();
+    try {
+      await writeLauncherPacks(this.root, this.launcherPacks);
+    } catch {
+      // Use the same revision-bound fallback as a delivery under a reader lock.
+      for (const [i, pack] of entries.entries()) {
+        await saveLauncherReceipt(this.root, original[i]!, pack).catch(() =>
+          this.log('Could not save multiplayer list cleanup. Check disk space and remove the entry in Minecraft if it returns.'));
+      }
+    }
+    for (const pack of entries) await this.cleanupLauncherEntry(pack);
+    if (entries.some(pack => !this.launcherPacks.includes(pack))) {
+      await writeLauncherPacks(this.root, this.launcherPacks).catch(() => undefined);
+    }
   }
 
   private async cleanupLauncherEntry(pack: SyncedPack) {

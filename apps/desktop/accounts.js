@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  let status=null, working=false, checking=false, mode='register', prompted=false, recoveryMissing=false;
+  let status=null, statusError='', working=false, checking=false, mode='register', prompted=false, recoveryMissing=false;
   let hasGroup=false, serverName='', hostingGroups=[], selectedServerId=null, selectedGroupPin=null;
   const groupChecks=new Map();
   let groupCheckInFlight=false, groupCheckAt=0;
@@ -1122,7 +1122,7 @@
       if(!current())return;
       // Polling may observe a remote rename, but must not overwrite a newer local login/logout.
       const previouslySignedIn=status?.signedIn;
-      applyStatus(next);
+      applyStatus(next);statusError='';
       if(previouslySignedIn&&generation!==context)window.dispatchEvent(new Event('seedhost-premium-account'));
       generation=context;renderFriendLists();render();
       pollHealthy=!(next.configured&&next.signedIn&&next.online===false);
@@ -1145,7 +1145,7 @@
       }else updateAgain=true;
       render();
       if(status.configured&&!status.signedIn&&!prompted&&!document.body.classList.contains('is-splashing'))openAccount('register',true);
-    }catch(e){pollHealthy=false;if(current()){renderFriendLists();$('account-status').textContent=message(e);}}
+    }catch(e){pollHealthy=false;if(current()){renderFriendLists();$('account-status').textContent=message(e);if(!status){statusError=message(e);renderAccountForm();}}}
     finally{checking=false;pollDelay=pollHealthy?POLL_BASE:Math.min(pollDelay*2,POLL_MAX);render();if(updateAgain&&!working){updateAgain=false;void update();}}
   }
   $('account-profile-form').addEventListener('submit',async event=>{
@@ -1193,7 +1193,7 @@
   function renderAccountForm(){
     const unavailable=!status?.configured;
     $('account-unavailable').hidden=!unavailable;
-    if(unavailable)$('account-unavailable').textContent=status?'No account directory is configured. Local hosting still works.':'Checking account availability…';
+    if(unavailable)$('account-unavailable').textContent=status?'No account directory is configured. Local hosting still works.':statusError?`Couldn’t check your account: ${statusError}`:'Checking account availability…';
     $('account-submit').textContent=working?'Please wait…':mode==='register'?'Sign up':mode==='recover'?'Set password':'Log in';
     for(const id of ['account-username','account-password','account-submit','account-mode','account-code','account-forgot'])$(id).disabled=working||unavailable;
     $('account-close').disabled=$('account-offline').disabled=working;
@@ -1218,6 +1218,7 @@
   function openAccount(next,firstRun=false){
     if(working||$('account-dialog').open)return;
     prompted=true;
+    if(!status)pollSoon();
     $('account-offline').hidden=!firstRun;
     setAccountMode(next);
     $('account-dialog').showModal();

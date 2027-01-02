@@ -259,7 +259,11 @@ test('the always-on PC never releases a world that was being hosted, and any mem
   // Model a departed member before inspecting the ledger. An open app can
   // legitimately park an unused claim while a slow disk read is in flight.
   await f.member.close();
+  // The member sends its ACK before the relay commits the transfer. Wait for
+  // that queued write, then verify the exact holder before simulating hosting.
+  await f.relay.settled();
   const held = await f.relay.custody();
+  assert.equal(held.state, 'transferred');
   assert.equal(held.owner, f.memberIdentity.fingerprint);
   const ledger = JSON.parse(await readFile(path.join(f.root, 'member', 'state.json'), 'utf8')).servers[0].ledgerFile;
   const lineage = (await new OwnershipLedger(ledger, f.memberIdentity.fingerprint).status()).lineage;
