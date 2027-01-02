@@ -195,15 +195,12 @@
           again.addEventListener('click',()=>{if(!again.disabled)void checkGroups(true);});
           actions.append(again);
           const confirmBox=element('div','group-confirm');confirmBox.hidden=true;
-          const menu=makeMenu(`More options for ${g.name}`,m=>{
-            const leave=element('button','is-danger','Leave group…');leave.type='button';leave.dataset.groupLeave=g.fingerprint;leave.disabled=working;
-            leave.addEventListener('click',()=>{m.open=false;if(!leave.disabled)showGroupConfirm(confirmBox,g,'leave');});
-            if(g.localAuthority)return [leave];
-            const forget=element('button','is-danger','Remove from this PC…');forget.type='button';forget.dataset.groupForget=g.fingerprint;forget.disabled=working;
-            forget.addEventListener('click',()=>{m.open=false;if(!forget.disabled)showGroupConfirm(confirmBox,g,'forget');});
-            return [leave,forget];
-          });
-          actions.append(menu);
+          // Leave requires a reachable relay. Never imply local removal revokes membership.
+          if(!g.localAuthority){
+            const forget=element('button','button button-small','Remove from this PC…');forget.type='button';forget.dataset.groupForget=g.fingerprint;forget.disabled=working;
+            forget.addEventListener('click',()=>{if(!forget.disabled)showGroupConfirm(confirmBox,g,'forget');});
+            actions.append(forget);
+          }
           li.append(actions,confirmBox);
         }else{
           const primary=element('button',g.pending?'button button-primary button-small':'button button-small',g.pending?'Start server':'Open');
@@ -986,7 +983,19 @@
   async function leaveGroupFromFriends(g){
     await withOp('hosting-group-feedback', async current=>{
       if(g.serverId&&g.serverId!==selectedServerId){await window.seedhost.call('selectServer',{id:g.serverId});if(!current())return;}
-      const result=await window.seedhost.call('leaveGroup',{id:g.serverId??null,fingerprint:g.fingerprint});
+      let result;
+      try{result=await window.seedhost.call('leaveGroup',{id:g.serverId??null,fingerprint:g.fingerprint});}
+      catch(error){
+        if(!current())return;
+        // The relay may disappear between a successful check and Leave. Offer a separate, local-only decision.
+        const group=hostingGroups.find(entry=>entry.fingerprint===g.fingerprint);
+        if(!g.pending||!group?.pending||group.localAuthority||isGroupClosed(group)||!message(error).startsWith('Leave was not verified.'))throw error;
+        const box=$('hosting-group-list').querySelector(`[data-hosting-group="${group.fingerprint}"] .group-confirm`);
+        if(!box)throw error;
+        $('hosting-group-feedback').textContent='Couldn’t verify that you left. Retry when the group is online, or remove it from this PC only.';
+        showGroupConfirm(box,group,'forget');
+        return;
+      }
       if(!current())return;
       if(result?.left!==true)throw new Error('Could not leave that group right now. Check groups and try again.');
       groupChecks.delete(g.fingerprint);

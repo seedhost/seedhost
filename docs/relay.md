@@ -152,10 +152,11 @@ export then show exactly what everyone else sees. Exporting the client pack does
 
 ## Day to day
 
-- **An old group is unreachable:** If you joined it but have no local world for it, go to **Friends**, open the
-  **…** menu next to **Check again**, and confirm **Remove from this PC**. This removes only the list entry.
+- **An old group is unreachable:** If you joined it but have no local world for it, go to **Friends**, select
+  **Remove from this PC** next to **Check again**, and confirm. This removes only the list entry.
   It does not leave a group that still exists. You may need a new invite to add it again. To end membership,
-  use **Leave group** when the group is reachable.
+  use **Leave group** when the group is reachable. If the connection drops during **Leave group**, you can
+  confirm **Remove from this PC** separately or choose **Cancel** to keep the entry and retry later.
 - **Done playing:** **Stop**. SeedHost saves the world and hands it to the always-on PC. If that hand-off cannot
   finish (relay offline, relay disk full), the server is still stopped and the world is saved on this PC: SeedHost
   reports the failure with the code `GROUP_PUBLISH_PENDING`, and pressing **Stop** again retries the hand-off.

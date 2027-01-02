@@ -38,7 +38,12 @@ async function reset(setup={}){
     case 'accountFriendRemove':f.accountFriends=f.accountFriends.filter(q=>q.username!==payload.username);return {removed:true,username:payload.username};
     case 'accountDecline':f.accountRequests=f.accountRequests.filter(q=>q.id!==payload.id);return {declined:true,id:payload.id};
     case 'accountSend':return {username:payload.username,group:payload.fingerprint,friendVersion:'0.9.0',versionWarning:null};
-    case 'leaveGroup':f.groups=f.groups.filter(g=>g.fingerprint!==payload.fingerprint);if(f.checked)f.checked=f.checked.filter(g=>g.fingerprint!==payload.fingerprint);return {left:true,serverId:payload.id,fingerprint:payload.fingerprint,deleted:false};
+    case 'leaveGroup':{
+     if(f.leaveError)throw new Error(f.leaveError);
+     f.groups=f.groups.filter(g=>g.fingerprint!==payload.fingerprint);
+     if(f.checked)f.checked=f.checked.filter(g=>g.fingerprint!==payload.fingerprint);
+     return {left:true,serverId:payload.id,fingerprint:payload.fingerprint,deleted:false};
+    }
     case 'forgetPendingGroup':{
      if(f.forgetError)throw new Error(f.forgetError);
      f.groups=f.groups.filter(g=>g.fingerprint!==payload.fingerprint);
@@ -110,10 +115,9 @@ test('Remove from this PC is explicit and limited to unreachable joined groups w
  await friendsPage();
  const card=page.locator(`[data-hosting-group="${OLD}"]`);
  await card.getByRole('button',{name:'Check again'}).waitFor();
- const menu=card.locator('.card-menu > summary');
- await menu.click();
  assert.equal(await page.locator('[data-group-forget]').count(),1);
  const forget=card.locator('[data-group-forget]'),box=card.locator('.group-confirm');
+ assert.equal(await forget.isVisible(),true,'no menu needed to remove an unreachable group');
  await forget.click();
  assert.match(await box.textContent(),/doesn’t leave/i);
  assert.equal(await box.getByRole('button',{name:'Cancel'}).evaluate(b=>b===document.activeElement),true);
@@ -121,7 +125,7 @@ test('Remove from this PC is explicit and limited to unreachable joined groups w
  assert.equal(await box.isHidden(),true);
  const actions=()=>page.evaluate(()=>window.fixture.calls.filter(c=>['forgetPendingGroup','leaveGroup'].includes(c.method)));
  assert.deepEqual(await actions(),[]);
- const confirm=async()=>{await menu.click();await forget.click();await box.getByRole('button',{name:'Remove from this PC'}).click();};
+ const confirm=async()=>{await forget.click();await box.getByRole('button',{name:'Remove from this PC'}).click();};
  await page.evaluate(()=>{window.fixture.forgetError='Could not save changes';});
  await confirm();
  await page.locator('#hosting-group-feedback').filter({hasText:'Could not save changes'}).waitFor();
@@ -131,6 +135,64 @@ test('Remove from this PC is explicit and limited to unreachable joined groups w
  await card.waitFor({state:'detached'});
  assert.equal(await page.locator('[data-hosting-group]').count(),3);
  assert.deepEqual(await actions(),Array(2).fill({method:'forgetPendingGroup',payload:{fingerprint:OLD}}));
+});
+
+test('two unreachable groups with the same name can each be removed without trying Leave',async()=>{
+ const groups=[OLD,CLOVER].map(pin=>group(pin,'Old friend’s group'));
+ await reset({groups,checked:groups.map(g=>({...g,reachable:false,members:[]}))});
+ await page.setViewportSize({width:900,height:720});
+ await friendsPage();
+ await page.locator('[data-group-recheck]').first().waitFor();
+ for(const pin of [CLOVER,OLD]){
+  const card=page.locator(`[data-hosting-group="${pin}"]`);
+  assert.match(await card.textContent(),/World not on this PC yet/);
+  assert.equal(await card.locator('[data-group-leave]').count(),0,'offline Leave would require an unreachable relay');
+  await card.getByRole('button',{name:'Remove from this PC…'}).click();
+  await card.locator('.group-confirm').getByRole('button',{name:'Remove from this PC'}).click();
+  await card.waitFor({state:'detached'});
+ }
+ assert.deepEqual(await page.evaluate(()=>window.fixture.calls.filter(c=>['forgetPendingGroup','leaveGroup'].includes(c.method))),
+  [CLOVER,OLD].map(fingerprint=>({method:'forgetPendingGroup',payload:{fingerprint}})));
+});
+
+const unverified="Error invoking remote method 'seedhost:call': Error: Leave was not verified. Retain the local group and retry on this PC when the relay is online.";
+async function tryLeave(card){
+ await card.locator('.card-menu > summary').click();
+ await card.locator('[data-group-leave]').click();
+ await card.locator('.group-confirm').getByRole('button',{name:'Leave group'}).click();
+ await page.locator('#hosting-group-feedback').filter({hasText:/couldn’t verify|Leave was not verified/i}).waitFor();
+}
+test('unverified Leave offers a separate local confirmation on just the pending card, even with a stale online check',async()=>{
+ const groups=[OLD,CLOVER].map(pin=>group(pin,'Old friend’s group'));
+ await reset({groups,checked:groups.map(g=>({...g,reachable:true,members:[]})),leaveError:unverified});
+ await page.setViewportSize({width:960,height:660});
+ await friendsPage();
+ const card=page.locator(`[data-hosting-group="${CLOVER}"]`),box=card.locator('.group-confirm');
+ const other=page.locator(`[data-hosting-group="${OLD}"]`);
+ const removals=()=>page.evaluate(()=>window.fixture.calls.filter(c=>c.method==='forgetPendingGroup'));
+ await tryLeave(card);
+ assert.equal(await box.isVisible(),true,await page.locator('#hosting-group-feedback').textContent());
+ assert.match(await box.textContent(),/doesn’t leave/);
+ assert.equal(await other.locator('.group-confirm').isHidden(),true);
+ assert.equal(await box.getByRole('button',{name:'Cancel'}).evaluate(b=>b===document.activeElement),true);
+ await page.keyboard.press('Enter');
+ assert.deepEqual(await removals(),[]);
+ assert.equal(await page.locator('[data-hosting-group]').count(),2);
+ await tryLeave(card);
+ await box.getByRole('button',{name:'Remove from this PC'}).click();
+ await card.waitFor({state:'detached'});
+ assert.deepEqual(await removals(),[{method:'forgetPendingGroup',payload:{fingerprint:CLOVER}}]);
+ assert.equal(await other.isVisible(),true);
+ assert.match(await page.locator('#hosting-group-feedback').textContent(),/from this PC’s list/);
+});
+
+test('unverified Leave never offers local removal for a group with a world',async()=>{
+ await reset({groups:[group(OLD,'World',{pending:false,serverId:'alpha',serverName:'World'})],leaveError:unverified});
+ await friendsPage();
+ const card=page.locator(`[data-hosting-group="${OLD}"]`);
+ await tryLeave(card);
+ assert.equal(await card.locator('.group-confirm').isHidden(),true);
+ assert.equal(await card.getByText(/Remove from this PC/).count(),0);
 });
 
 test('three areas top to bottom; Requests & invites appears only when something waits',async()=>{
