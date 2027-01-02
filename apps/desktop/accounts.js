@@ -112,16 +112,19 @@
     return span;
   }
   function showGroupConfirm(box,g,kind){
-    const text=kind==='disband'
-      ?`Disband “${g.name}”? Everyone else will be removed from this hosting group; their copies and backups will be deleted after the latest world reaches this PC.`
-      :`Leave “${g.name}”? You’ll stop sharing hosting with this group.`;
+    const [label,text]=kind==='disband'
+      ?['Disband group',`Disband “${g.name}”? Everyone else will be removed from this hosting group; their copies and backups will be deleted after the latest world reaches this PC.`]
+      :kind==='forget'
+        ?['Remove from this PC',`Remove “${g.name}” from this PC’s list? This doesn’t leave the group if it still exists. You may need a new invite to add it again.`]
+        :['Leave group',`Leave “${g.name}”? You’ll stop sharing hosting with this group.`];
     const cancel=element('button','button button-small','Cancel');cancel.type='button';
-    const confirmBtn=element('button','button button-small button-danger',kind==='disband'?'Disband group':'Leave group');confirmBtn.type='button';
+    const confirmBtn=element('button','button button-small button-danger',label);confirmBtn.type='button';
     cancel.addEventListener('click',()=>{box.replaceChildren();box.hidden=true;});
     confirmBtn.addEventListener('click',()=>{
       if(confirmBtn.disabled)return;
       box.replaceChildren();box.hidden=true;
       if(kind==='disband')void disbandGroupFromFriends(g);
+      else if(kind==='forget')void removeGroupFromList(g,true);
       else void leaveGroupFromFriends(g);
     });
     box.replaceChildren(element('p','',text),cancel,confirmBtn);
@@ -182,7 +185,7 @@
         const actions=element('div','group-actions');
         if(closed){
           const remove=element('button','button button-small','Remove from list');remove.type='button';remove.dataset.groupRemove=g.fingerprint;remove.disabled=working;
-          remove.addEventListener('click',()=>{if(!remove.disabled)void removeClosedGroup(g);});
+          remove.addEventListener('click',()=>{if(!remove.disabled)void removeGroupFromList(g);});
           actions.append(remove);
           li.append(actions);
         }else if(g.pending&&check&&!check.reachable){
@@ -195,7 +198,10 @@
           const menu=makeMenu(`More options for ${g.name}`,m=>{
             const leave=element('button','is-danger','Leave group…');leave.type='button';leave.dataset.groupLeave=g.fingerprint;leave.disabled=working;
             leave.addEventListener('click',()=>{m.open=false;if(!leave.disabled)showGroupConfirm(confirmBox,g,'leave');});
-            return [leave];
+            if(g.localAuthority)return [leave];
+            const forget=element('button','is-danger','Remove from this PC…');forget.type='button';forget.dataset.groupForget=g.fingerprint;forget.disabled=working;
+            forget.addEventListener('click',()=>{m.open=false;if(!forget.disabled)showGroupConfirm(confirmBox,g,'forget');});
+            return [leave,forget];
           });
           actions.append(menu);
           li.append(actions,confirmBox);
@@ -960,18 +966,20 @@
       if(versionWarning)$('account-friends-feedback').dataset.tone='warning';
     });
   }
-  async function removeClosedGroup(g){
+  async function removeGroupFromList(g,localOnly=false){
     await withOp('hosting-group-feedback', async current=>{
-      if(g.serverId&&g.serverId!==selectedServerId){await window.seedhost.call('selectServer',{id:g.serverId});if(!current())return;}
-      const result=await window.seedhost.call('leaveGroup',{id:g.serverId??null,fingerprint:g.fingerprint});
+      if(!localOnly&&g.serverId&&g.serverId!==selectedServerId){await window.seedhost.call('selectServer',{id:g.serverId});if(!current())return;}
+      const result=localOnly
+        ?await window.seedhost.call('forgetPendingGroup',{fingerprint:g.fingerprint})
+        :await window.seedhost.call('leaveGroup',{id:g.serverId??null,fingerprint:g.fingerprint});
       if(!current())return;
-      if(result?.left!==true)throw new Error('Could not remove that group right now. Check groups and try again.');
+      if(localOnly?result?.forgotten!==true||result.fingerprint!==g.fingerprint:result?.left!==true)throw new Error('Could not remove that group right now. Check groups and try again.');
       groupChecks.delete(g.fingerprint);
       hostingGroups=hostingGroups.filter(entry=>entry.fingerprint!==g.fingerprint);
       await readGroups(current);
       if(!current())return;
       renderFriendLists(); window.seedSounds?.action('leaveGroup');
-      $('hosting-group-feedback').textContent=`Removed “${g.name}” from your hosting groups.`;
+      $('hosting-group-feedback').textContent=localOnly?`Removed “${g.name}” from this PC’s list.`:`Removed “${g.name}” from your hosting groups.`;
       changed();
     });
   }

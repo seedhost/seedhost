@@ -84,6 +84,7 @@
     exportClientMrpack: 'Saving the client pack for friends…', addPackToLauncher: 'Adding the client pack to your launcher…', previewServerUpgrade: 'Checking mod compatibility for upgrade…',
     upgradeServer: 'Switching version: backup, mods, then a test start… this can take a few minutes.', listUpgradeVersions: 'Loading Minecraft versions…',
     previewOptimize: 'Checking this PC and the server…', optimizeServer: 'Optimizing: backup, measure, tune, test start… this can take a few minutes.', undoOptimize: 'Undoing Optimize…',
+    forgetPendingGroup: 'Removing the group from this PC’s list…',
     renameSnapshot: 'Renaming the backup…', renameServer: 'Renaming the server…', setServerIcon: 'Saving server photo…', setWindowTheme: 'Updating theme…', setBedrock: 'Changing Bedrock players…', setServerExtra: 'Changing mods…', leaveGroup: 'Leaving the group…',
     resetWorld: 'Backing up and resetting the world…', 'resetWorld: backing up the world': 'Saving a backup before resetting the world…', 'resetWorld: removing old world': 'Replacing the world map…',
     setGroupMembersCanReset: 'Saving group world-reset setting…',

@@ -39,6 +39,11 @@ async function reset(setup={}){
     case 'accountDecline':f.accountRequests=f.accountRequests.filter(q=>q.id!==payload.id);return {declined:true,id:payload.id};
     case 'accountSend':return {username:payload.username,group:payload.fingerprint,friendVersion:'0.9.0',versionWarning:null};
     case 'leaveGroup':f.groups=f.groups.filter(g=>g.fingerprint!==payload.fingerprint);if(f.checked)f.checked=f.checked.filter(g=>g.fingerprint!==payload.fingerprint);return {left:true,serverId:payload.id,fingerprint:payload.fingerprint,deleted:false};
+    case 'forgetPendingGroup':{
+     if(f.forgetError)throw new Error(f.forgetError);
+     f.groups=f.groups.filter(g=>g.fingerprint!==payload.fingerprint);
+     return {forgotten:true,fingerprint:payload.fingerprint};
+    }
     case 'listSnapshots':return [];
     case 'listFriends':return {members:[],custody:'unknown',holder:null};
    }
@@ -96,6 +101,36 @@ test('a group that can’t be reached offers Check again instead of a Start that
  await again.click();
  await card.getByRole('button',{name:'Start server'}).waitFor();
  assert.ok((await page.evaluate(()=>window.fixture.calls)).filter(c=>c.method==='checkHostingGroups').length>checksBefore);
+});
+
+test('Remove from this PC is explicit and limited to unreachable joined groups with no world',async()=>{
+ const groups=[group(OLD,'Old group'),group(MINE,'Mine',{localAuthority:true}),group(CLOVER,'Online'),group(A,'Synced',{pending:false,serverId:'alpha',serverName:'Mossy Hollow'})];
+ await reset({groups,checked:groups.map(g=>({...g,reachable:g.fingerprint===CLOVER,members:[]}))});
+ await page.setViewportSize({width:900,height:720});
+ await friendsPage();
+ const card=page.locator(`[data-hosting-group="${OLD}"]`);
+ await card.getByRole('button',{name:'Check again'}).waitFor();
+ const menu=card.locator('.card-menu > summary');
+ await menu.click();
+ assert.equal(await page.locator('[data-group-forget]').count(),1);
+ const forget=card.locator('[data-group-forget]'),box=card.locator('.group-confirm');
+ await forget.click();
+ assert.match(await box.textContent(),/doesn’t leave/i);
+ assert.equal(await box.getByRole('button',{name:'Cancel'}).evaluate(b=>b===document.activeElement),true);
+ await page.keyboard.press('Enter');
+ assert.equal(await box.isHidden(),true);
+ const actions=()=>page.evaluate(()=>window.fixture.calls.filter(c=>['forgetPendingGroup','leaveGroup'].includes(c.method)));
+ assert.deepEqual(await actions(),[]);
+ const confirm=async()=>{await menu.click();await forget.click();await box.getByRole('button',{name:'Remove from this PC'}).click();};
+ await page.evaluate(()=>{window.fixture.forgetError='Could not save changes';});
+ await confirm();
+ await page.locator('#hosting-group-feedback').filter({hasText:'Could not save changes'}).waitFor();
+ assert.equal(await card.isVisible(),true);
+ await page.evaluate(()=>{window.fixture.forgetError=null;});
+ await confirm();
+ await card.waitFor({state:'detached'});
+ assert.equal(await page.locator('[data-hosting-group]').count(),3);
+ assert.deepEqual(await actions(),Array(2).fill({method:'forgetPendingGroup',payload:{fingerprint:OLD}}));
 });
 
 test('three areas top to bottom; Requests & invites appears only when something waits',async()=>{

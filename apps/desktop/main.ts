@@ -1099,6 +1099,7 @@ if(!app.requestSingleInstanceLock()&&!acquireSingleInstanceAfterUpdate()){app.qu
         case 'accountFriendAccept':return accounts.socialAccept(p.id);
         case 'accountFriendDecline':return accounts.socialDecline(p.id);
         case 'accountFriendRemove':return accounts.socialRemove(p.username);
+        case 'forgetPendingGroup':return backend.forgetPendingGroup(p.fingerprint,fp=>Boolean(helpers.forFingerprint(fp)));
         case 'leaveGroup':{
           const left=await backend.leaveGroup(p.id,p.fingerprint);
           // Leaving deleted this PC's handed-back copy: like Delete, it keeps no playit tunnel (slot and port are freed).

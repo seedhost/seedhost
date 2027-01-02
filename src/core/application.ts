@@ -9262,6 +9262,42 @@ export class SeedHostApplication {
     return this.operation('createInviteFor', () => relayInviteFor(this.identity, this.requireRelay(), fingerprint));
   }
 
+  /** Remove only a pending list entry. This is not a relay leave: keep peer trust and all recovery data. */
+  async forgetPendingGroup(fingerprint: string, isLocalAuthority: (pin: string) => boolean) {
+    if (!fingerprintOK(fingerprint)) throw new Error('Invalid hosting group');
+    return this.operation('forgetPendingGroup', async () => {
+      this.assertStopped();
+      const previous = this.saved.pendingGroups;
+      if (!previous.some(group => group.fingerprint === fingerprint) || this.saved.activation ||
+          this.saved.servers.some(server => server.group?.fingerprint === fingerprint)) {
+        throw new Error('The group changed. Only groups with no world on this PC can be removed from the list.');
+      }
+      // A legacy binding can point elsewhere even though this relay still holds a world or a pending handoff.
+      for (const server of this.saved.servers) {
+        // An unreadable record cannot establish that this server is unrelated. Keep the recovery path intact.
+        const [custody, journal] = await Promise.all([
+          new OwnershipLedger(server.ledgerFile, this.identity.fingerprint).status(),
+          readAdmission(this.root, server.id),
+        ]).catch(cause => {
+          throw new Error(`Could not verify ownership and hosting recovery for “${server.name}”. The group was kept.`, {cause});
+        });
+        if (custody.owner === fingerprint || custody.offer?.target === fingerprint ||
+            (journal?.relayFingerprint === fingerprint && !['stopped', 'cancelled'].includes(journal.phase))) {
+          throw new Error('A world on this PC still depends on that group. Resolve its handoff first.');
+        }
+      }
+      // Recheck the current helper role under the operation lock, after the asynchronous recovery checks.
+      if (isLocalAuthority(fingerprint) !== false) throw new Error('This PC manages that group. It cannot be removed from this list.');
+      this.saved.pendingGroups = previous.filter(group => group.fingerprint !== fingerprint);
+      try { await this.persist(); }
+      catch (error) {
+        this.saved.pendingGroups = previous;
+        throw new Error('Could not save the group list on this PC. Try again.', {cause:error});
+      }
+      return {forgotten:true, fingerprint};
+    });
+  }
+
   /** Self-revocation is authoritative at the pinned relay; local state is cleaned only after durable readback. */
   // The directory knows the recipient; only this class can confirm the exact local
   // membership left successfully. Capture *before* leaving so a new invite survives.
